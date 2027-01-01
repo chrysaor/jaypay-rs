@@ -7,6 +7,10 @@ metadata:
   labels:
     app.kubernetes.io/part-of: jaypay
 spec:
+  {{- if $fromRepository }}
+  syncPolicy:
+    applicationsSync: create-update
+  {{- end }}
   goTemplate: true
   goTemplateOptions: [missingkey=error]
   generators:

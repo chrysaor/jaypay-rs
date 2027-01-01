@@ -131,3 +131,4 @@ One file for each bug that was worth learning from, in the format of [the Java v
 | 2027-01-01 | [A revoked API key opened a checkout session](2027-01-01-a-revoked-key-opened-a-session.md) | [#1241](https://github.com/chrysaor/jaypay-rs/issues/1241) |
 | 2027-01-01 | [A paid out payment showed nothing left to refund](2027-01-01-a-paid-out-payment-showed-nothing-left-to-refund.md) | [#1247](https://github.com/chrysaor/jaypay-rs/issues/1247) |
 | 2027-01-01 | [The rehearsal failed when one ledger won every round](2027-01-01-the-rehearsal-failed-when-one-ledger-won-every-round.md) | [#1073](https://github.com/chrysaor/jaypay-rs/issues/1073) |
+| 2027-01-01 | [A missing chart index requested deletion of the applications](2027-01-01-a-missing-chart-index-requested-deletion.md) | [#194](https://github.com/chrysaor/jaypay-rs/issues/194) |

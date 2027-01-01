@@ -76,6 +76,8 @@ read_repository() {
       fail "remove scrapeNamespaces from the platform values and pin charts that use the cluster environment"
     fi
     require_released_environment "$clone" "$env" "$(env_setting "$env" chartRepoURL)"
+    python3 scripts/cluster/cluster_inventory.py expected "$clone" "$env" "$(chart_revision "$env")" \
+      "$(env_setting "$env" chartRepoURL)" "$K8S_ENV_REPO" "$branch" >"$state/$env-expected.json"
     if [ "$env" = platform ]; then
       git show "$(chart_revision platform):deploy/charts/dependency/values.schema.json" |
         python3 -c 'import json, sys
@@ -118,6 +120,26 @@ check_storage_class() {
   fi
 }
 
+check_secret_ownership() {
+  local env namespace existing
+  for env in "${envs[@]}"; do
+    stores_secrets "$env" && continue
+    namespace=$(env_namespace "$env")
+    existing=$(cluster get crd applications.argoproj.io --ignore-not-found -o name)
+    if [ -n "$existing" ]; then
+      existing=$(argocd get applications.argoproj.io "$env-jaypay" --ignore-not-found -o name)
+      [ -z "$existing" ] || fail "retire the $env-jaypay Application before restoring a Secret from a file"
+    fi
+    existing=$(cluster get crd externalsecrets.external-secrets.io --ignore-not-found -o name)
+    if [ -n "$existing" ]; then
+      existing=$(cluster --namespace "$namespace" get externalsecrets.external-secrets.io jaypay --ignore-not-found -o name)
+      [ -z "$existing" ] || fail "the ExternalSecret in $namespace still manages jaypay"
+    fi
+    existing=$(cluster --namespace "$namespace" get secret jaypay --ignore-not-found -o 'jsonpath={.metadata.ownerReferences[*].kind}{.metadata.deletionTimestamp}')
+    [ -z "$existing" ] || fail "the jaypay Secret in $namespace still has an owner or is being deleted"
+  done
+}
+
 namespaces_and_secrets() {
   local env namespace
   for env in "${envs[@]}"; do
@@ -150,16 +172,8 @@ secrets_operator() {
 }
 
 converged() {
-  local listing env clone expected=0 ready=0 total=0
-  listing=$(applications "")
-  for env in "${envs[@]}"; do
-    clone=$environments/$env
-    expected=$((expected + $(find "$clone/$env" -mindepth 2 -maxdepth 2 -name '*.yaml' | wc -l | tr -d ' ')))
-    ready=$((ready + $(grep -c "^$env-[^ ]* $(chart_revision "$env") $(git -C "$clone" rev-parse HEAD) Synced Healthy$" <<<"$listing" || true)))
-    total=$((total + $(grep -c "^$env-" <<<"$listing" || true)))
-  done
-  echo "$ready of $expected applications of ${envs[*]} synced and healthy, $total generated" >"$state/last"
-  [ "$total" -eq "$expected" ] && [ "$ready" -eq "$expected" ]
+  argocd get applications --selector app.kubernetes.io/part-of=jaypay --output json |
+    python3 scripts/cluster/cluster_inventory.py converged "$state" "${envs[@]}" >"$state/last"
 }
 
 load_balancers() {
@@ -177,6 +191,7 @@ hand_over() {
   require_secrets
   cluster get namespace kube-system >/dev/null || fail "the context $context reaches no cluster"
   check_environment
+  check_secret_ownership
   render_application_sets
   render_gateway
   check_storage_class
