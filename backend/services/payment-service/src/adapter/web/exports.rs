@@ -19,9 +19,12 @@ use serde_json::{Value, json};
 use time::OffsetDateTime;
 
 use super::{
-    Asked, CONTROL_NOT_READ, MismatchDetail, NegativeBalanceDetail, PayoutDetail, PayoutStopDetail,
-    RefundDetail, STAFF_NOT_NAMED, ScheduleChangeDetail, Settling, UnpaidDetail, Web, instant,
-    payout_status_unknown, refund_status_unknown, rejected, staff_named, unpaid_reason_asked,
+    Asked, RefundDetail, STAFF_NOT_NAMED, Settling, Web, instant, refund_status_unknown, rejected,
+    settlement::{
+        CONTROL_NOT_READ, MismatchDetail, NegativeBalanceDetail, PayoutDetail, PayoutStopDetail,
+        ScheduleChangeDetail, UnpaidDetail, payout_status_unknown, unpaid_reason_asked,
+    },
+    staff_named,
     webhooks::DeliveryDetail,
 };
 use crate::{
