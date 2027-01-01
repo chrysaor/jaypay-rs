@@ -16,7 +16,7 @@ use tracing::{error, info, warn};
 
 use super::metrics::SettlementRuns;
 use crate::{
-    Payments,
+    Settlement,
     application::{HeldRun, SettlementRun, StoreFailed},
 };
 
@@ -44,7 +44,7 @@ impl Default for Pace {
 
 #[derive(Clone)]
 pub struct BatchPayouts {
-    payments: Arc<Payments>,
+    settlement: Arc<Settlement>,
     zone: BusinessZone,
     runs: LeasedRuns,
     pace: Pace,
@@ -115,7 +115,7 @@ fn ending(run: SettlementRun) -> Ending<'static> {
 
 impl BatchPayouts {
     pub fn new(
-        payments: Arc<Payments>,
+        settlement: Arc<Settlement>,
         pool: PgPool,
         zone: BusinessZone,
         instance: String,
@@ -123,7 +123,7 @@ impl BatchPayouts {
         outcomes: SettlementRuns,
     ) -> Self {
         Self {
-            payments,
+            settlement,
             zone,
             runs: LeasedRuns::new(pool, JOB, pace.every, instance, pace.lease),
             pace,
@@ -143,7 +143,7 @@ impl BatchPayouts {
             recorded: AtomicU64::new(0),
         };
         let run = self
-            .payments
+            .settlement
             .pay_merchants_by_batch(&self.zone, &holding)
             .await
             .unwrap_or(SettlementRun::StoreFailed);

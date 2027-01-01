@@ -1,5 +1,3 @@
-use std::sync::Arc;
-
 use axum::{
     Json, Router,
     body::Bytes,
@@ -17,11 +15,12 @@ use jaypay_common::{
 use serde::{Deserialize, Serialize};
 
 use super::{
-    CONTROL_NOT_READ, ControlBlockDetail, INVALID_REQUEST, Web, instant, read, review_reason,
+    CONTROL_NOT_READ, ControlBlockDetail, INVALID_REQUEST, Served, Settling, instant, read,
+    review_reason,
 };
 use crate::{
     adapter::settlement_site::{self, SettlementRole},
-    application::{AdoptionRefused, IncarnationAdoption, PaymentUseCases},
+    application::{AdoptionRefused, IncarnationAdoption, PaymentUseCases, SettlementUseCases},
     domain::{
         Activation, Cutover, FrozenStop, MoneyControl, OpenPermit, PayoutAuthorityNow,
         PayoutAuthorityState, adoption::AdoptionRecord,
@@ -71,10 +70,10 @@ const STOPS_NOT_PUT_BACK: Answer = Answer {
 const ADOPTED: &str = "ADOPTED";
 const ADOPTED_BEFORE: &str = "ADOPTED_BEFORE";
 
-pub(super) fn routes<S: PaymentUseCases>() -> Router<Arc<Web<S>>> {
+pub(super) fn routes<S: PaymentUseCases, P: SettlementUseCases>() -> Router<Served<S, P>> {
     Router::new()
-        .route("/settlement/payout-authority", get(authority::<S>))
-        .route("/settlement/payout-authority/adoption", post(adopt::<S>))
+        .route("/settlement/payout-authority", get(authority::<P>))
+        .route("/settlement/payout-authority/adoption", post(adopt::<P>))
         .route_layer(middleware::from_fn(settlement_site::admit))
 }
 
@@ -220,15 +219,15 @@ fn detail<'a>(now: &'a PayoutAuthorityNow, permits: &'a [OpenPermit]) -> Authori
     }
 }
 
-async fn authority<S: PaymentUseCases>(
-    State(web): State<Arc<Web<S>>>,
+async fn authority<P: SettlementUseCases>(
+    State(Settling(settlement)): State<Settling<P>>,
     uri: Uri,
     headers: HeaderMap,
 ) -> Response {
     if let Err(refused) = admin(&headers) {
         return *refused;
     }
-    match web.payments.payout_authority().await {
+    match settlement.payout_authority().await {
         Ok((now, permits)) => Json(detail(&now, &permits)).into_response(),
         Err(_) => default_error(StatusCode::INTERNAL_SERVER_ERROR, uri.path()),
     }
@@ -331,8 +330,8 @@ fn not_adopted(
         .into_response()
 }
 
-async fn adopt<S: PaymentUseCases>(
-    State(web): State<Arc<Web<S>>>,
+async fn adopt<P: SettlementUseCases>(
+    State(Settling(settlement)): State<Settling<P>>,
     uri: Uri,
     headers: HeaderMap,
     body: Bytes,
@@ -351,7 +350,7 @@ async fn adopt<S: PaymentUseCases>(
         Ok(reason) => reason,
         Err(refused) => return *refused,
     };
-    match web.payments.adopt_incarnation(&from, &to, reason).await {
+    match settlement.adopt_incarnation(&from, &to, reason).await {
         Ok(IncarnationAdoption::Now(control)) => Json(adopted_now(&from, &control)).into_response(),
         Ok(IncarnationAdoption::Before(record)) => {
             Json(adopted_before(&to, record.as_ref())).into_response()

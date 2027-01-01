@@ -18,7 +18,7 @@ use jaypay_common::{
 };
 use payment_service::{
     adapter::{banking::BankingService, membership::MembershipService},
-    application::{Bank, Members},
+    application::{Bank, Members, PayoutBank},
     domain::{AccountOnFile, BankAccount, Membership, MembershipId, PayoutAccountId},
 };
 use support::{serve, url};

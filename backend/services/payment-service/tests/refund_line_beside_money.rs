@@ -281,7 +281,12 @@ async fn a_refund_and_a_payout_of_one_payment_asked_at_once_agree_in_both_databa
         );
         seen.push(sides.of_money);
     }
-    beside.service.payments.reconcile_merchants().await.unwrap();
+    beside
+        .service
+        .settlement
+        .reconcile_merchants()
+        .await
+        .unwrap();
     let (status, found) = beside
         .service
         .get("/settlement/merchant-reconciliation")
@@ -302,7 +307,7 @@ impl Suspended {
         let resumed = Arc::new(Barrier::new(2));
         let (reaches, waits) = (reached.clone(), resumed.clone());
         fail_parallel::cfg_callback(
-            service.payments.failpoints(),
+            service.settlement.failpoints(),
             SETTLEMENT_BEFORE_RECORD,
             move || {
                 tokio::task::block_in_place(|| {
@@ -312,9 +317,9 @@ impl Suspended {
             },
         )
         .unwrap();
-        let payments = service.payments.clone();
+        let settlement = service.settlement.clone();
         let run = tokio::spawn(async move {
-            payments
+            settlement
                 .pay_merchants_by_batch(&support::batches::tokyo(), &support::Unleased)
                 .await
                 .unwrap()
@@ -326,7 +331,7 @@ impl Suspended {
     }
 
     async fn resume(self, service: &Payment) -> SettlementRun {
-        fail_parallel::remove(service.payments.failpoints(), SETTLEMENT_BEFORE_RECORD);
+        fail_parallel::remove(service.settlement.failpoints(), SETTLEMENT_BEFORE_RECORD);
         tokio::task::spawn_blocking(move || self.resumed.wait())
             .await
             .unwrap();
@@ -401,7 +406,12 @@ async fn a_refund_the_ledger_took_before_a_started_payout_whose_answer_was_lost_
     assert!(died.is_err(), "the refund did not die after the ledger");
     fail_parallel::remove(failpoints, REFUND_AFTER_LEDGER);
 
-    beside.service.payments.reconcile_merchants().await.unwrap();
+    beside
+        .service
+        .settlement
+        .reconcile_merchants()
+        .await
+        .unwrap();
     let (_, found) = beside
         .service
         .get("/settlement/merchant-reconciliation")

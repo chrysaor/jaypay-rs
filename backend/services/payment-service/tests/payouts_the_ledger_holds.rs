@@ -199,7 +199,7 @@ async fn the_payouts_of_each_state_that_is_left_can_be_listed_and_the_two_states
 async fn held_by_the_reconciliation(service: &Payment, merchant: &str) {
     service.jaypay.shifts_the_ledger_of(merchant, [-1, 0, 0]);
     service
-        .payments
+        .settlement
         .reconcile_merchants()
         .await
         .unwrap()

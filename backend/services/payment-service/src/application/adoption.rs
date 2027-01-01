@@ -1,6 +1,6 @@
 use tracing::warn;
 
-use super::{PaymentService, PayoutControl, Store, StoreFailed};
+use super::{PayoutAuthority, PayoutControl, SettlementService, StoreFailed};
 use crate::domain::{
     Asked, MoneyControl, Reason,
     adoption::{AdoptionRecord, NotAdoptedAgainFor},
@@ -63,15 +63,12 @@ pub trait AdoptionUseCases: Send + Sync + 'static {
     ) -> impl Future<Output = Result<IncarnationAdoption, AdoptionRefused>> + Send;
 }
 
-impl<S, M, W, B, F, H, E> AdoptionUseCases for PaymentService<S, M, W, B, F, H, E>
+impl<S, L, B, F> AdoptionUseCases for SettlementService<S, L, B, F>
 where
-    S: Store + Send + Sync + 'static,
-    M: Send + Sync + 'static,
-    W: PayoutControl + Send + Sync + 'static,
+    S: Adoptions + PayoutAuthority + Send + Sync + 'static,
+    L: PayoutControl + Send + Sync + 'static,
     B: Send + Sync + 'static,
     F: Send + Sync + 'static,
-    H: Send + Sync + 'static,
-    E: Send + Sync + 'static,
 {
     async fn adopt_incarnation(
         &self,

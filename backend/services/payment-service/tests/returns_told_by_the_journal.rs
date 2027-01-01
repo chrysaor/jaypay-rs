@@ -234,10 +234,10 @@ async fn a_run_that_dies_around_the_mark_leaves_the_mark_and_the_place_together(
         service
             .jaypay
             .with(|ledger| ledger.journals_the_return_of(payment));
-        let payments = service.payments.clone();
-        fail_parallel::cfg(payments.failpoints(), point, "1*panic").unwrap();
+        let settlement = service.settlement.clone();
+        fail_parallel::cfg(settlement.failpoints(), point, "1*panic").unwrap();
         let interrupted = tokio::spawn(async move {
-            payments
+            settlement
                 .pay_merchants_by_batch(&BusinessZone::named("Asia/Tokyo").unwrap(), &Unleased)
                 .await
         })
@@ -308,10 +308,10 @@ async fn two_instances_that_read_the_same_page_move_the_place_once_and_record_th
         ledger.journal_delay = Duration::from_millis(500);
     });
     let before = moves(&service).await;
-    let other = service.instance(test_policy());
+    let other = service.settlement_of_another_instance(test_policy());
     let zone = BusinessZone::named("Asia/Tokyo").unwrap();
     let (first, second) = tokio::join!(
-        service.payments.pay_merchants_by_batch(&zone, &Unleased),
+        service.settlement.pay_merchants_by_batch(&zone, &Unleased),
         other.pay_merchants_by_batch(&zone, &Unleased)
     );
     first.unwrap();

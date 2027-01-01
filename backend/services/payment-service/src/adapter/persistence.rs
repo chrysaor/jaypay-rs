@@ -204,6 +204,7 @@ mod payouts;
 mod reconciliations;
 mod refunds;
 
+#[derive(Clone)]
 pub struct PgStore {
     database: Database,
     payouts_stopped: Gauge,

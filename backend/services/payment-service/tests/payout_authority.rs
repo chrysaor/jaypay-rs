@@ -99,7 +99,7 @@ impl Suspended {
         let reached = Arc::new(Barrier::new(2));
         let resumed = Arc::new(Barrier::new(2));
         let (reaches, waits) = (reached.clone(), resumed.clone());
-        fail_parallel::cfg_callback(service.payments.failpoints(), point, move || {
+        fail_parallel::cfg_callback(service.settlement.failpoints(), point, move || {
             tokio::task::block_in_place(|| {
                 reaches.wait();
                 waits.wait();
@@ -107,9 +107,9 @@ impl Suspended {
         })
         .unwrap();
         service.the_next_payout_day_begins().await;
-        let payments = service.payments.clone();
+        let settlement = service.settlement.clone();
         let run = tokio::spawn(async move {
-            payments
+            settlement
                 .pay_merchants_by_batch(&tokyo(), &Unleased)
                 .await
                 .unwrap()
@@ -128,7 +128,7 @@ impl Suspended {
     }
 
     async fn resume(self) -> SettlementRun {
-        fail_parallel::remove(self.service.payments.failpoints(), self.point);
+        fail_parallel::remove(self.service.settlement.failpoints(), self.point);
         let resumes = self.resumed.clone();
         tokio::task::spawn_blocking(move || resumes.wait())
             .await
@@ -391,7 +391,7 @@ async fn a_database_that_the_release_before_handed_over_pays_by_money_and_its_ow
     let (service, handed_over) = handed_over_by_the_release_before().await;
     let kept = &handed_over["payout_authority"][0];
     let now = service
-        .payments
+        .settlement
         .authority_after_its_first_control()
         .await
         .unwrap();
