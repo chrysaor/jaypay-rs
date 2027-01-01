@@ -7,7 +7,7 @@ use payment_service::{
         metrics::{MerchantReconciliationGauges, UnpaidGauges},
         persistence::PgStore,
     },
-    application::{Payments, PayoutBatches, Payouts},
+    application::{PayoutBatches, Payouts},
     domain::{
         MembershipId, QuoteDiscard, SettlementHold,
         payout_batch::{BatchOutcome, PageSettled, PayoutBatch, QuotedForBatch},

@@ -16,7 +16,7 @@ use money_service::{
     },
     application::{AskedReads, Freshness, ReconciliationTiming},
 };
-use payment_service::{Payments, domain::PayoutAuthorityState};
+use payment_service::{Settlement, domain::PayoutAuthorityState};
 use serde_json::{Value, json};
 use sqlx::{Connection, PgConnection};
 use time::Date;
@@ -290,9 +290,12 @@ impl Money {
         body
     }
 
-    pub async fn is_adopted_by(&self, payments: &Payments) {
+    pub async fn is_adopted_by(&self, settlement: &Settlement) {
         self.reconciles().await;
-        let authority = payments.authority_after_its_first_control().await.unwrap();
+        let authority = settlement
+            .authority_after_its_first_control()
+            .await
+            .unwrap();
         assert_eq!(
             (
                 authority.state,

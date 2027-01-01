@@ -1043,11 +1043,14 @@ impl Payment {
             && !self.status.marked_paid_out()
     }
 
-    pub fn offset_took_the_payout_whole(&self) -> bool {
-        self.status.marked_paid_out() && self.payout.is_some_and(|payout| payout.sent() == 0)
+    pub fn refundable(&self) -> i64 {
+        match self.status.customer_payment() {
+            CustomerPayment::Received => self.left_of_the_price(),
+            CustomerPayment::Requested | CustomerPayment::Failed => 0,
+        }
     }
 
-    pub fn refundable(&self) -> i64 {
+    pub fn left_of_the_price(&self) -> i64 {
         self.request.price.amount() - self.refunded.amount
     }
 

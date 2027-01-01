@@ -34,21 +34,34 @@ async fn answers_a_first_request_that_sends_a_flow_step_without_waiting_for_kafk
     database.migrate(migrations()).await.unwrap();
     let knows_nobody = url(serve(axum::Router::new()).await);
     let pool = database.pool().clone();
+    let neighbours = Neighbours {
+        membership: knows_nobody.clone(),
+        banking: knows_nobody.clone(),
+        money: knows_nobody,
+    };
+    let policy = Policy::in_zone(support::batches::tokyo());
+    let flow = FlowEvents::start(&kafka_that_never_answers().await, &Metrics::default());
+    let store = payment_service::store(database, &metrics, policy.zone.clone());
+    let settlement = payment_service::settlement(
+        store.clone(),
+        neighbours.of_the_payouts(),
+        flow.clone(),
+        metrics.clone(),
+        &policy,
+    )
+    .unwrap();
     let payments = payment_service::payments(
-        database,
-        Neighbours {
-            membership: knows_nobody.clone(),
-            banking: knows_nobody.clone(),
-            money: knows_nobody,
-        },
-        FlowEvents::start(&kafka_that_never_answers().await, &Metrics::default()),
+        store,
+        neighbours,
+        flow,
         metrics,
-        Policy::in_zone(support::batches::tokyo()),
+        policy,
         support::test_encryption(),
     )
     .unwrap();
     let (router, _) = support::staffed_router(
         Arc::new(payments),
+        Arc::new(settlement),
         pool,
         url(serve(axum::Router::new()).await),
         &Metrics::default(),

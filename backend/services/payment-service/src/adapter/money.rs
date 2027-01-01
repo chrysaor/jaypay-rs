@@ -8,7 +8,7 @@ mod batches;
 
 use super::ledger::{ENTRIES_READ_AT_ONCE, EntriesRead, Ledger, NotWalked, Walk};
 use crate::{
-    application::{LedgerPage, MoneyLedger, PayoutControl, Wallet},
+    application::{LedgerPage, MoneyLedger, PayoutControl, RefundLedger, Wallet},
     domain::{
         Activation, Asked, ControlBlock, ControlReceipt, ControlSeen, Currency, Debit,
         DebitVoiding, ENTRY_NOT_POSTABLE, JournalRead, LedgerAnswer, MembershipId, MerchantLedger,
@@ -494,6 +494,78 @@ impl MoneyLedger for MoneyService {
         self.batch_told(batch_id, after, limit).await
     }
 
+    async fn reconcile(&self) -> Option<Reconciliation> {
+        match self
+            .client
+            .get::<LedgerReconciliation>(&self.base, "/ledger/reconciliation", &[])
+            .await
+        {
+            Ok(reply) => {
+                if let Some(LedgerReconciliation {
+                    difference: Some(difference),
+                    unbalanced_entries: Some(unbalanced_entries),
+                    mismatched_wallet_count: Some(mismatched_wallet_count),
+                    result,
+                }) = reply.body
+                {
+                    return Some(Reconciliation {
+                        difference,
+                        unbalanced_entries,
+                        mismatched_wallet_count,
+                        gating_found: result.as_deref() == Some(GATING_FOUND),
+                    });
+                }
+                warn!(
+                    status = reply.status.as_u16(),
+                    "money-service did not answer the reconciliation of the ledger"
+                );
+            }
+            Err(unanswered) => {
+                warn!(error = %unanswered, "money-service did not answer the reconciliation of the ledger");
+            }
+        }
+        None
+    }
+
+    async fn merchant_ledgers(&self, up_to: i64, after: Option<&str>) -> Option<LedgerPage> {
+        let up_to = up_to.to_string();
+        let mut query = vec![("upTo", up_to.as_str())];
+        if let Some(after) = after {
+            query.push(("after", after));
+        }
+        match self
+            .client
+            .exchange(
+                Method::GET,
+                &self.base,
+                "/ledger/merchants",
+                &[],
+                |builder| builder.query(&query),
+            )
+            .await
+        {
+            Ok(reply) => {
+                let page = serde_json::from_slice::<MerchantLedgersAnswer>(&reply.body)
+                    .ok()
+                    .filter(|_| reply.status.is_success())
+                    .and_then(MerchantLedgersAnswer::page);
+                if page.is_none() {
+                    warn!(
+                        status = reply.status.as_u16(),
+                        "money-service did not answer the ledger of each merchant"
+                    );
+                }
+                page
+            }
+            Err(unanswered) => {
+                warn!(error = %unanswered, "money-service did not answer the ledger of each merchant");
+                None
+            }
+        }
+    }
+}
+
+impl RefundLedger for MoneyService {
     async fn record_refund(
         &self,
         refund: &Refund,
@@ -590,76 +662,6 @@ impl MoneyLedger for MoneyService {
                 }
             }
             _ => RefundLedgerAnswer::NotAnswered,
-        }
-    }
-
-    async fn reconcile(&self) -> Option<Reconciliation> {
-        match self
-            .client
-            .get::<LedgerReconciliation>(&self.base, "/ledger/reconciliation", &[])
-            .await
-        {
-            Ok(reply) => {
-                if let Some(LedgerReconciliation {
-                    difference: Some(difference),
-                    unbalanced_entries: Some(unbalanced_entries),
-                    mismatched_wallet_count: Some(mismatched_wallet_count),
-                    result,
-                }) = reply.body
-                {
-                    return Some(Reconciliation {
-                        difference,
-                        unbalanced_entries,
-                        mismatched_wallet_count,
-                        gating_found: result.as_deref() == Some(GATING_FOUND),
-                    });
-                }
-                warn!(
-                    status = reply.status.as_u16(),
-                    "money-service did not answer the reconciliation of the ledger"
-                );
-            }
-            Err(unanswered) => {
-                warn!(error = %unanswered, "money-service did not answer the reconciliation of the ledger");
-            }
-        }
-        None
-    }
-
-    async fn merchant_ledgers(&self, up_to: i64, after: Option<&str>) -> Option<LedgerPage> {
-        let up_to = up_to.to_string();
-        let mut query = vec![("upTo", up_to.as_str())];
-        if let Some(after) = after {
-            query.push(("after", after));
-        }
-        match self
-            .client
-            .exchange(
-                Method::GET,
-                &self.base,
-                "/ledger/merchants",
-                &[],
-                |builder| builder.query(&query),
-            )
-            .await
-        {
-            Ok(reply) => {
-                let page = serde_json::from_slice::<MerchantLedgersAnswer>(&reply.body)
-                    .ok()
-                    .filter(|_| reply.status.is_success())
-                    .and_then(MerchantLedgersAnswer::page);
-                if page.is_none() {
-                    warn!(
-                        status = reply.status.as_u16(),
-                        "money-service did not answer the ledger of each merchant"
-                    );
-                }
-                page
-            }
-            Err(unanswered) => {
-                warn!(error = %unanswered, "money-service did not answer the ledger of each merchant");
-                None
-            }
         }
     }
 }

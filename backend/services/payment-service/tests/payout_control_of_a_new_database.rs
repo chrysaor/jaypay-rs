@@ -126,7 +126,7 @@ impl New {
 
     async fn run(&self) -> SettlementRun {
         self.service
-            .payments
+            .settlement
             .pay_merchants_by_batch(&support::batches::tokyo(), &support::Unleased)
             .await
             .unwrap()
@@ -233,7 +233,7 @@ impl New {
     async fn starts_again(&self) {
         let authority = self
             .service
-            .payments
+            .settlement
             .authority_after_its_first_control()
             .await
             .unwrap();
@@ -338,7 +338,10 @@ async fn the_first_enforced_control_is_adopted_once_by_two_instances() {
     let together = Arc::new(Barrier::new(INSTANCES));
     let mut instances = Vec::new();
     for _ in 0..INSTANCES {
-        let (instance, together) = (new.service.instance(test_policy()), together.clone());
+        let (instance, together) = (
+            new.service.settlement_of_another_instance(test_policy()),
+            together.clone(),
+        );
         instances.push(tokio::spawn(async move {
             together.wait().await;
             instance.authority_after_its_first_control().await.unwrap()
@@ -640,7 +643,7 @@ async fn a_permit_written_while_the_adoption_waits_leaves_nothing_adopted_and_no
         let service = new.service.clone();
         tokio::spawn(async move {
             service
-                .payments
+                .settlement
                 .authority_after_its_first_control()
                 .await
                 .unwrap()

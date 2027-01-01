@@ -1,14 +1,21 @@
 mod support;
 
-use std::{sync::Arc, time::Duration};
+use std::{
+    sync::{Arc, Mutex, mpsc},
+    time::Duration,
+};
 
+use jaypay_common::database::POOL_SIZE;
 use payment_service::failpoints::{
     OF_A_REFUND, OF_A_REFUND_SWEEP, REFUND_AFTER_LEDGER, REFUND_BEFORE_LEDGER,
 };
 use reqwest::StatusCode;
 use serde_json::{Value, json};
 use support::{Payment, logged, payment, request_id, test_policy};
-use tokio::sync::{Barrier, Notify};
+use tokio::{
+    sync::{Barrier, Notify},
+    task::JoinHandle,
+};
 use uuid::Uuid;
 
 const PRICE: i64 = 10_000;
@@ -140,7 +147,7 @@ async fn summary(service: &Payment, paid: &Paid) -> Value {
 }
 
 async fn mismatches(service: &Payment) -> Value {
-    service.payments.reconcile_merchants().await.unwrap();
+    service.settlement.reconcile_merchants().await.unwrap();
     let (status, found) = service.get("/settlement/merchant-reconciliation").await;
     assert_eq!(status, StatusCode::OK, "{found}");
     found["mismatches"].clone()
@@ -1467,6 +1474,191 @@ async fn a_refund_and_a_settlement_run_at_once_either_refund_before_the_payout_o
     }
 }
 
+const SHARE_OF_A_PART: i64 = 3900;
+const LEFT_TO_THE_MERCHANT: i64 = PRICE - FEE - SHARE_OF_A_PART;
+
+struct Turns {
+    the_first_stops_at: &'static str,
+    the_first_runs: &'static str,
+    the_second_runs: &'static str,
+}
+
+const REFUND_THEN_QUOTE: Turns = Turns {
+    the_first_stops_at: "LOCK TABLE refund IN SHARE MODE",
+    the_first_runs: "INSERT INTO refund %",
+    the_second_runs: "SELECT payment_id FROM payment WHERE payment.franchise_id = %",
+};
+const QUOTE_THEN_REFUND: Turns = Turns {
+    the_first_stops_at: "LOCK TABLE payout_preparation IN SHARE MODE",
+    the_first_runs: "WITH quoted AS %",
+    the_second_runs: "SELECT payment_id, public_id, request_id, % FROM payment WHERE payment_id = %",
+};
+
+async fn locks_are_waited_for_without_a_limit(service: &Payment) {
+    let mut connections = Vec::new();
+    for _ in 0..POOL_SIZE {
+        let mut connection = service.database.acquire().await.unwrap();
+        sqlx::query("SET lock_timeout = 0")
+            .execute(&mut *connection)
+            .await
+            .unwrap();
+        connections.push(connection);
+    }
+}
+
+async fn waits_behind(service: &Payment, holder: i32, statement: &str) -> i32 {
+    for _ in 0..400 {
+        let waiting: Option<i32> = sqlx::query_scalar(
+            "SELECT pid FROM pg_stat_activity \
+             WHERE datname = current_database() AND wait_event_type = 'Lock' \
+               AND query LIKE $2 AND $1 = ANY(pg_blocking_pids(pid))",
+        )
+        .bind(holder)
+        .bind(statement)
+        .fetch_optional(service.database.pool())
+        .await
+        .unwrap();
+        if let Some(waiting) = waiting {
+            return waiting;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    panic!("no session with {statement} waited behind session {holder}");
+}
+
+async fn in_turn<A, B>(
+    service: &Payment,
+    turns: &Turns,
+    first: impl Future<Output = A> + Send + 'static,
+    second: impl Future<Output = B> + Send + 'static,
+) -> (JoinHandle<A>, JoinHandle<B>)
+where
+    A: Send + 'static,
+    B: Send + 'static,
+{
+    locks_are_waited_for_without_a_limit(service).await;
+    let mut stop = service.database.begin().await.unwrap();
+    sqlx::query(turns.the_first_stops_at)
+        .execute(&mut *stop)
+        .await
+        .unwrap();
+    let stopped_by: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+        .fetch_one(&mut *stop)
+        .await
+        .unwrap();
+    let first = tokio::spawn(first);
+    let holds_the_payment = waits_behind(service, stopped_by, turns.the_first_runs).await;
+    let second = tokio::spawn(second);
+    waits_behind(service, holds_the_payment, turns.the_second_runs).await;
+    stop.rollback().await.unwrap();
+    (first, second)
+}
+
+fn part_refunded(
+    service: &Payment,
+    paid: &Paid,
+) -> impl Future<Output = (StatusCode, Value)> + Send + 'static {
+    let asked = service
+        .client()
+        .post(format!(
+            "{}/payments/{}/refunds",
+            service.service, paid.payment_id
+        ))
+        .bearer_auth(&paid.credential)
+        .header("Idempotency-Key", idempotency())
+        .json(&json!({"amount": 4000, "reason": "DUPLICATE"}))
+        .send();
+    async move {
+        let answer = asked.await.unwrap();
+        (answer.status(), answer.json().await.unwrap())
+    }
+}
+
+fn a_run_of_the_batches(service: &Payment) -> impl Future<Output = ()> + Send + 'static {
+    let settlement = service.settlement.clone();
+    async move {
+        settlement
+            .pay_merchants_by_batch(&support::batches::tokyo(), &support::Unleased)
+            .await
+            .unwrap();
+    }
+}
+
+async fn the_merchant_is_left_with_its_share(service: &Payment, paid: &Paid, receivable: i64) {
+    let sales = summary(service, paid).await;
+    assert_eq!(sales["receivable"], receivable, "{sales}");
+    assert_eq!(
+        sales["paidOut"].as_i64().unwrap() - receivable,
+        LEFT_TO_THE_MERCHANT,
+        "{sales}"
+    );
+    sales_add_up(&sales);
+    assert_eq!(mismatches(service).await, json!([]));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_refund_that_holds_the_payment_before_its_quote_is_made_lowers_the_payout_and_leaves_nothing_owed()
+ {
+    let service = Payment::start().await;
+    let paid = paid(&service).await;
+    service.the_next_payout_day_begins().await;
+
+    let (refunding, settling) = in_turn(
+        &service,
+        &REFUND_THEN_QUOTE,
+        part_refunded(&service, &paid),
+        a_run_of_the_batches(&service),
+    )
+    .await;
+    let (status, answer) = refunding.await.unwrap();
+    settling.await.unwrap();
+    service.settle().await;
+
+    assert_eq!(status, StatusCode::CREATED, "{answer}");
+    assert_eq!(answer["refundStatus"], "SUCCEEDED", "{answer}");
+    assert_eq!(answer["afterPayout"], false, "{answer}");
+    assert_eq!(service.status_of(paid.payment_id).await, "SETTLED");
+    assert_eq!(succeeded_transfers(&service), ["5850 SUCCEEDED"]);
+    the_merchant_is_left_with_its_share(&service, &paid, 0).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_refund_that_waits_while_the_quote_is_made_is_one_after_the_payout_and_the_merchant_owes_its_share()
+ {
+    let service = Payment::start().await;
+    let paid = paid(&service).await;
+    service.the_next_payout_day_begins().await;
+    let (lets_the_ledger_decide, decides) = mpsc::channel();
+    let decides = Mutex::new(decides);
+    fail_parallel::cfg_callback(
+        service.payments.failpoints(),
+        REFUND_BEFORE_LEDGER,
+        move || {
+            tokio::task::block_in_place(|| decides.lock().unwrap().recv().ok());
+        },
+    )
+    .unwrap();
+
+    let (settling, refunding) = in_turn(
+        &service,
+        &QUOTE_THEN_REFUND,
+        a_run_of_the_batches(&service),
+        part_refunded(&service, &paid),
+    )
+    .await;
+    settling.await.unwrap();
+    service.settle_today().await;
+    assert_eq!(service.status_of(paid.payment_id).await, "SETTLED");
+    lets_the_ledger_decide.send(()).unwrap();
+    let (status, answer) = refunding.await.unwrap();
+
+    assert_eq!(status, StatusCode::CREATED, "{answer}");
+    assert_eq!(answer["refundStatus"], "SUCCEEDED", "{answer}");
+    assert_eq!(answer["afterPayout"], true, "{answer}");
+    assert_eq!(succeeded_transfers(&service), ["9750 SUCCEEDED"]);
+    the_merchant_is_left_with_its_share(&service, &paid, SHARE_OF_A_PART).await;
+}
+
 #[tokio::test]
 async fn a_refund_whose_process_dies_at_any_point_is_finished_by_its_repeat_or_the_sweep_and_moves_money_once()
  {
@@ -2559,4 +2751,83 @@ async fn a_quote_dropped_for_a_refund_takes_the_hold_of_a_refusal_of_its_entry_w
     service.settle().await;
     assert_eq!(service.status_of(paid.payment_id).await, "SETTLED");
     assert_eq!(succeeded_transfers(&service), ["7800 SUCCEEDED"]);
+}
+
+#[tokio::test]
+async fn the_list_shows_what_a_refund_request_can_take_before_during_and_after_the_payout() {
+    let service = Payment::start().await;
+    let mut seen = Vec::new();
+    for state in [
+        "before the payout",
+        "in a batch",
+        "paid out",
+        "returned by the bank",
+    ] {
+        let paid = paid(&service).await;
+        let (status, part) = refunded(
+            &paid,
+            &service,
+            json!({"amount": 4000, "reason": "REQUESTED_BY_CUSTOMER"}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED, "{part}");
+        match state {
+            "in a batch" => {
+                service.in_a_batch(paid.payment_id, None).await;
+            }
+            "paid out" => {
+                service.in_a_batch(paid.payment_id, Some(1247)).await;
+            }
+            "returned by the bank" => {
+                let batch = service.in_a_batch(paid.payment_id, Some(2247)).await;
+                sqlx::query("UPDATE payout_batch SET return_number = 2248 WHERE batch_id = $1")
+                    .bind(batch)
+                    .execute(service.database.pool())
+                    .await
+                    .unwrap();
+            }
+            _ => {}
+        }
+
+        let listed = received(&service, &paid).await;
+        let shown = listed["refundableAmount"].as_i64().unwrap();
+        let (over_status, over) = refunded(
+            &paid,
+            &service,
+            json!({"amount": shown + 1, "reason": "DUPLICATE"}),
+        )
+        .await;
+        let (status, taken) = refunded(
+            &paid,
+            &service,
+            json!({"amount": shown, "expectedRefundableAmount": shown, "reason": "DUPLICATE"}),
+        )
+        .await;
+        seen.push((
+            state,
+            listed["paymentStatus"].as_str().unwrap().to_owned(),
+            shown,
+            (over_status.as_u16(), over["error"].clone()),
+            (status.as_u16(), taken["error"].clone()),
+        ));
+    }
+
+    let as_shown = |state, status: &str| {
+        (
+            state,
+            status.to_owned(),
+            PRICE - 4000,
+            (409, json!("REFUND_OVER_THE_PAYMENT")),
+            (201, Value::Null),
+        )
+    };
+    assert_eq!(
+        seen,
+        [
+            as_shown("before the payout", "PAID"),
+            as_shown("in a batch", "PAID"),
+            as_shown("paid out", "SETTLED"),
+            as_shown("returned by the bank", "SETTLED"),
+        ]
+    );
 }

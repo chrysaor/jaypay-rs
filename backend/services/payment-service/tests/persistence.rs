@@ -8,7 +8,7 @@ use payment_service::{
         metrics::{MerchantReconciliationGauges, UnpaidGauges},
         persistence::{PgStore, migrations},
     },
-    application::{Payments, PayoutAuthority},
+    application::{PaymentById, Payments, PayoutAuthority},
     domain::{
         Charge, Currency, FeeRate, MembershipId, NewPayment, PaymentMethod, PaymentStatus, Price,
         RequestId,

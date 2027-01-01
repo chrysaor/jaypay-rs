@@ -36,6 +36,7 @@ flowchart LR
 - **呼び出し**: お金を動かすフローは他のサービスを HTTP で呼び、何かを変える呼び出しにはリクエスト id が付きます。そのため同じ呼び出しがもう一度来ても何も変わりません。呼び出しの間はトランザクションを開いたままにしません。
 - **イベント**: Kafka は起きたことを、自分のテーブルを作る読み手へ届けます。コマンドは運びません。
 - **サービスの内部**: `domain` ← `application` ← `adapter`。`domain` は他の二つを取り込まず、`application` は port を通してのみ外とつながります。
+- **payment-service の内部**: 決済、加盟店、精算、元帳との照合が、一つのデータベースを共有する四つの境界です。テーブルごとに書き込む境界は一つで、`payment` と `merchant` は列ごとに持ち主がいます。決定 [0334](../../decisions/0334-each-table-of-payment-service-has-one-boundary-that-writes-it-and-a-test-reads-the-sql.md)。
 - **すべてのサービスの上限**: 同時に 64 リクエスト、接続プール 10、ロック待ち 1 秒、文の実行 10 秒。上限を超えたリクエストには 503 と `Retry-After` で答えます。
 - **サービスのプロセス**: wallet-service、remittance-service、payment-service は元帳との照合を二つ目のプロセスで動かします。同じイメージを `jobs` コマンドで起動したもので、接続プールは 2、リクエストを受けるポートはありません。別のサービスではありません。サービスのデータベース、マイグレーション、身元を共有し、照合に関するリクエストはすべてサービスが答えます。決定 [0267](../../decisions/archive/0.23.0/0267-the-checks-against-the-ledger-run-in-a-process-of-their-own.md)。money-service にもこのプロセスがあり、一括送金の決済を元帳に記録します。[0291](../../decisions/archive/0.23.0/0291-a-merchant-is-paid-once-a-banking-day-by-one-transfer-for-many-payments.md)。ジョブの一つは CronJob が起動します。毎時、money-query-service のイメージの pod が `forget-handled-recharges` を接続 1 本で一度だけ実行して終了し、CronJob のない環境ではサービス自身がそのジョブを起動します。決定 [0268](../../decisions/archive/0.23.0/0268-one-scheduled-job-is-started-by-a-cronjob-and-a-service-without-one-starts-it-itself.md)。
 
@@ -52,6 +53,7 @@ flowchart LR
 | 失敗しているサービスを呼び出し側が呼ぶのをやめる | Planned | [#220](https://github.com/chrysaor/jaypay-rs/issues/220) |
 | 支払い停止が、支払いを記録する場所と送る場所で守られる | Verified | money-service が判断します。停止中は新しい支払いを記録せず [`recording.rs`](../../../backend/services/money-service/tests/payout_batches/recording.rs)、一括送金の許可も与えません [`grants.rs`](../../../backend/services/money-service/tests/payout_batches/grants.rs)。停止の前に許可がコミットされた一括送金は出ていくことがあります |
 | payment-service が決済、加盟店、精算を一つのサービスに持つ | Partial | 動いていますが大きいです。何を切り出すかは [#483](https://github.com/chrysaor/jaypay-rs/issues/483) で決めます |
+| payment-service の境界は自分のテーブルと列にだけ書き込む | Partial | [`architecture.rs`](../../../backend/services/payment-service/tests/architecture.rs) がソースの書き込み文をすべて読み、境界を越える書き込みが新しくできたとき、持ち主のいないテーブルがあるとき、読めない文があるときに失敗します。まだ境界を越える文はそこに挙げてあります。読み取りは分けていません |
 
 ## 目標アーキテクチャ
 
@@ -73,6 +75,7 @@ flowchart LR
 | 0.15.0 | 精算が専用のサイトで動く | [0075](../../decisions/archive/0.15.0/0075-settlement-runs-on-a-site-of-its-own-whose-views-open-by-role-and-group.md) |
 | 0.16.0 | money-service が元帳になり、仕訳帳が基準になった | [0087](../../decisions/archive/0.16.0/0087-money-service-becomes-the-ledger-and-the-journal-is-the-authority.md) |
 | 0.17.0 | サービスが同時に 64 リクエストだけを処理し、残りを断る | [0125](../../decisions/archive/0.17.0/0125-a-service-works-on-64-requests-at-once-and-refuses-the-rest.md) |
+| 0.24.0 (unreleased) | payment-service のテーブルごとに書き込む境界が一つに決まった | [0334](../../decisions/0334-each-table-of-payment-service-has-one-boundary-that-writes-it-and-a-test-reads-the-sql.md) |
 
 ## 次のステップ
 

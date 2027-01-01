@@ -52,7 +52,7 @@ impl Restored {
         let postgres = Postgres::start().await;
         let money = Arc::new(Money::beside(&postgres, ledger).await);
         let service = Payment::as_its_database_is_beside(postgres, money.clone(), true).await;
-        money.is_adopted_by(&service.payments).await;
+        money.is_adopted_by(&service.settlement).await;
         service.the_next_payout_day_begins().await;
         let mut restored = Self {
             service: Arc::new(service),
@@ -175,7 +175,7 @@ impl Restored {
 
     async fn run(&self) -> SettlementRun {
         self.service
-            .payments
+            .settlement
             .pay_merchants_by_batch(&support::batches::tokyo(), &support::Unleased)
             .await
             .unwrap()

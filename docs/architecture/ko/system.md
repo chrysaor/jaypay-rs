@@ -36,6 +36,7 @@ flowchart LR
 - **호출**: 돈을 움직이는 흐름은 다른 서비스를 HTTP로 부르고, 무언가를 바꾸는 호출에는 요청 id가 붙습니다. 그래서 같은 호출이 다시 와도 아무것도 바뀌지 않습니다. 호출하는 동안에는 트랜잭션을 열어 두지 않습니다.
 - **이벤트**: Kafka는 일어난 일을 자기 테이블을 만드는 독자에게 전합니다. 명령은 싣지 않습니다.
 - **서비스 내부**: `domain` ← `application` ← `adapter`. `domain`은 다른 둘을 가져다 쓰지 않고, `application`은 port를 통해서만 바깥과 닿습니다.
+- **payment-service 내부**: 결제, 가맹점, 정산, 원장 대조 검사가 데이터베이스 하나를 함께 쓰는 네 경계입니다. 테이블마다 쓰는 경계가 하나이고, `payment`와 `merchant`는 열마다 주인이 있습니다. 결정 [0334](../../decisions/0334-each-table-of-payment-service-has-one-boundary-that-writes-it-and-a-test-reads-the-sql.md).
 - **모든 서비스의 한도**: 동시에 64개 요청, 연결 풀 10개, 잠금 대기 1초, 문장 실행 10초. 한도를 넘은 요청은 503과 `Retry-After`로 답합니다.
 - **서비스의 프로세스**: wallet-service, remittance-service, payment-service는 원장 대조 검사를 두 번째 프로세스에서 돌립니다. 같은 이미지를 `jobs` 명령으로 띄운 것이고, 연결 풀은 2개이며 요청을 받는 포트가 없습니다. 별도의 서비스가 아닙니다. 서비스의 데이터베이스와 마이그레이션, 신원을 함께 쓰고, 검사에 관한 요청은 모두 서비스가 답합니다. 결정 [0267](../../decisions/archive/0.23.0/0267-the-checks-against-the-ledger-run-in-a-process-of-their-own.md). money-service에도 이런 프로세스가 있고, 지급 묶음의 결제를 원장에 적습니다. [0291](../../decisions/archive/0.23.0/0291-a-merchant-is-paid-once-a-banking-day-by-one-transfer-for-many-payments.md). 작업 하나는 CronJob이 시작합니다. 매시간 money-query-service 이미지의 pod가 `forget-handled-recharges`를 연결 1개로 한 번 돌리고 끝나며, CronJob이 없는 곳에서는 서비스가 그 작업을 직접 시작합니다. 결정 [0268](../../decisions/archive/0.23.0/0268-one-scheduled-job-is-started-by-a-cronjob-and-a-service-without-one-starts-it-itself.md).
 
@@ -52,6 +53,7 @@ flowchart LR
 | 실패하는 서비스를 호출자가 그만 부른다 | Planned | [#220](https://github.com/chrysaor/jaypay-rs/issues/220) |
 | 지급 정지가 지급을 기록하는 곳과 보내는 곳에서 지켜진다 | Verified | money-service가 판단합니다. 정지 중에는 새 지급을 기록하지 않고 [`recording.rs`](../../../backend/services/money-service/tests/payout_batches/recording.rs), 묶음의 송금도 허가하지 않습니다 [`grants.rs`](../../../backend/services/money-service/tests/payout_batches/grants.rs). 정지 전에 허가가 커밋된 묶음은 나갈 수 있습니다 |
 | payment-service가 결제, 가맹점, 정산을 한 서비스에 담고 있다 | Partial | 동작하지만 큽니다. 무엇을 떼어낼지는 [#483](https://github.com/chrysaor/jaypay-rs/issues/483)에서 정합니다 |
+| payment-service의 경계는 자기 테이블과 열에만 쓴다 | Partial | [`architecture.rs`](../../../backend/services/payment-service/tests/architecture.rs)가 소스에서 쓰기 문장을 모두 읽고, 경계를 넘는 쓰기가 새로 생기거나, 주인 없는 테이블이 있거나, 읽지 못하는 문장이 있으면 실패합니다. 아직 경계를 넘는 문장은 거기에 적혀 있습니다. 읽기는 나누지 않았습니다 |
 
 ## 목표 구조
 
@@ -73,6 +75,7 @@ flowchart LR
 | 0.15.0 | 정산이 자기 사이트에서 돌아감 | [0075](../../decisions/archive/0.15.0/0075-settlement-runs-on-a-site-of-its-own-whose-views-open-by-role-and-group.md) |
 | 0.16.0 | money-service가 원장이 되고, 분개장이 기준이 됨 | [0087](../../decisions/archive/0.16.0/0087-money-service-becomes-the-ledger-and-the-journal-is-the-authority.md) |
 | 0.17.0 | 서비스가 동시에 64개 요청만 처리하고 나머지는 거절함 | [0125](../../decisions/archive/0.17.0/0125-a-service-works-on-64-requests-at-once-and-refuses-the-rest.md) |
+| 0.24.0 (unreleased) | payment-service의 테이블마다 쓰는 경계가 하나로 정해짐 | [0334](../../decisions/0334-each-table-of-payment-service-has-one-boundary-that-writes-it-and-a-test-reads-the-sql.md) |
 
 ## 다음 단계
 
