@@ -12,7 +12,7 @@ use crate::{
     application::{
         Admitted, ApiKeys, Claimed, MerchantReconciliations, Merchants, Payments, Payouts,
         REFUND_CLOSE_STARTED, RefundActed, Refunds, Sessions, StaffRefundAction, StoreFailed,
-        Swept,
+        Swept, UnpaidPage,
     },
     domain::{
         Admission, AdmissionRequest, BankAccount, BankRefusal, BatchPayout, Bucket, BusinessNumber,
@@ -25,8 +25,8 @@ use crate::{
         ReceivedFilter, ReceivedPayment, ReconcileEvery, ReconcileSchedule, RecordedChange,
         RepresentativeName, RequestId, ReturnUrl, ReturnWalkPlace, ReturnsTold, Sales,
         ScheduleChange, SessionId, SettlementHold, StatisticsUnit, StoredMismatch, Term,
-        TermChange, TimeZoneName, UnpaidPayment, UnpaidReason, ledger_check::cut,
-        payout_batch::BatchOutcome, unpaid_by_reason,
+        TermChange, TimeZoneName, UnpaidOfReason, UnpaidPayment, UnpaidReason, WaitingAlike,
+        ledger_check::cut, payout_batch::BatchOutcome, unpaid_by_reason,
     },
     domain::{
         ApprovalDecision, ApprovalReason, DebitVoiding, KeyHolder, KeyScope, ReasonCode,
@@ -380,28 +380,64 @@ macro_rules! select_session_where {
 
 mod batches;
 
-pub const PAID_AND_NOT_PAID_OUT: &str = concat!(
-    "SELECT ",
-    columns!(),
-    ", settlement_hold, ",
-    linked_to_a_batch!("(payout_batch.outcome IS NULL OR payout_batch.outcome = 'MOVED')"),
-    " AS prepared, ",
-    quoted_outside_the_batches!(),
-    " AS quoted_outside_the_batches, ",
-    merchant_is_paid!("payment.franchise_id"),
-    " AS merchant_is_paid, ",
-    merchant_mismatched!("payment.franchise_id"),
-    " AS merchant_held, ",
-    merchant_stop_named!("payment.franchise_id"),
-    " AS merchant_stopped, ",
-    refund_open!(),
-    " AS refund_open, ",
-    balance_negative_of_an_unpaid_payment!(),
-    " AS balance_negative \
+macro_rules! paid_and_not_paid_out {
+    () => {
+        concat!(
+            "SELECT ",
+            columns!(),
+            ", settlement_hold, ",
+            linked_to_a_batch!("(payout_batch.outcome IS NULL OR payout_batch.outcome = 'MOVED')"),
+            " AS prepared, ",
+            quoted_outside_the_batches!(),
+            " AS quoted_outside_the_batches, ",
+            merchant_is_paid!("payment.franchise_id"),
+            " AS merchant_is_paid, ",
+            merchant_mismatched!("payment.franchise_id"),
+            " AS merchant_held, ",
+            merchant_stop_named!("payment.franchise_id"),
+            " AS merchant_stopped, ",
+            refund_open!(),
+            " AS refund_open, ",
+            balance_negative_of_an_unpaid_payment!(),
+            " AS balance_negative \
                  FROM payment WHERE payment_status = 'PAID' \
-                   AND ($1::bigint IS NULL OR payment.payment_id > $1) \
-                   AND (payout_owed IS NOT NULL OR payout - refunded_amount + refunded_fee > 0) \
-                 ORDER BY payment.payment_id LIMIT $2"
+                   AND (payout_owed IS NOT NULL OR payout - refunded_amount + refunded_fee > 0)"
+        )
+    };
+}
+
+macro_rules! what_a_reason_is_read_from {
+    () => {
+        "settlement_hold, prepared, quoted_outside_the_batches, merchant_is_paid, merchant_held, \
+         merchant_stopped, refund_open, balance_negative"
+    };
+}
+
+pub const PAID_AND_NOT_PAID_OUT: &str = concat!(
+    paid_and_not_paid_out!(),
+    " AND ($1::bigint IS NULL OR payment.payment_id > $1) ORDER BY payment.payment_id LIMIT $2"
+);
+
+pub const UNPAID_COUNTED: &str = concat!(
+    "SELECT ",
+    what_a_reason_is_read_from!(),
+    ", ROW(",
+    what_a_reason_is_read_from!(),
+    ")::text AS alike, count(*) AS payments, \
+     min(coalesce(approved_at, requested_at)) AS oldest_paid_at FROM (",
+    paid_and_not_paid_out!(),
+    ") unpaid GROUP BY ",
+    what_a_reason_is_read_from!()
+);
+
+pub const UNPAID_PAGE: &str = concat!(
+    "SELECT * FROM (",
+    paid_and_not_paid_out!(),
+    ") unpaid WHERE ($1::text[] IS NULL OR ROW(",
+    what_a_reason_is_read_from!(),
+    ")::text = ANY($1)) \
+     AND ($2::timestamptz IS NULL OR (requested_at, payment_id) > ($2, $3::bigint)) \
+     ORDER BY requested_at, payment_id LIMIT $4"
 );
 
 pub const RECEIVED_BY_A_MERCHANT: &str = concat!(
@@ -590,16 +626,11 @@ impl PgStore {
         }
     }
 
-    async fn unpaid_rows(
-        &self,
-        after: Option<i64>,
-        limit: Option<i64>,
-    ) -> Result<Vec<UnpaidPayment>, StoreFailed> {
-        self.rows(sqlx::query(PAID_AND_NOT_PAID_OUT).bind(after).bind(limit))
-            .await?
-            .iter()
-            .map(unpaid_payment)
-            .collect()
+    fn report_unpaid(&self, counted: &[CountedAlike]) -> Vec<UnpaidOfReason> {
+        let waiting: Vec<WaitingAlike> = counted.iter().map(|counted| counted.waiting).collect();
+        let by_reason = unpaid_by_reason(&waiting, &self.zone, OffsetDateTime::now_utc());
+        self.unpaid.report(by_reason.clone());
+        by_reason
     }
 
     async fn open_mismatches(
@@ -1096,6 +1127,26 @@ fn unpaid_payment(row: &PgRow) -> Result<UnpaidPayment, StoreFailed> {
         reason,
         payout_prepared: prepared,
     })
+}
+
+struct CountedAlike {
+    alike: String,
+    waiting: WaitingAlike,
+}
+
+fn counted_alike(rows: &[PgRow]) -> Result<Vec<CountedAlike>, StoreFailed> {
+    rows.iter()
+        .map(|row| {
+            Ok(CountedAlike {
+                alike: row.try_get("alike").map_err(failed)?,
+                waiting: WaitingAlike {
+                    reason: waiting(row)?,
+                    payments: row.try_get("payments").map_err(failed)?,
+                    oldest_paid_at: row.try_get("oldest_paid_at").map_err(failed)?,
+                },
+            })
+        })
+        .collect()
 }
 
 fn waiting(row: &PgRow) -> Result<UnpaidReason, StoreFailed> {
@@ -2508,14 +2559,50 @@ impl Payouts for PgStore {
         Ok(Some(payment(&released)?))
     }
 
-    async fn unpaid(&self) -> Result<Vec<UnpaidPayment>, StoreFailed> {
-        let unpaid = self.unpaid_rows(None, None).await?;
-        self.unpaid.report(unpaid_by_reason(
-            &unpaid,
-            &self.zone,
-            OffsetDateTime::now_utc(),
-        ));
-        Ok(unpaid)
+    async fn unpaid_by_reason(&self) -> Result<Vec<UnpaidOfReason>, StoreFailed> {
+        let counted = counted_alike(&self.rows(sqlx::query(UNPAID_COUNTED)).await?)?;
+        Ok(self.report_unpaid(&counted))
+    }
+
+    async fn unpaid_page(
+        &self,
+        reason: Option<UnpaidReason>,
+        after: Option<(OffsetDateTime, i64)>,
+        limit: i64,
+    ) -> Result<UnpaidPage, StoreFailed> {
+        let mut transaction = self.database.begin().await.map_err(failed)?;
+        sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
+            .execute(&mut *transaction)
+            .await
+            .map_err(failed)?;
+        let counted = counted_alike(
+            &sqlx::query(UNPAID_COUNTED)
+                .fetch_all(&mut *transaction)
+                .await
+                .map_err(failed)?,
+        )?;
+        let of_the_reason: Option<Vec<&str>> = reason.map(|reason| {
+            counted
+                .iter()
+                .filter(|counted| counted.waiting.reason == reason)
+                .map(|counted| counted.alike.as_str())
+                .collect()
+        });
+        let rows = sqlx::query(UNPAID_PAGE)
+            .bind(of_the_reason)
+            .bind(after.map(|(requested_at, _)| requested_at))
+            .bind(after.map(|(_, payment_id)| payment_id))
+            .bind(limit)
+            .fetch_all(&mut *transaction)
+            .await
+            .map_err(failed)?;
+        transaction.commit().await.map_err(failed)?;
+        let payments = rows.iter().map(unpaid_payment).collect::<Result<_, _>>()?;
+        Ok(UnpaidPage::of(
+            payments,
+            reason,
+            &self.report_unpaid(&counted),
+        ))
     }
 
     async fn payouts(
