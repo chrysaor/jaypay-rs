@@ -132,7 +132,7 @@ services:
   postgres:
     labels:
       jaypay.logs: component
-    image: postgres:18.7-alpine3.25@sha256:8b91ad9fee480dd9c050dd82285299bd6922db2a7cf19afb00fdb936ec561ce5
+    image: postgres:19.0-alpine3.25@sha256:6b82e2d3451fb17269ec8993e3aaad8e02f8d729c8c207a0a3cb83a3e938b6b8
     <<: *hardened
     user: "70:70"
     tmpfs:
@@ -268,7 +268,7 @@ services:
   clickhouse:
     labels:
       jaypay.logs: component
-    image: clickhouse/clickhouse-server:26.11.25.11@sha256:4f474ff215a7c996cc6d780ec13d371fac5ebbd72a3109c20a355256cb685699
+    image: clickhouse/clickhouse-server:26.12.8.12@sha256:a5b738bf011047fd0ffa6f3bc404741babb3a54329dd9e908ea87e4b8034c773
     <<: *hardened
     user: "101:101"
     tmpfs: [/tmp]
@@ -299,7 +299,7 @@ services:
   settlement-clickhouse:
     labels:
       jaypay.logs: component
-    image: clickhouse/clickhouse-server:26.11.25.11@sha256:4f474ff215a7c996cc6d780ec13d371fac5ebbd72a3109c20a355256cb685699
+    image: clickhouse/clickhouse-server:26.12.8.12@sha256:a5b738bf011047fd0ffa6f3bc404741babb3a54329dd9e908ea87e4b8034c773
     <<: *hardened
     user: "101:101"
     tmpfs: [/tmp]
