@@ -23,6 +23,8 @@ What each release adds and changes, newest first. Every PR into `main` that chan
 
 ### Fixed
 
+- A registry response that ends early now holds only the affected image in the release proof rehearsal. Other verified images can proceed ([#1021](https://github.com/chrysaor/jaypay-rs/issues/1021))
+
 - `make cluster-up` now requires native Pod policies in both environments. On a new cluster it verifies enforcement before synchronizing workloads ([#194](https://github.com/chrysaor/jaypay-rs/issues/194))
 
 - Dev readiness now checks the environment commit requested with `PARITY_CANDIDATE`. Both readiness and GitOps comparison reject annotated tag objects in place of commits ([#194](https://github.com/chrysaor/jaypay-rs/issues/194))
