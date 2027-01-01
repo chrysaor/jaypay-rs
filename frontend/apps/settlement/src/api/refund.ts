@@ -35,9 +35,9 @@ const negativeBalanceSchema = z.object({
   overdue: z.boolean(),
 })
 
-export const refundStatuses = ['REQUESTED', 'AWAITING_APPROVAL', 'NO_WALLET_TO_RECEIVE', 'SUCCEEDED', 'REFUSED'] as const
+export const refundStatuses = ['REQUESTED', 'AWAITING_APPROVAL', 'SUCCEEDED', 'REFUSED'] as const
 
-export const refundActions = ['ask-again', 'close', 'approve', 'refuse'] as const
+export const refundActions = ['ask-again', 'approve', 'refuse'] as const
 
 export type RefundStatus = (typeof refundStatuses)[number]
 export type RefundAction = (typeof refundActions)[number]

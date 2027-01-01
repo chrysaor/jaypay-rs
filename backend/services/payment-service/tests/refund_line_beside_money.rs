@@ -679,9 +679,6 @@ async fn a_later_refund_before_the_payout_beside_an_open_one_sent_the_earlier_wa
     }
 }
 
-const STOOD_WITHOUT_A_WALLET: &str =
-    "UPDATE refund SET refund_status = 'NO_WALLET_TO_RECEIVE' WHERE refund_status = 'REQUESTED'";
-
 impl Beside {
     async fn paid_by(&self, payer: &str) -> Paid {
         let merchant = self.a_merchant().await;
@@ -709,14 +706,6 @@ impl Beside {
         )
         .await
     }
-
-    async fn status_of_the_refund(&self, paid: &Paid) -> String {
-        sqlx::query_scalar("SELECT refund_status FROM refund WHERE payment_id = $1")
-            .bind(paid.payment_id)
-            .fetch_one(self.service.database.pool())
-            .await
-            .unwrap()
-    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -732,65 +721,5 @@ async fn a_refund_to_a_payer_who_is_no_longer_valid_succeeds_and_reaches_the_wal
     let refund = beside.refunded(&paid).await;
 
     assert_eq!(refund["refundStatus"], "SUCCEEDED", "{refund}");
-    assert_eq!(beside.wallet_of(&payer).await, REFUNDED);
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_refund_that_stood_without_a_wallet_succeeds_when_staff_ask_again_and_not_before() {
-    let beside = Beside::start().await;
-    let payer = beside.payer_with(PRICE).await;
-    let paid = beside.paid_by(&payer).await;
-    beside
-        .service
-        .jaypay
-        .with(|members| members.invalid.insert(payer.clone()));
-    let failpoints = beside.service.payments.failpoints();
-    fail_parallel::cfg(failpoints.clone(), REFUND_BEFORE_LEDGER, "panic").unwrap();
-    let died = beside
-        .service
-        .client()
-        .post(format!(
-            "{}/payments/{}/refunds",
-            beside.service.service, paid.payment_id
-        ))
-        .bearer_auth(&paid.credential)
-        .header("Idempotency-Key", Uuid::new_v4().to_string())
-        .json(&json!({"amount": REFUNDED, "reason": "DUPLICATE"}))
-        .send()
-        .await;
-    assert!(died.is_err(), "the refund did not die before the ledger");
-    fail_parallel::remove(failpoints, REFUND_BEFORE_LEDGER);
-    sqlx::raw_sql(STOOD_WITHOUT_A_WALLET)
-        .execute(beside.service.database.pool())
-        .await
-        .unwrap();
-    let refund_id: i64 = sqlx::query_scalar(
-        "SELECT refund_id FROM refund WHERE payment_id = $1 AND line_mode = 'LEDGER'",
-    )
-    .bind(paid.payment_id)
-    .fetch_one(beside.service.database.pool())
-    .await
-    .unwrap();
-
-    beside.service.sweep_refunds().await;
-    let swept = beside.status_of_the_refund(&paid).await;
-    let (status, asked) = beside
-        .service
-        .send(
-            beside
-                .service
-                .client()
-                .post(format!(
-                    "{}/settlement/refunds/{refund_id}/ask-again",
-                    beside.service.service
-                ))
-                .header("x-jaypay-staff", "operator-1")
-                .json(&json!({"reasonCode": "OTHER", "reason": "The ledger takes returned money now", "reference": "CASE-1095"})),
-        )
-        .await;
-
-    assert_eq!(swept, "NO_WALLET_TO_RECEIVE");
-    assert_eq!(status, StatusCode::OK, "{asked}");
-    assert_eq!(asked["refundStatus"], "SUCCEEDED", "{asked}");
     assert_eq!(beside.wallet_of(&payer).await, REFUNDED);
 }

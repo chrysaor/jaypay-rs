@@ -8,6 +8,7 @@ Unreleased decisions stay here until their release ships. The release column nam
 
 | # | Decision | Release | Status | Evidence |
 | --- | --- | --- | --- | --- |
+| [0333](0333-the-proof-of-old-obligations-and-the-refund-without-a-wallet-are-removed.md) | The proof of old obligations and the refund without a wallet are removed, and each migration refuses a database that still needs them | 0.24.0 (unreleased) | accepted | [#963](https://github.com/chrysaor/jaypay-rs/issues/963) |
 | [0330](0330-membership-reads-one-named-key-at-startup.md) | Membership reads one named key at startup | 0.24.0 (unreleased) | accepted | [#1232](https://github.com/chrysaor/jaypay-rs/issues/1232) |
 | [0329](0329-money-service-reads-no-table-of-the-payouts-of-one-payment-and-refuses-a-database-where-one-still-decides.md) | money-service reads no table of the payouts of one payment and refuses a database where one still decides | 0.24.0 (unreleased) | accepted | [#963](https://github.com/chrysaor/jaypay-rs/issues/963) |
 | [0328](0328-payment-service-checks-the-old-payouts-once-in-a-migration-and-refuses-a-database-that-skipped-0-23-0-before-it-migrates.md) | payment-service checks the old payouts once in a migration, and refuses a database that skipped 0.23.0 before it migrates | 0.24.0 (unreleased) | accepted | [#963](https://github.com/chrysaor/jaypay-rs/issues/963) |

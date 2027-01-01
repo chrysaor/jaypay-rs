@@ -38,6 +38,9 @@ const THE_LOCKS_OF_A_PAYOUT: &str =
 const THE_ROW_OF_A_PAYOUT: &str = "SELECT incarnation FROM payout_control FOR SHARE";
 const THE_ENTRY_OF_A_PAYOUT: &str =
     "INSERT INTO ledger_entry (entry_key, recorded_at) VALUES ('payout:1', now())";
+const THE_OBLIGATION_OF_A_PAYOUT: &str = "INSERT INTO payout_obligation \
+       (payment_id, debit_request_id, entry_key, merchant_id, owed, offset_kept, sent, provenance) \
+     VALUES (1, 'payment-1-decrease', 'payout:1', 5, 100, 0, 100, 'VERIFIED_LEGACY')";
 const WAITS_FOR_THE_CONTROL: &str = "SELECT count(*) FROM pg_locks \
      WHERE locktype = 'advisory' AND NOT granted AND pid <> pg_backend_pid()";
 const THE_MIGRATION_ENDS_WITHIN: Duration = Duration::from_secs(4);
@@ -156,6 +159,7 @@ async fn a_payout_recorded_while_the_migration_waits_keeps_the_database_as_it_is
         THE_LOCKS_OF_A_PAYOUT,
         THE_ROW_OF_A_PAYOUT,
         THE_ENTRY_OF_A_PAYOUT,
+        THE_OBLIGATION_OF_A_PAYOUT,
     ] {
         sqlx::raw_sql(statement)
             .execute(&mut *recording)

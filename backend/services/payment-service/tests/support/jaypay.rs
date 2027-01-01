@@ -133,7 +133,6 @@ pub struct Ledger {
     pub refund_refusing_with: Option<String>,
     pub refunds_not_postable: bool,
     pub refund_answer_held: Option<Arc<Notify>>,
-    pub payers_without_wallet: HashSet<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -860,9 +859,6 @@ async fn record_refund_decided(State(jaypay): State<JayPay>, body: Bytes) -> Res
         } else {
             let after_payout = json!(ledger.recorded_payouts.contains_key(&payment_id));
             let payer = text(&record["payerId"]);
-            if ledger.payers_without_wallet.contains(&payer) {
-                return respond(409, r#"{"error":"NO_WALLET_TO_RECEIVE"}"#);
-            }
             *ledger.balances.entry(payer).or_default() += record["amount"].as_i64().unwrap();
             ledger
                 .recorded_refunds

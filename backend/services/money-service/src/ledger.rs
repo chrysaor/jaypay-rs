@@ -1,7 +1,7 @@
 use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
 
-use crate::domain::{ChangeType, NewHold, PaidTwice, Payee, PaymentRefund};
+use crate::domain::{ChangeType, NewHold, Payee, PaymentRefund};
 
 pub const FINGERPRINT_VERSION: i16 = 1;
 
@@ -311,17 +311,6 @@ impl Command {
         bank_paid: bool,
     ) -> Self {
         Self::new(caller, Operation::BankClaimAnswer, debit_request_id).with("bankPaid", bank_paid)
-    }
-
-    pub fn bank_claim_paid_twice(caller: Option<&str>, paid: &PaidTwice) -> Self {
-        Self::new(
-            caller,
-            Operation::BankClaimPaidTwice,
-            &paid.debit_request_id,
-        )
-        .with("paymentId", &paid.payment_id)
-        .with("merchantId", &paid.merchant_id)
-        .with("amount", paid.amount)
     }
 
     pub fn bank_claim_recovery(caller: Option<&str>, debit_request_id: &str) -> Self {

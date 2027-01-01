@@ -10,6 +10,13 @@ const LAST_MIGRATION_BEFORE_THE_OLD_PAYOUTS_ARE_KEPT: i64 = 82;
 const THE_TABLE_IS_MADE: i64 = 83;
 const LAST_MIGRATION_OF_0_23_0: i64 = 84;
 const THE_CHECK_OF_THE_OLD_WORK: i64 = 85;
+const THE_CHECK_OF_THE_REFUNDS: i64 = 86;
+const REFUND_CONTROLS_OF_0_23_0: &str =
+    "https://github.com/chrysaor/jaypay-rs/blob/v0.23.0/docs/runbooks/refund-controls.md";
+const A_REFUND: &str = "\
+INSERT INTO refund (payment_id, merchant_id, payer_id, idempotency_key, amount, fee_back, \
+  merchant_share, reason, requester_kind, requester, refund_status, requested_at) \
+VALUES ($1, 7, 1, gen_random_uuid()::text, 2000, 50, 1950, 'DUPLICATE', 'MERCHANT', '7', $2, now())";
 const NOT_THROUGH_0_23_0: &str = "NOT_UPGRADED_THROUGH_0_23_0";
 const OLD_PAYOUTS_NOT_ENDED: &str = "OLD_PAYOUTS_NOT_ENDED";
 const RUNBOOK_OF_0_23_0: &str =
@@ -327,4 +334,74 @@ async fn a_database_that_0_21_0_did_not_hand_over_is_refused_and_nothing_changes
         )
         .await;
     }
+}
+
+async fn refund(connection: &mut PgConnection, status: &str) {
+    let paid = old::payment(connection, 7, "PAID", old::Payout::NotStarted).await;
+    sqlx::query(A_REFUND)
+        .bind(paid)
+        .bind(status)
+        .execute(connection)
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn a_database_with_a_refund_that_waits_for_a_wallet_is_refused_and_the_refund_is_left_as_it_is()
+ {
+    let postgres = Postgres::start().await;
+    let mut connection = of_0_23_0(&postgres).await;
+    through_0_23_0(&postgres, &mut connection).await;
+    for status in ["REQUESTED", "NO_WALLET_TO_RECEIVE", "NO_WALLET_TO_RECEIVE"] {
+        refund(&mut connection, status).await;
+    }
+    let before = seen(&mut connection).await;
+
+    let refused = upgrade(&postgres.database().await)
+        .await
+        .expect_err("a refund that waits for a wallet was taken")
+        .to_string();
+
+    for said in [
+        "REFUND_WAITS_FOR_A_WALLET: 2 refunds",
+        "Nothing was changed",
+        REFUND_CONTROLS_OF_0_23_0,
+    ] {
+        assert!(refused.contains(said), "{said}: {refused}");
+    }
+    let after = seen(&mut connection).await;
+    assert_eq!(after.newest, Some(THE_CHECK_OF_THE_OLD_WORK));
+    assert_eq!(after.schema, before.schema);
+    let but_the_migrations = |seen: &Seen| {
+        seen.rows
+            .iter()
+            .filter(|row| !row.starts_with("_sqlx_migrations:"))
+            .cloned()
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(but_the_migrations(&after), but_the_migrations(&before));
+}
+
+#[tokio::test]
+async fn a_database_whose_refunds_wait_for_no_wallet_passes_the_check_of_the_refunds() {
+    let postgres = Postgres::start().await;
+    let mut connection = of_0_23_0(&postgres).await;
+    through_0_23_0(&postgres, &mut connection).await;
+    for status in ["REQUESTED", "AWAITING_APPROVAL", "SUCCEEDED", "REFUSED"] {
+        refund(&mut connection, status).await;
+    }
+    let before = seen(&mut connection).await;
+
+    upgrade(&postgres.database().await).await.unwrap();
+
+    let after = seen(&mut connection).await;
+    assert!(after.newest >= Some(THE_CHECK_OF_THE_REFUNDS));
+    let refunds = |seen: &Seen| {
+        seen.rows
+            .iter()
+            .find(|row| row.starts_with("refund:"))
+            .cloned()
+            .unwrap()
+    };
+    assert_eq!(refunds(&after), refunds(&before));
 }

@@ -24,20 +24,12 @@ import { useTrail } from '@jaypay/ui/trail'
 const statusLabels: Record<RefundStatus, string> = {
   REQUESTED: 'Waiting for the ledger',
   AWAITING_APPROVAL: 'Over the limit of a day of the merchant',
-  NO_WALLET_TO_RECEIVE: 'The payer has no wallet to receive it',
   SUCCEEDED: 'Refunded',
   REFUSED: 'Refused',
 }
 
 const actionsOf: Partial<Record<RefundStatus, EvidenceButton[]>> = {
-  REQUESTED: [
-    { key: 'ask-again', label: 'Ask the ledger again' },
-    { key: 'close', label: 'Close without a refund' },
-  ],
-  NO_WALLET_TO_RECEIVE: [
-    { key: 'ask-again', label: 'Ask the ledger again', needsReference: true },
-    { key: 'close', label: 'Close without a refund', needsReference: true },
-  ],
+  REQUESTED: [{ key: 'ask-again', label: 'Ask the ledger again' }],
   AWAITING_APPROVAL: [
     { key: 'approve', label: 'Approve the refund' },
     { key: 'refuse', label: 'Refuse the refund' },
@@ -137,10 +129,8 @@ export function Refunds() {
     <>
       <h1>Refunds</h1>
       <p className="summary">
-        The refunds of payments by their state, newest first, fifty a page. A refund waits for the ledger, for an approval when it goes over the
-        limit of a day of its merchant, or for a wallet of the payer. A settlement manager asks the ledger again, closes
-        a refund without moving money, or approves or refuses one, with a reason, and a refund to a payer without a
-        wallet with the reference of its evidence.
+        The refunds of payments by their state, newest first, fifty a page. A refund waits for the ledger, or for an approval when it goes over the
+        limit of a day of its merchant. A settlement manager asks the ledger again, or approves or refuses one, with a reason.
       </p>
       <div className="toolbar">
         <label>

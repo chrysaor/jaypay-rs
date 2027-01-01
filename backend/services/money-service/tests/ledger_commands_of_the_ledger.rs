@@ -236,20 +236,17 @@ async fn the_confirmation_of_a_transfer_and_the_answer_of_the_bank_to_a_claim_ar
 }
 
 #[tokio::test]
-async fn a_second_transfer_of_a_payout_and_its_recovery_are_recorded_and_another_payload_is_refused()
+async fn the_recovery_of_a_second_transfer_of_a_payout_is_recorded_beside_the_claim_0_23_0_recorded()
  {
     let money = Money::start().await;
     let paid = paid(&money).await;
     money.payout_recorded(&payout_of(&paid, 90)).await;
     money.payout_confirmed_as_0_22_0_did(&paid.payment_id).await;
     let transfer = format!("payout-{}", new_request_id());
-    let twice = |amount: i64| json!({"requestId": transfer, "paymentId": paid.payment_id, "merchantId": paid.merchant, "amount": amount});
+    money
+        .paid_twice_as_0_23_0_booked_it(&paid.payment_id, &paid.merchant, &transfer, 2910)
+        .await;
 
-    let (status, first) = by_staff(&money, "/ledger/bank-claims/paid-twice", &twice(2910)).await;
-    assert_eq!(status, StatusCode::OK, "{first}");
-    let (status, refused) = by_staff(&money, "/ledger/bank-claims/paid-twice", &twice(2909)).await;
-    assert_eq!(status, StatusCode::CONFLICT, "{refused}");
-    assert_eq!(refused["error"], "REQUEST_ID_REUSED");
     let (status, recovered) = by_staff(
         &money,
         "/ledger/bank-claims/recover",

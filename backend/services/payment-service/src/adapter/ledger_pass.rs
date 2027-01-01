@@ -1399,7 +1399,7 @@ impl PassGauges {
              (SELECT floor(coalesce(extract(epoch FROM now() - min(refund.requested_at)), 0))::bigint \
                  FROM payment_ledger_finding finding JOIN refund USING (refund_id) \
                  WHERE finding.kind = 'REFUND_STILL_OPEN' AND finding.cleared_at IS NULL \
-                 AND refund.refund_status IN ('REQUESTED', 'AWAITING_APPROVAL', 'NO_WALLET_TO_RECEIVE')), \
+                 AND refund.refund_status IN ('REQUESTED', 'AWAITING_APPROVAL')), \
              coalesce((SELECT CASE WHEN walk_until = walk_from \
                      THEN floor(extract(epoch FROM now() - walk_bound_since)) ELSE 0 END \
                  FROM payment_ledger_pass ORDER BY pass_id DESC LIMIT 1), 0)::bigint, \

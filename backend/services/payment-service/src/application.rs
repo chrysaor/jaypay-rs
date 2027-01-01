@@ -33,7 +33,7 @@ use crate::domain::{
     RECONCILIATION_UNREAD, REFUND_SENT_BEFORE_THE_TURN, Reason, ReceivedFilter, ReceivedPayment,
     ReconcileEvery, ReconcileSchedule, Reconciliation, RecordedChange, Refund, RefundAsked,
     RefundAttempt, RefundControlChange, RefundControls, RefundDispatch, RefundLedgerAnswer,
-    RefundPolicy, RefundStatus, RefundVoiding, Refusal, RequestId, ReturnWalkPlace, ReturnsTold,
+    RefundPolicy, RefundStatus, Refusal, RequestId, ReturnWalkPlace, ReturnsTold,
     SESSION_RANDOM_BYTES, Sales, ScheduleChange, SessionId, SettlementHold, Statistics,
     StatisticsUnit, TimeZoneName, UnpaidOfReason, UnpaidPayment, UnpaidReason, mismatches,
     payout_batch::{BatchAnswer, BatchAsked, BatchPage, MerchantDue, PayoutBatch},
@@ -143,10 +143,7 @@ impl From<MembershipNotConfirmed> for PaymentRefused {
 pub enum RefundRefused {
     NotFound,
     NotWaiting,
-    EvidenceRequired,
     ApproverIsRequester,
-    InTheLedger,
-    NotVoided,
     StoreFailed,
 }
 
@@ -154,7 +151,6 @@ pub enum RefundRefused {
 pub enum RefundActed {
     Acted(Box<Refund>),
     NotWaiting,
-    EvidenceRequired,
     ApproverIsRequester,
 }
 
@@ -162,7 +158,6 @@ fn acted(acted: RefundActed) -> Result<Refund, RefundRefused> {
     match acted {
         RefundActed::Acted(refund) => Ok(*refund),
         RefundActed::NotWaiting => Err(RefundRefused::NotWaiting),
-        RefundActed::EvidenceRequired => Err(RefundRefused::EvidenceRequired),
         RefundActed::ApproverIsRequester => Err(RefundRefused::ApproverIsRequester),
     }
 }
@@ -173,22 +168,7 @@ impl From<StoreFailed> for RefundRefused {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum StaffRefundAction {
-    AskAgain,
-    Close,
-}
-
-pub const REFUND_CLOSE_STARTED: &str = "REFUND_CLOSE_STARTED";
-
-impl StaffRefundAction {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::AskAgain => "REFUND_ASK_AGAIN",
-            Self::Close => "REFUND_CLOSE",
-        }
-    }
-}
+pub const REFUND_ASK_AGAIN: &str = "REFUND_ASK_AGAIN";
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum MerchantRefused {
@@ -714,16 +694,9 @@ pub trait Refunds {
 
     fn open_refunds(&self) -> impl Future<Output = Result<OpenRefunds, StoreFailed>> + Send;
 
-    fn start_refund_close(
+    fn ask_refund_again(
         &self,
         id: i64,
-        reason: &Reason,
-    ) -> impl Future<Output = Result<RefundActed, StoreFailed>> + Send;
-
-    fn note_refund_action(
-        &self,
-        id: i64,
-        action: StaffRefundAction,
         reason: &Reason,
     ) -> impl Future<Output = Result<RefundActed, StoreFailed>> + Send;
 
@@ -910,8 +883,6 @@ pub trait Wallet {
         refund: &Refund,
         dispatch: &RefundDispatch,
     ) -> impl Future<Output = RefundLedgerAnswer> + Send;
-
-    fn void_refund(&self, refund: &Refund) -> impl Future<Output = RefundVoiding> + Send;
 
     fn reconcile(&self) -> impl Future<Output = Option<Reconciliation>> + Send;
 
@@ -1198,10 +1169,9 @@ pub trait PaymentUseCases:
         page: Page,
     ) -> impl Future<Output = Result<Listed<Refund>, StoreFailed>> + Send;
 
-    fn act_on_refund(
+    fn ask_refund_again(
         &self,
         id: i64,
-        action: StaffRefundAction,
         reason: Reason,
     ) -> impl Future<Output = Result<Refund, RefundRefused>> + Send;
 
@@ -1607,29 +1577,6 @@ where
         self.store.open_refunds().await
     }
 
-    async fn void_the_refund_to_close(
-        &self,
-        id: i64,
-        reason: &Reason,
-    ) -> Result<(), RefundRefused> {
-        let refund = acted(self.store.start_refund_close(id, reason).await?)?;
-        match self.wallet.void_refund(&refund).await {
-            RefundVoiding::Voided => Ok(()),
-            RefundVoiding::Recorded => {
-                error!(
-                    refund_id = id,
-                    payment_id = refund.payment_id,
-                    staff = reason.staff,
-                    "Refund {} of payment {} is not closed: the ledger recorded it. Asking the ledger again ends it as SUCCEEDED, and one that cannot be asked again goes to a developer",
-                    id,
-                    refund.payment_id
-                );
-                Err(RefundRefused::InTheLedger)
-            }
-            RefundVoiding::Unconfirmed => Err(RefundRefused::NotVoided),
-        }
-    }
-
     async fn send_refund(&self, refund: Refund) -> Result<Refund, StoreFailed> {
         match self.ask_the_ledger_about(refund).await? {
             AskedAbout::Sent(refund) | AskedAbout::Withheld(refund) => Ok(refund),
@@ -1678,17 +1625,6 @@ where
         };
         if moved {
             self.flow.refund_concluded(&concluded);
-            if concluded.status == RefundStatus::NoWalletToReceive {
-                error!(
-                    refund_id = concluded.id,
-                    payment_id = concluded.payment_id,
-                    payer_id = concluded.payer.as_str(),
-                    "Refund {} of payment {} waits for staff: the payer {} has no wallet to receive it, so the ledger is unchanged",
-                    concluded.id,
-                    concluded.payment_id,
-                    concluded.payer.as_str()
-                );
-            }
         }
         Ok(AskedAbout::Sent(concluded))
     }
@@ -2734,17 +2670,9 @@ where
         Ok(page.cut(found, |refund| refund.id))
     }
 
-    async fn act_on_refund(
-        &self,
-        id: i64,
-        action: StaffRefundAction,
-        reason: Reason,
-    ) -> Result<Refund, RefundRefused> {
-        if action == StaffRefundAction::Close {
-            self.void_the_refund_to_close(id, &reason).await?;
-        }
+    async fn ask_refund_again(&self, id: i64, reason: Reason) -> Result<Refund, RefundRefused> {
         failpoint!(self, REFUND_BEFORE_STAFF);
-        let noted = self.store.note_refund_action(id, action, &reason).await?;
+        let noted = self.store.ask_refund_again(id, &reason).await?;
         failpoint!(self, REFUND_AFTER_STAFF);
         let refund = acted(noted)?;
         info!(
@@ -2752,19 +2680,12 @@ where
             payment_id = refund.payment_id,
             staff = reason.staff,
             reason_code = reason.code.as_str(),
-            action = action.as_str(),
-            "A staff member took the action {} on refund {} of payment {}",
-            action.as_str(),
+            action = REFUND_ASK_AGAIN,
+            "A staff member took the action {REFUND_ASK_AGAIN} on refund {} of payment {}",
             id,
             refund.payment_id
         );
-        match action {
-            StaffRefundAction::AskAgain => Ok(self.send_refund(refund).await?),
-            StaffRefundAction::Close => {
-                self.flow.refund_concluded(&refund);
-                Ok(refund)
-            }
-        }
+        Ok(self.send_refund(refund).await?)
     }
 
     async fn decide_approval(

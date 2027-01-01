@@ -3631,10 +3631,6 @@ spec:
         - method: POST
           path:
             type: RegularExpression
-            value: /api/payment/settlement/refunds/[0-9]+/close
-        - method: POST
-          path:
-            type: RegularExpression
             value: /api/payment/settlement/refunds/[0-9]+/approve
         - method: POST
           path:

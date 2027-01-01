@@ -165,14 +165,12 @@ impl RefundSeen {
     }
 
     fn against(&self, kept: &RefundKept) -> Result<RefundVerdict, Vec<Finding>> {
-        use RefundStatus::{AwaitingApproval, NoWalletToReceive, Refused, Requested, Succeeded};
+        use RefundStatus::{AwaitingApproval, Refused, Requested, Succeeded};
         match (self.status, kept) {
             (_, RefundKept::Disagrees(_)) => Err(vec![Finding::RefundEvidenceBroken]),
             (Succeeded, RefundKept::Nothing) => Err(vec![Finding::RefundWithoutAnEntry]),
             (Refused, RefundKept::Nothing) => Ok(RefundVerdict::Agrees),
-            (Requested | AwaitingApproval | NoWalletToReceive, RefundKept::Nothing) => {
-                Ok(RefundVerdict::Open)
-            }
+            (Requested | AwaitingApproval, RefundKept::Nothing) => Ok(RefundVerdict::Open),
             (Succeeded, RefundKept::Refunded(posted)) if self.agrees_with(posted) => {
                 Ok(RefundVerdict::Agrees)
             }
@@ -180,7 +178,7 @@ impl RefundSeen {
                 Ok(RefundVerdict::Open)
             }
             (Succeeded | Requested, RefundKept::Refunded(_)) => Err(vec![Finding::RefundDiffers]),
-            (Refused | AwaitingApproval | NoWalletToReceive, RefundKept::Refunded(posted)) => {
+            (Refused | AwaitingApproval, RefundKept::Refunded(posted)) => {
                 let mut found = vec![Finding::EntryOfARefundNotMade];
                 if !self.agrees_with(posted) {
                     found.push(Finding::RefundDiffers);

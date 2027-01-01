@@ -38,7 +38,6 @@ async fn refunds_that_agree_end_a_pass_as_pass_and_only_the_open_ones_are_read_a
     stack.refund(payment, "REFUSED").await;
     let requested = stack.refund(payment, "REQUESTED").await;
     let waiting = stack.refund(payment, "AWAITING_APPROVAL").await;
-    let homeless = stack.refund(payment, "NO_WALLET_TO_RECEIVE").await;
     let unheard = stack.refunded(payment, "REQUESTED").await;
 
     let first = stack.ended(&worker).await;
@@ -47,14 +46,13 @@ async fn refunds_that_agree_end_a_pass_as_pass_and_only_the_open_ones_are_read_a
     let pass = stack.ended(&worker).await;
     assert_eq!(pass["result"], "PASS", "{pass}");
     assert_eq!(refund_range(&pass), [0, unheard, unheard, unheard]);
-    assert_eq!(refund_counts(&pass), [6, 2, 4, 0, 0]);
+    assert_eq!(refund_counts(&pass), [5, 2, 3, 0, 0]);
     assert_eq!(counts(&pass), [1, 1, 0, 0, 0]);
     assert_eq!(
         stack.open_of_refunds().await,
         kinds(&[
             (requested, "REFUND_STILL_OPEN"),
             (waiting, "REFUND_STILL_OPEN"),
-            (homeless, "REFUND_STILL_OPEN"),
             (unheard, "REFUND_STILL_OPEN"),
         ])
     );
@@ -65,17 +63,14 @@ async fn refunds_that_agree_end_a_pass_as_pass_and_only_the_open_ones_are_read_a
     let next = stack.ended(&worker).await;
     assert_eq!(next["result"], "PASS");
     assert_eq!(refund_range(&next), [unheard; 4]);
-    assert_eq!(refund_counts(&next), [4, 2, 2, 0, 0]);
+    assert_eq!(refund_counts(&next), [3, 2, 1, 0, 0]);
     assert_eq!(
         stack.beside.faults.refunds.asked(),
-        [[requested, waiting, homeless, unheard].map(|id| id.to_string())]
+        [[requested, waiting, unheard].map(|id| id.to_string())]
     );
     assert_eq!(
         stack.open_of_refunds().await,
-        kinds(&[
-            (waiting, "REFUND_STILL_OPEN"),
-            (homeless, "REFUND_STILL_OPEN"),
-        ])
+        kinds(&[(waiting, "REFUND_STILL_OPEN")])
     );
     assert!(refunded < requested);
 }
@@ -111,7 +106,6 @@ async fn what_differs_between_a_refund_and_the_ledger_is_found_by_its_kind() {
     let payment = stack.debited("PAID").await;
     let missing = stack.refund(payment, "SUCCEEDED").await;
     let refused = stack.refunded(payment, "REFUSED").await;
-    let homeless = stack.refunded(payment, "NO_WALLET_TO_RECEIVE").await;
     let waiting = stack.refunded(payment, "AWAITING_APPROVAL").await;
     let differing = stack.refunded(payment, "SUCCEEDED").await;
     stack
@@ -134,12 +128,11 @@ async fn what_differs_between_a_refund_and_the_ledger_is_found_by_its_kind() {
 
     let pass = stack.compared(&worker).await;
     assert_eq!(pass["result"], "MISMATCH");
-    assert_eq!(count(&pass, "findings"), 8);
-    assert_eq!(refund_counts(&pass), [7, 0, 0, 7, 0]);
+    assert_eq!(count(&pass, "findings"), 7);
+    assert_eq!(refund_counts(&pass), [6, 0, 0, 6, 0]);
     let found = kinds(&[
         (missing, "REFUND_WITHOUT_AN_ENTRY"),
         (refused, "ENTRY_OF_A_REFUND_NOT_MADE"),
-        (homeless, "ENTRY_OF_A_REFUND_NOT_MADE"),
         (waiting, "ENTRY_OF_A_REFUND_NOT_MADE"),
         (differing, "REFUND_DIFFERS"),
         (both, "ENTRY_OF_A_REFUND_NOT_MADE"),
@@ -160,19 +153,19 @@ async fn what_differs_between_a_refund_and_the_ledger_is_found_by_its_kind() {
 
     let again = stack.ended(&worker).await;
     assert_eq!(again["result"], "MISMATCH");
-    assert_eq!(count(&again, "findings"), 8);
-    assert_eq!(refund_counts(&again), [7, 0, 0, 7, 0]);
+    assert_eq!(count(&again, "findings"), 7);
+    assert_eq!(refund_counts(&again), [6, 0, 0, 6, 0]);
     let kept = stack.refund_findings().await;
-    assert_eq!(kept.len(), 8, "{kept:?}");
+    assert_eq!(kept.len(), 7, "{kept:?}");
     assert!(kept.iter().all(|kept| kept.passes_seen == 2), "{kept:?}");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn an_entry_that_arrives_before_a_refund_without_a_wallet_is_closed_stays_the_same_finding() {
+async fn an_entry_that_arrives_before_a_refund_that_waits_is_refused_stays_the_same_finding() {
     let stack = Stack::start().await;
     let worker = stack.worker("a");
     let payment = stack.debited("PAID").await;
-    let refund = stack.refund(payment, "NO_WALLET_TO_RECEIVE").await;
+    let refund = stack.refund(payment, "AWAITING_APPROVAL").await;
     assert_eq!(stack.compared(&worker).await["result"], "PASS");
 
     stack.refund_is_recorded(refund).await;
@@ -227,7 +220,7 @@ async fn a_refund_that_was_asked_again_and_came_back_to_its_state_was_not_standi
     let stack = Stack::start().await;
     let worker = stack.worker("a");
     let payment = stack.debited("PAID").await;
-    let refund = stack.refund(payment, "NO_WALLET_TO_RECEIVE").await;
+    let refund = stack.refund(payment, "AWAITING_APPROVAL").await;
     stack.reads_the_ceiling(&worker).await;
 
     let pass = stack.begun(&worker, Phase::ComparingRefunds).await;
@@ -712,7 +705,7 @@ async fn a_pass_changes_no_refund_no_payment_and_no_record_of_the_ledger() {
     let worker = stack.worker("a");
     let payment = stack.debited("PAID").await;
     stack.refund(payment, "SUCCEEDED").await;
-    stack.refunded(payment, "NO_WALLET_TO_RECEIVE").await;
+    stack.refunded(payment, "AWAITING_APPROVAL").await;
     stack.refund(payment, "REQUESTED").await;
     let kept = async || -> [Value; 2] {
         [
@@ -751,7 +744,7 @@ async fn the_gauges_tell_the_age_of_the_oldest_open_refund_apart_from_that_of_a_
     assert_eq!(gauge(&metrics, OLDEST_OPEN_REFUND), 0);
 
     let payment = stack.debited("PAID").await;
-    for (status, hours) in [("NO_WALLET_TO_RECEIVE", 2), ("AWAITING_APPROVAL", 1)] {
+    for (status, hours) in [("REQUESTED", 2), ("AWAITING_APPROVAL", 1)] {
         let id = stack.refund(payment, status).await;
         stack
             .refund_is_changed(
@@ -765,12 +758,10 @@ async fn the_gauges_tell_the_age_of_the_oldest_open_refund_apart_from_that_of_a_
     assert!((7_200..7_260).contains(&gauge(&metrics, OLDEST_OPEN_REFUND)));
     assert_eq!(gauge(&metrics, OLDEST_OPEN), 0);
 
-    sqlx::query(
-        "UPDATE refund SET refund_status = 'REFUSED' WHERE refund_status = 'NO_WALLET_TO_RECEIVE'",
-    )
-    .execute(stack.pool())
-    .await
-    .unwrap();
+    sqlx::query("UPDATE refund SET refund_status = 'REFUSED' WHERE refund_status = 'REQUESTED'")
+        .execute(stack.pool())
+        .await
+        .unwrap();
     read().await;
     assert!((3_600..3_660).contains(&gauge(&metrics, OLDEST_OPEN_REFUND)));
 }

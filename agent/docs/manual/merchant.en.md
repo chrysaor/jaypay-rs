@@ -38,7 +38,7 @@ Open **Refunds** and check **Refund settings**. In **Ask for a refund**, enter t
 
 ## merchant-refund-states | Why does a refund say AWAITING_APPROVAL or REFUSED?
 
-Read the refund status in **Refunds**. `REQUESTED` means the request is recorded. `AWAITING_APPROVAL` means a JayPay operator must decide. The API can report `DAILY_AMOUNT_LIMIT` or `DAILY_COUNT_LIMIT` as the approval reason. `REFUSED` includes a refusal reason when available, for example `REFUND_WINDOW_EXPIRED`, `REFUNDS_DISABLED` or `REFUNDABLE_AMOUNT_CHANGED`. Review the reason and payment details before making a new request. `NO_WALLET_TO_RECEIVE` means JayPay could not credit the member's wallet. Refer the case to JayPay with the payment and refund IDs. Treat `SUCCEEDED` as the completed state. [Refund screen](../../../frontend/apps/web/src/merchant/Refunds.tsx) · [Refund contract](../../../docs/api-contract.md) · [Refund states](../../../docs/flow-states.md)
+Read the refund status in **Refunds**. `REQUESTED` means the request is recorded. `AWAITING_APPROVAL` means a JayPay operator must decide. The API can report `DAILY_AMOUNT_LIMIT` or `DAILY_COUNT_LIMIT` as the approval reason. `REFUSED` includes a refusal reason when available, for example `REFUND_WINDOW_EXPIRED`, `REFUNDS_DISABLED` or `REFUNDABLE_AMOUNT_CHANGED`. Review the reason and payment details before making a new request. Treat `SUCCEEDED` as the completed state. [Refund screen](../../../frontend/apps/web/src/merchant/Refunds.tsx) · [Refund contract](../../../docs/api-contract.md) · [Refund states](../../../docs/flow-states.md)
 
 ## merchant-webhook-setup | How do I receive refund webhooks securely?
 

@@ -12,11 +12,11 @@ use crate::domain::{
     BalanceDifferenceChange, BalanceRow, BankClaim, BankDay, BankSide, ChangeStatus, ChangeType,
     ClaimOf, ClaimStatus, ComparedDay, ControlResult, ControlSeen, DayCompared, DebitMismatch,
     Entry, Finding, KeptRun, LedgerRead, LiftOf, MerchantLedgerPage, MerchantLedgers, MerchantRoom,
-    NotPosted, NotRefundable, ObligationProvenance, ObligationUnproven, OpenedTopUp, PaidTwice,
-    Payee, PaymentRefund, PayoutGate, PayoutObligation, Posting, Reason, Reconciliation,
-    RefundMismatch, ReviewAction, ReviewActionKind, RunOutcome, RunReason, Scoped, SumsRun,
-    VerifyWhen, Voiding, Wallet, WalletChange, WalletEvent, WalletEventMismatches,
-    debit_of_the_remittance, holds_the_recharge_of,
+    NotPosted, NotRefundable, OpenedTopUp, Payee, PaymentRefund, PayoutGate, PayoutObligation,
+    Posting, Reason, Reconciliation, RefundLineUnproven, RefundMismatch, ReviewAction,
+    ReviewActionKind, RunOutcome, RunReason, Scoped, SumsRun, VerifyWhen, Voiding, Wallet,
+    WalletChange, WalletEvent, WalletEventMismatches, debit_of_the_remittance,
+    holds_the_recharge_of,
 };
 use crate::domain::{
     checkpoint::RevisionRun,
@@ -264,28 +264,6 @@ pub enum ClaimFailed {
     NotPosted(NotPosted),
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum PaidTwiceFailed {
-    PayoutNotConfirmed,
-    NotTheAmount,
-    NotTheMerchant,
-    RecordedOtherwise,
-    StoreFailed,
-    NotPosted(NotPosted),
-}
-
-impl From<NotPosted> for PaidTwiceFailed {
-    fn from(defect: NotPosted) -> Self {
-        Self::NotPosted(defect)
-    }
-}
-
-impl From<StoreFailed> for PaidTwiceFailed {
-    fn from(_: StoreFailed) -> Self {
-        Self::StoreFailed
-    }
-}
-
 impl From<NotPosted> for ClaimFailed {
     fn from(defect: NotPosted) -> Self {
         Self::NotPosted(defect)
@@ -338,11 +316,6 @@ pub trait Store: Send + Sync {
         &self,
         request_id: &str,
     ) -> impl Future<Output = Result<Option<WalletChange>, StoreFailed>> + Send;
-
-    fn payouts_without_an_obligation(
-        &self,
-        at_most: i64,
-    ) -> impl Future<Output = Result<Vec<String>, StoreFailed>> + Send;
 
     fn command(
         &self,
@@ -517,7 +490,7 @@ pub trait Books: Send {
         &mut self,
         entry_key: &str,
         payment_id: &str,
-        reason: ObligationUnproven,
+        reason: RefundLineUnproven,
     ) -> impl Future<Output = Result<(), StoreFailed>> + Send;
 
     fn forget_refund_line_unproven(
@@ -549,19 +522,6 @@ pub trait Books: Send {
         &mut self,
         debit_request_id: &str,
     ) -> impl Future<Output = Result<Option<PayoutObligation>, StoreFailed>> + Send;
-
-    fn note_obligation(
-        &mut self,
-        obligation: &PayoutObligation,
-        provenance: ObligationProvenance,
-        fee: Option<i64>,
-    ) -> impl Future<Output = Result<bool, StoreFailed>> + Send;
-
-    fn note_obligation_unproven(
-        &mut self,
-        entry_key: &str,
-        reason: ObligationUnproven,
-    ) -> impl Future<Output = Result<(), StoreFailed>> + Send;
 
     fn room_of(
         &mut self,
@@ -1405,208 +1365,6 @@ impl<S: Store, M: Members, F: RepeatedRequests> MoneyService<S, M, F> {
         Ok(RequestIdUsed::of(records))
     }
 
-    pub async fn prove_the_payouts_recorded_before(
-        &self,
-        at_most: i64,
-    ) -> Result<ObligationsProved, StoreFailed> {
-        let mut round = ObligationsProved::default();
-        for entry_key in self.store.payouts_without_an_obligation(at_most).await? {
-            let mut work = self.store.begin().await?;
-            let books = work.books();
-            let looked_at = match self.look_at_the_payout(books, &entry_key).await {
-                Ok(proved) => work.commit().await.map(|()| proved),
-                Err(failed) => Err(failed),
-            };
-            match looked_at {
-                Ok(Some(true)) => round.proved += 1,
-                Ok(Some(false)) => round.unproven += 1,
-                Ok(None) => {}
-                Err(_) => {
-                    warn!(
-                        entry_key,
-                        "Could not look at the recorded payout {entry_key}, which has no obligation, so the round goes on with the next and comes back to it"
-                    );
-                    round.not_read += 1;
-                }
-            }
-        }
-        Ok(round)
-    }
-
-    async fn look_at_the_payout<B: Books>(
-        &self,
-        books: &mut B,
-        entry_key: &str,
-    ) -> Result<Option<bool>, StoreFailed> {
-        let proof = match Entry::payment_of_the_payout(entry_key) {
-            Some(payment_id) => {
-                let debit = Entry::debit_of_the_payment(payment_id);
-                self.prove_the_obligation(books, entry_key, payment_id, &debit)
-                    .await?
-            }
-            None => {
-                books
-                    .note_obligation_unproven(entry_key, ObligationUnproven::KeyNotOfAPayment)
-                    .await?;
-                ObligationProof::Unproven(ObligationUnproven::KeyNotOfAPayment)
-            }
-        };
-        Ok(match proof {
-            ObligationProof::Proved(_) => Some(true),
-            ObligationProof::Kept(_) => None,
-            ObligationProof::Unproven(reason) => {
-                warn!(
-                    entry_key,
-                    reason = reason.name(),
-                    "The recorded payout {entry_key} has no obligation and the ledger does not prove one, for {}, so it is kept apart to be looked at",
-                    reason.name()
-                );
-                Some(false)
-            }
-        })
-    }
-
-    async fn prove_the_obligation<B: Books>(
-        &self,
-        books: &mut B,
-        entry_key: &str,
-        payment_id: &str,
-        debit_request_id: &str,
-    ) -> Result<ObligationProof, StoreFailed> {
-        let proof = self
-            .proof_of_the_obligation(books, entry_key, payment_id, debit_request_id)
-            .await?;
-        if let ObligationProof::Unproven(reason) = &proof {
-            books.note_obligation_unproven(entry_key, *reason).await?;
-        }
-        Ok(proof)
-    }
-
-    async fn proof_of_the_obligation<B: Books>(
-        &self,
-        books: &mut B,
-        entry_key: &str,
-        payment_id: &str,
-        debit_request_id: &str,
-    ) -> Result<ObligationProof, StoreFailed> {
-        let unproven = match self
-            .obligation_proved_by(books, entry_key, payment_id, debit_request_id)
-            .await?
-        {
-            Ok(None) => None,
-            Ok(Some(obligation)) => {
-                if books
-                    .note_obligation(&obligation, ObligationProvenance::VerifiedLegacy, None)
-                    .await?
-                {
-                    return Ok(ObligationProof::Proved(obligation));
-                }
-                Some(ObligationUnproven::DebitOfAnotherObligation)
-            }
-            Err(reason) => Some(reason),
-        };
-        if let Some(kept) = books.obligation_of_payment(payment_id).await? {
-            return Ok(ObligationProof::Kept(kept));
-        }
-        Ok(ObligationProof::Unproven(
-            unproven.unwrap_or(ObligationUnproven::DebitOfAnotherObligation),
-        ))
-    }
-
-    async fn obligation_proved_by<B: Books>(
-        &self,
-        books: &mut B,
-        entry_key: &str,
-        payment_id: &str,
-        debit_request_id: &str,
-    ) -> Result<Result<Option<PayoutObligation>, ObligationUnproven>, StoreFailed> {
-        if books.find_for_update(debit_request_id).await?.is_none() {
-            return Ok(Err(ObligationUnproven::NoDebitUnderThePayment));
-        }
-        if books.obligation_of_payment(payment_id).await?.is_some() {
-            return Ok(Ok(None));
-        }
-        let Some((merchant_id, owed, offset)) = books
-            .find_entry(entry_key)
-            .await?
-            .and_then(|entry| entry.payout_asked(payment_id))
-        else {
-            return Ok(Err(ObligationUnproven::EntryNotAPayout));
-        };
-        if books.obligation_of_debit(debit_request_id).await?.is_some()
-            || self
-                .debit_of_another_recorded_payout(books, payment_id, debit_request_id)
-                .await?
-        {
-            return Ok(Err(ObligationUnproven::DebitOfAnotherObligation));
-        }
-        let asked = PayoutRequest {
-            payment_id: payment_id.to_owned(),
-            debit_request_id: debit_request_id.to_owned(),
-            merchant_id: merchant_id.clone(),
-            amount: owed,
-            fee: None,
-            offset,
-        };
-        if self.backs(books, &asked, None).await?.is_err() {
-            return Ok(Err(ObligationUnproven::DebitDoesNotBackThePayout));
-        }
-        let command = Command::payout(
-            None,
-            payment_id,
-            debit_request_id,
-            &merchant_id,
-            owed,
-            offset,
-            None,
-        );
-        if recorded_otherwise(
-            books
-                .command(command.operation().scope(), command.business_id())
-                .await?,
-            &command,
-        ) {
-            return Ok(Err(ObligationUnproven::CommandRecordedOtherwise));
-        }
-        Ok(Ok(Some(PayoutObligation::asked(
-            payment_id,
-            debit_request_id,
-            &merchant_id,
-            owed,
-            offset,
-        ))))
-    }
-
-    async fn debit_of_another_recorded_payout<B: Books>(
-        &self,
-        books: &mut B,
-        payment_id: &str,
-        debit_request_id: &str,
-    ) -> Result<bool, StoreFailed> {
-        match Entry::payment_of_the_debit(debit_request_id) {
-            Some(of_the_debit) if of_the_debit != payment_id => Ok(books
-                .find_entry(&Entry::payout_key(of_the_debit))
-                .await?
-                .is_some()),
-            _ => Ok(false),
-        }
-    }
-
-    async fn backs<B: Books>(
-        &self,
-        books: &mut B,
-        asked: &PayoutRequest,
-        fee: Option<i64>,
-    ) -> Result<Result<(), PayoutFailed>, StoreFailed> {
-        let Some(debit) = books.find_entry(&asked.debit_request_id).await? else {
-            return Ok(Err(PayoutFailed::DebitMismatch(DebitMismatch::NotInLedger)));
-        };
-        let refunds = books
-            .refunds_before_payout_of(&asked.debit_request_id)
-            .await?;
-        Ok(asked.backed_by(&debit, &refunds, fee))
-    }
-
     pub async fn record_refund(
         &self,
         caller: Option<&str>,
@@ -1795,11 +1553,11 @@ impl<S: Store, M: Members, F: RepeatedRequests> MoneyService<S, M, F> {
         &self,
         books: &mut B,
         asked: &PaymentRefund,
-    ) -> Result<Result<bool, ObligationUnproven>, StoreFailed> {
+    ) -> Result<Result<bool, RefundLineUnproven>, StoreFailed> {
         if Entry::payment_of_the_debit(&asked.debit_request_id)
             .is_some_and(|of_the_debit| of_the_debit != asked.payment_id)
         {
-            return Ok(Err(ObligationUnproven::DebitOfAnotherObligation));
+            return Ok(Err(RefundLineUnproven::DebitOfAnotherObligation));
         }
         let of_the_asked = |obligation: &PayoutObligation| {
             obligation.debit_request_id == asked.debit_request_id
@@ -1809,7 +1567,7 @@ impl<S: Store, M: Members, F: RepeatedRequests> MoneyService<S, M, F> {
             return Ok(if of_the_asked(&kept) {
                 Ok(true)
             } else {
-                Err(ObligationUnproven::DebitOfAnotherObligation)
+                Err(RefundLineUnproven::DebitOfAnotherObligation)
             });
         }
         if books
@@ -1817,36 +1575,13 @@ impl<S: Store, M: Members, F: RepeatedRequests> MoneyService<S, M, F> {
             .await?
             .is_some()
         {
-            return Ok(Err(ObligationUnproven::DebitOfAnotherObligation));
+            return Ok(Err(RefundLineUnproven::DebitOfAnotherObligation));
         }
         let payout_key = Entry::payout_key(&asked.payment_id);
         if books.find_entry(&payout_key).await?.is_none() {
             return Ok(Ok(false));
         }
-        if asked.debit_request_id != Entry::debit_of_the_payment(&asked.payment_id) {
-            return Ok(Err(ObligationUnproven::NoDebitUnderThePayment));
-        }
-        Ok(
-            match self
-                .proof_of_the_obligation(
-                    books,
-                    &payout_key,
-                    &asked.payment_id,
-                    &asked.debit_request_id,
-                )
-                .await?
-            {
-                ObligationProof::Proved(obligation) | ObligationProof::Kept(obligation)
-                    if of_the_asked(&obligation) =>
-                {
-                    Ok(true)
-                }
-                ObligationProof::Proved(_) | ObligationProof::Kept(_) => {
-                    Err(ObligationUnproven::DebitOfAnotherObligation)
-                }
-                ObligationProof::Unproven(reason) => Err(reason),
-            },
-        )
+        Ok(Err(RefundLineUnproven::PayoutWithoutAnObligation))
     }
 
     pub async fn confirm_transfer(
@@ -1893,70 +1628,6 @@ impl<S: Store, M: Members, F: RepeatedRequests> MoneyService<S, M, F> {
                 .await?;
         }
         Ok(work.commit().await?)
-    }
-
-    pub async fn claim_payout_paid_twice(
-        &self,
-        caller: Option<&str>,
-        paid: &PaidTwice,
-    ) -> Result<ClaimStatus, PaidTwiceFailed> {
-        let command = Command::bank_claim_paid_twice(caller, paid);
-        let mut work = self.store.begin().await?;
-        let books = work.books();
-        if let Some(claim) = books.bank_claim_for_update(&paid.debit_request_id).await? {
-            if recorded_otherwise(
-                books
-                    .command(command.operation().scope(), command.business_id())
-                    .await?,
-                &command,
-            ) {
-                return Err(PaidTwiceFailed::RecordedOtherwise);
-            }
-            work.commit().await?;
-            return Ok(claim.status);
-        }
-        let payout_key = Entry::payout_key(&paid.payment_id);
-        let payout = books
-            .find_entry(&payout_key)
-            .await?
-            .ok_or(PaidTwiceFailed::PayoutNotConfirmed)?;
-        let confirmed = payout
-            .confirmed_by_the_bank()
-            .ok_or(PaidTwiceFailed::PayoutNotConfirmed)?;
-        if books.find_entry(confirmed.key()).await?.is_none() {
-            return Err(PaidTwiceFailed::PayoutNotConfirmed);
-        }
-        if !payout.pays(&paid.merchant_id) {
-            return Err(PaidTwiceFailed::NotTheMerchant);
-        }
-        if payout.sent_to_the_bank() != paid.amount {
-            return Err(PaidTwiceFailed::NotTheAmount);
-        }
-        let again = Entry::paid_twice(&paid.payment_id, &paid.debit_request_id, paid.amount);
-        post(books, &again).await??;
-        books
-            .record_command(&command, ClaimStatus::Recoverable.name(), &[again.key()])
-            .await?;
-        books
-            .open_bank_claim(&BankClaim {
-                debit_request_id: paid.debit_request_id.clone(),
-                of: ClaimOf::PayoutPaidTwice {
-                    payment_id: paid.payment_id.clone(),
-                    merchant_id: paid.merchant_id.clone(),
-                },
-                amount: paid.amount,
-                status: ClaimStatus::Recoverable,
-            })
-            .await?;
-        work.commit().await?;
-        warn!(
-            payment_id = paid.payment_id,
-            merchant_id = paid.merchant_id,
-            debit_request_id = paid.debit_request_id,
-            amount = paid.amount,
-            "The bank paid a payout twice, so the second transfer is a claim on the merchant"
-        );
-        Ok(ClaimStatus::Recoverable)
     }
 
     pub async fn recover_bank_claim(
@@ -2108,19 +1779,6 @@ impl<S: Store, M: Members, F: RepeatedRequests> MoneyService<S, M, F> {
     ) -> Result<MerchantLedgers, StoreFailed> {
         self.store.merchant_ledgers(page).await
     }
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct ObligationsProved {
-    pub proved: u64,
-    pub unproven: u64,
-    pub not_read: u64,
-}
-
-enum ObligationProof {
-    Proved(PayoutObligation),
-    Kept(PayoutObligation),
-    Unproven(ObligationUnproven),
 }
 
 pub(crate) const RECORDED: &str = "RECORDED";

@@ -251,9 +251,11 @@ async fn the_payout_control_incarnation_is_original_and_only_for_the_proven_paym
     assert!(offset.get("controlIncarnation").is_none());
 
     money
-        .execute("DELETE FROM payout_batch_input; DELETE FROM payout_obligation")
+        .execute(
+            "DELETE FROM payout_batch_input; UPDATE payout_obligation SET \
+             provenance = 'VERIFIED_LEGACY', control_incarnation = NULL, control_revision = NULL",
+        )
         .await;
-    assert_eq!(money.prove_the_payouts_recorded_before().await.1, 0);
     let (status, legacy) = post(&requested).await;
     assert_eq!(status, StatusCode::CONFLICT, "{legacy}");
     assert_eq!(legacy["error"], "PAYOUT_RECORDED_OTHERWISE", "{legacy}");
@@ -446,8 +448,7 @@ async fn a_payout_is_refused_when_the_merchant_has_no_balance_row() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_payout_recorded_without_an_obligation_is_refused_for_a_batch_and_gets_it_from_the_run_that_proves()
- {
+async fn a_payout_recorded_without_an_obligation_is_refused_for_a_batch_and_gets_none() {
     let money = Money::start().await;
     let paid = paid(&money).await;
     payout(&money, &paid, PRICE).await;
@@ -463,73 +464,16 @@ async fn a_payout_recorded_without_an_obligation_is_refused_for_a_batch_and_gets
     }
 
     let (status, again) = payout(&money, &paid, PRICE).await;
-    let unproved = obligations_of(&money, &paid).await;
-    let round = money.prove_the_payouts_recorded_before().await;
-    let (status_once_proved, once_proved) = payout(&money, &paid, PRICE).await;
 
     assert_eq!(status, StatusCode::CONFLICT, "{again}");
     assert_eq!(again["error"], "PAYOUT_RECORDED_OTHERWISE", "{again}");
-    assert_eq!(unproved, 0);
-    assert_eq!(round, (1, 0));
-    assert_eq!(status_once_proved, StatusCode::CONFLICT, "{once_proved}");
-    assert_eq!(
-        once_proved["error"], "PAYOUT_RECORDED_OTHERWISE",
-        "{once_proved}"
-    );
-    assert_eq!(
-        provenance_of(&money, &paid).await,
-        ("VERIFIED_LEGACY".to_owned(), None)
-    );
+    assert_eq!(obligations_of(&money, &paid).await, 0);
     assert_eq!(entries_of(&money, &paid).await, 1);
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn the_payouts_recorded_before_get_an_obligation_only_where_the_ledger_proves_it() {
-    let money = Money::start().await;
-    let (proven, of_another_debit) = (paid(&money).await, paid(&money).await);
-    payout(&money, &proven, PRICE).await;
-    payout(&money, &of_another_debit, PRICE).await;
-    money
-        .execute(&format!(
-            "DELETE FROM payout_batch_input; DELETE FROM payout_obligation; \
-             UPDATE ledger_command SET fingerprint = 'another' WHERE business_id = '{}'; \
-             INSERT INTO ledger_entry (entry_key, recorded_at) VALUES ('payout:not-a-number', now())",
-            of_another_debit.payment_id
-        ))
-        .await;
-
-    let round = money.prove_the_payouts_recorded_before().await;
-    let again = money.prove_the_payouts_recorded_before().await;
-
-    assert_eq!(round, (1, 2));
-    assert_eq!(again, (0, 0));
-    assert_eq!(
-        provenance_of(&money, &proven).await,
-        ("VERIFIED_LEGACY".to_owned(), None)
-    );
-    assert_eq!(obligations_of(&money, &of_another_debit).await, 0);
-    let unproven: Vec<(String, String)> =
-        sqlx::query_as("SELECT entry_key, reason FROM payout_obligation_unproven ORDER BY reason")
-            .fetch_all(money.database.pool())
-            .await
-            .unwrap();
-    assert_eq!(
-        unproven,
-        vec![
-            (
-                format!("payout:{}", of_another_debit.payment_id),
-                "COMMAND_RECORDED_OTHERWISE".to_owned()
-            ),
-            (
-                "payout:not-a-number".to_owned(),
-                "KEY_NOT_OF_A_PAYMENT".to_owned()
-            ),
-        ]
-    );
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn a_payout_the_ledger_could_not_prove_stays_apart_when_a_batch_names_its_debit() {
+async fn a_payout_without_an_obligation_under_a_debit_not_named_after_its_payment_is_refused_for_a_batch()
+ {
     let money = Money::start().await;
     let merchant = new_member();
     let payer = money.member_with_balance(PRICE).await;
@@ -545,29 +489,12 @@ async fn a_payout_the_ledger_could_not_prove_stays_apart_when_a_batch_names_its_
         .execute("DELETE FROM payout_batch_input; DELETE FROM payout_obligation")
         .await;
 
-    let round = money.prove_the_payouts_recorded_before().await;
-    let unproven: Vec<String> = sqlx::query_scalar("SELECT reason FROM payout_obligation_unproven")
-        .fetch_all(money.database.pool())
-        .await
-        .unwrap();
     let (status, again) = payout(&money, &paid, PRICE).await;
 
-    assert_eq!(round, (0, 1));
-    assert_eq!(unproven, ["NO_DEBIT_UNDER_THE_PAYMENT"]);
     assert_eq!(status, StatusCode::CONFLICT, "{again}");
     assert_eq!(again["error"], "PAYOUT_RECORDED_OTHERWISE", "{again}");
     assert_eq!(obligations_of(&money, &paid).await, 0);
     assert_eq!(entries_of(&money, &paid).await, 1);
-    assert_eq!(
-        money
-            .count(
-                "SELECT count(*) FROM payout_obligation_unproven \
-                 WHERE entry_key = $1 AND reason = 'NO_DEBIT_UNDER_THE_PAYMENT'",
-                &format!("payout:{}", paid.payment_id)
-            )
-            .await,
-        1
-    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -614,7 +541,7 @@ async fn paid_again_under(money: &Money, debit: &str, merchant: &str) -> Paid {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_recorded_payout_whose_debit_backs_another_obligation_is_refused_and_kept_apart() {
+async fn a_recorded_payout_whose_debit_backs_another_obligation_is_refused_and_gets_none() {
     let money = Money::start().await;
     let merchant = new_member();
     let first = paid_again_under(&money, &format!("debit-{}", new_member()), &merchant).await;
@@ -633,62 +560,10 @@ async fn a_recorded_payout_whose_debit_backs_another_obligation_is_refused_and_k
     assert_eq!(recorded, StatusCode::OK, "{of_the_second}");
 
     let (status, again) = payout(&money, &first, PRICE).await;
-    let round = money.prove_the_payouts_recorded_before().await;
 
     assert_eq!(status, StatusCode::CONFLICT, "{again}");
     assert_eq!(again["error"], "PAYOUT_RECORDED_OTHERWISE", "{again}");
-    assert_eq!(round, (0, 1));
     assert_eq!(obligations_of(&money, &first).await, 0);
-    assert_eq!(
-        money
-            .count(
-                "SELECT count(*) FROM payout_obligation_unproven \
-                 WHERE entry_key = $1 AND reason = 'NO_DEBIT_UNDER_THE_PAYMENT'",
-                &format!("payout:{}", first.payment_id)
-            )
-            .await,
-        1
-    );
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn a_recorded_payout_whose_debit_is_held_by_the_obligation_of_another_payment_is_kept_apart_by_the_run_that_proves()
- {
-    let money = Money::start().await;
-    let (first, other) = (paid(&money).await, paid(&money).await);
-    payout(&money, &first, PRICE).await;
-    payout(&money, &other, PRICE).await;
-    for of_the_first in [
-        "DELETE FROM payout_batch_input WHERE payment_id::text = $1",
-        "DELETE FROM payout_obligation WHERE payment_id::text = $1",
-    ] {
-        sqlx::query(of_the_first)
-            .bind(&first.payment_id)
-            .execute(money.owner.pool())
-            .await
-            .unwrap();
-    }
-    sqlx::query("UPDATE payout_obligation SET debit_request_id = $1 WHERE payment_id::text = $2")
-        .bind(&first.debit)
-        .bind(&other.payment_id)
-        .execute(money.owner.pool())
-        .await
-        .unwrap();
-
-    let round = money.prove_the_payouts_recorded_before().await;
-
-    assert_eq!(round, (0, 1));
-    assert_eq!(obligations_of(&money, &first).await, 0);
-    assert_eq!(
-        money
-            .count(
-                "SELECT count(*) FROM payout_obligation_unproven \
-                 WHERE entry_key = $1 AND reason = 'DEBIT_OF_ANOTHER_OBLIGATION'",
-                &format!("payout:{}", first.payment_id)
-            )
-            .await,
-        1
-    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -790,66 +665,6 @@ impl Paid {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_recorded_payout_that_cannot_be_read_does_not_keep_the_ones_after_it_from_being_proved() {
-    let money = Money::start().await;
-    let mut both = [paid(&money).await, paid(&money).await];
-    both.sort_by(|one, other| one.payment_id.cmp(&other.payment_id));
-    let [not_read, proven] = both;
-    payout(&money, &not_read, PRICE).await;
-    payout(&money, &proven, PRICE).await;
-    money
-        .execute(&format!(
-            "DELETE FROM payout_batch_input; DELETE FROM payout_obligation; \
-             INSERT INTO ledger_entry (entry_key, recorded_at) VALUES ('refund:without-a-line', now()); \
-             INSERT INTO payment_refund \
-               (entry_key, payment_id, refund_id, debit_request_id, payer_id, merchant_id, amount, fee) \
-             VALUES ('refund:without-a-line', {}, 1, '{}', {}, {}, 1, 0)",
-            not_read.payment_id, not_read.debit, not_read.payer, not_read.merchant
-        ))
-        .await;
-
-    let round = money.prove_the_payouts_recorded_before().await;
-
-    assert_eq!(round, (1, 0));
-    assert_eq!(obligations_of(&money, &proven).await, 1);
-    assert_eq!(obligations_of(&money, &not_read).await, 0);
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn a_payout_key_written_with_a_leading_zero_is_kept_apart_and_takes_the_place_of_no_payment()
-{
-    let money = Money::start().await;
-    let paid = paid(&money).await;
-    money
-        .execute(&format!(
-            "INSERT INTO ledger_entry (entry_key, recorded_at) VALUES ('payout:0{payment}', now()); \
-             INSERT INTO ledger_line (entry_key, account_type, account_owner, amount) VALUES \
-             ('payout:0{payment}', 'MERCHANT_PAYABLES', '{merchant}', 1), \
-             ('payout:0{payment}', 'MERCHANT_PAYABLES', '{merchant}', -1)",
-            payment = paid.payment_id,
-            merchant = paid.merchant
-        ))
-        .await;
-
-    let round = money.prove_the_payouts_recorded_before().await;
-    let (status, recorded) = payout(&money, &paid, PRICE).await;
-
-    assert_eq!(round, (0, 1));
-    assert_eq!(status, StatusCode::OK, "{recorded}");
-    assert_eq!(recorded["recorded"], "NOW", "{recorded}");
-    assert_eq!(
-        money
-            .count(
-                "SELECT count(*) FROM payout_obligation_unproven \
-                 WHERE entry_key = $1 AND reason = 'KEY_NOT_OF_A_PAYMENT'",
-                &format!("payout:0{}", paid.payment_id)
-            )
-            .await,
-        1
-    );
-}
-
-#[tokio::test(flavor = "multi_thread")]
 async fn a_recorded_payout_asked_again_gets_no_obligation_under_the_debit_of_another_recorded_payout()
  {
     let money = Money::start().await;
@@ -872,23 +687,12 @@ async fn a_recorded_payout_asked_again_gets_no_obligation_under_the_debit_of_ano
         .await;
 
     let (status, again) = payout(&money, &under_the_debit_of_the_other, PRICE).await;
-    money.prove_the_payouts_recorded_before().await;
 
     assert_eq!(status, StatusCode::CONFLICT, "{again}");
     assert_eq!(again["error"], "PAYOUT_RECORDED_OTHERWISE", "{again}");
     assert_eq!(
         obligations_of(&money, &under_the_debit_of_the_other).await,
         0
-    );
-    assert_eq!(
-        money
-            .count(
-                "SELECT count(*) FROM payout_obligation_unproven \
-                 WHERE entry_key = $1 AND reason = 'NO_DEBIT_UNDER_THE_PAYMENT'",
-                &format!("payout:{}", under_the_debit_of_the_other.payment_id)
-            )
-            .await,
-        1
     );
 }
 
