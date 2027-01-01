@@ -115,7 +115,25 @@ def config_files(path):
     return result
 
 
-def allowed_calls(manifests):
+def peer_name(peer, namespace):
+    labels = peer.get("podSelector", {}).get("matchLabels", {})
+    if GATEWAY_POD_LABEL in labels:
+        gateway = {GATEWAY_POD_LABEL: "gateway", "gateway.envoyproxy.io/owning-gateway-namespace": namespace}
+        expected = {"namespaceSelector": {"matchLabels": {NAMESPACE_LABEL: "envoy-gateway-system"}},
+                    "podSelector": {"matchLabels": gateway}}
+        return GATEWAY if peer == expected else None
+    caller = labels.get(NAME)
+    if not caller or peer.get("podSelector") != {"matchLabels": {NAME: caller}}:
+        return None
+    if set(peer) == {"podSelector"}:
+        return caller
+    source = peer.get("namespaceSelector", {}).get("matchLabels", {}).get(NAMESPACE_LABEL)
+    if source and set(peer) == {"podSelector", "namespaceSelector"} and peer["namespaceSelector"] == {"matchLabels": {NAMESPACE_LABEL: source}}:
+        return f"{source}/{caller}"
+    return None
+
+
+def allowed_calls(manifests, namespace):
     known = services(manifests)
     edges, problems, default_deny = set(), [], False
     for manifest in manifests:
@@ -139,16 +157,14 @@ def allowed_calls(manifests):
                 problems.append(f"NetworkPolicy {name}: a rule without from or ports lets anything reach {callee}")
                 continue
             for peer in rule["from"]:
-                caller = peer.get("podSelector", {}).get("matchLabels", {}).get(NAME)
-                peer_namespace = peer.get("namespaceSelector", {}).get("matchLabels", {}).get(NAMESPACE_LABEL)
-                if set(peer) == {"namespaceSelector", "podSelector"} and GATEWAY_POD_LABEL in peer["podSelector"].get("matchLabels", {}):
-                    caller = GATEWAY
-                elif set(peer) == {"namespaceSelector", "podSelector"} and caller and peer_namespace and peer["namespaceSelector"] == {"matchLabels": {NAMESPACE_LABEL: peer_namespace}}:
-                    caller = f"{peer_namespace}/{caller}"
-                elif set(peer) != {"podSelector"} or not caller:
-                    problems.append(f"NetworkPolicy {name}: the peer {peer} is neither a workload nor the gateway")
+                caller = peer_name(peer, namespace)
+                if not caller:
+                    problems.append(f"NetworkPolicy {name}: the peer {peer} is neither a workload nor the gateway of {namespace}")
                     continue
                 for port in rule["ports"]:
+                    if port.get("protocol", "TCP") != "TCP" or "endPort" in port or "port" not in port:
+                        problems.append(f"NetworkPolicy {name}: expected one TCP port, got {port}")
+                        continue
                     if port["port"] == MANAGEMENT_PORT and caller.split("/")[-1] != SCRAPER:
                         problems.append(f"NetworkPolicy {name}: lets {caller} reach the {MANAGEMENT_PORT} port of {callee}, which only {SCRAPER} may reach")
                     edges.add((callee, port["port"], caller))

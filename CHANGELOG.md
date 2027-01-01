@@ -12,6 +12,11 @@ What each release adds and changes, newest first. Every PR into `main` that chan
 
 - The migrations drop 13 tables of the old top-ups and of the payouts of one payment that 0.23.0 does not use, in the databases `banking`, `money` and `wallet`, and the functions `request_payout_limit` and `approve_payout_limit`. 0.23.0 still runs on the schema. Upgrade from 0.23.0 only: a database with an old top-up that was not retired, a limit of those payouts above zero or an answer of the bank the ledger did not take is refused and left as it is ([#963](https://github.com/chrysaor/jaypay-rs/issues/963))
 - money-service reads no table of the payouts of one payment any more: its cash comparison names no request for a `confirmed:payout:<payment>`, the round of the payouts is the one of `payout_usage`, and the approval of a limit of the batches no longer asks whether an old limit is above zero or an old payout unresolved. Money migration `0116` refuses a database in which such a payout is held, has no answer of the bank or is not yet walked and matched by the cash comparison of 0.23.0, with `OLD_PAYOUT_NOT_RESOLVED` or `OLD_PAYOUT_NOT_COMPARED_WITH_THE_BANK`, and changes nothing. 0.23.0 still runs on the schema, and its rounds and those of 0.24.0 go up by one in turn. See decision [0329](docs/decisions/0329-money-service-reads-no-table-of-the-payouts-of-one-payment-and-refuses-a-database-where-one-still-decides.md) and the [runbook](docs/runbooks/old-payouts-before-0-23-0.md#the-migration-of-money-service-0240) ([#963](https://github.com/chrysaor/jaypay-rs/issues/963))
+- Cluster checks require a working control connection during a network policy denial and recovery afterwards. The policy check fails when it cannot test an allowed caller or port ([#202](https://github.com/chrysaor/jaypay-rs/issues/202))
+
+### Fixed
+
+- A merchant whose payments did not reconcile for a while is paid by the next run of the batches again once they do. When no other merchant was due, the run ended before it reconciled, so the payout waited for the reconciliation on the schedule, an hour unless an operator changed it, and could slip to the next banking day ([#1073](https://github.com/chrysaor/jaypay-rs/issues/1073))
 
 ## [0.23.0] - 2027-01-01
 

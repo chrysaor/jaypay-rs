@@ -609,7 +609,7 @@ def network_policies(root, rendered_dir, write):
             service_dir = os.path.join(root, "deploy", "envs", env, "service")
             guarded = {os.path.splitext(name)[0] for name in os.listdir(service_dir)} if os.path.isdir(service_dir) else set()
             problems += [f"{label}: {problem}" for problem in network_policy.caller_problems(callers, derived, guarded, network_policy.accounts(manifests))]
-            allowed, errors = network_policy.allowed_calls(manifests)
+            allowed, errors = network_policy.allowed_calls(manifests, namespace)
             problems += [f"{label}: {problem}" for problem in errors]
             for callee, port, caller in sorted(derived - allowed, key=str):
                 problems.append(f"{label}: {caller} calls {callee} on port {port}, but no NetworkPolicy allows it, run make network-policy")
