@@ -43,6 +43,12 @@ describe('the developer site', () => {
     expect(page).toHaveTextContent(/a customer token cannot replace the API key/i)
   })
 
+  test.each(['/checkout-sessions', '/errors'])('names every field to keep on a checkout retry on %s', (path) => {
+    renderApp(path)
+
+    expect(screen.getByRole('article')).toHaveTextContent('same orderId, amount, orderName and returnUrl')
+  })
+
   test('shows no key and no signing secret on any page', () => {
     for (const [path] of pages) {
       renderApp(path)

@@ -1,4 +1,4 @@
-import { checkoutRateLimit, errors } from '../reference'
+import { checkoutRateLimit, checkoutRetry, errors } from '../reference'
 
 export function Errors() {
   return (
@@ -38,8 +38,7 @@ export function Errors() {
           429: Wait before retrying. {checkoutRateLimit}
         </li>
         <li>
-          500 and above, or no answer: JayPay did not say what happened. Opening a session again with the same <code>orderId</code> and{' '}
-          <code>amount</code> is safe, because it answers the same session.
+          500 and above, or no answer: JayPay did not say what happened. {checkoutRetry}
         </li>
       </ul>
 
