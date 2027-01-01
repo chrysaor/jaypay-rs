@@ -83,7 +83,10 @@ pub fn writes_in(sources: &BTreeMap<String, String>) -> Found {
     for (file, tree) in &trees {
         define(file, tree, &mut macros);
     }
-    let mut found = Found::default();
+    let mut found = Found {
+        unread: macros_of_many_rules(&macros),
+        ..Found::default()
+    };
     for (file, tree) in trees {
         let mut reader = Reader {
             macros: &macros,
@@ -302,6 +305,49 @@ fn define(file: &str, tree: &[Rust], macros: &mut Macros) {
     }
 }
 
+fn macros_of_many_rules(macros: &Macros) -> Vec<String> {
+    let mut rules: BTreeMap<&str, Vec<(&str, &Arm)>> = BTreeMap::new();
+    for ((file, name), arms) in macros {
+        rules
+            .entry(name)
+            .or_default()
+            .extend(arms.iter().map(|arm| (file.as_str(), arm)));
+    }
+    rules
+        .into_iter()
+        .filter(|(_, rules)| rules.len() > 1)
+        .filter(|(_, rules)| rules.iter().any(|(_, arm)| holds_text(&arm.gives)))
+        .map(|(name, rules)| {
+            format!(
+                "{}: {name}! holds text and has more than one rule",
+                rules[0].0
+            )
+        })
+        .collect()
+}
+
+fn holds_text(tree: &[Rust]) -> bool {
+    tree.iter().any(|token| match token {
+        Rust::Text { .. } => true,
+        Rust::Group(inside) => holds_text(inside),
+        Rust::Word(_) | Rust::Mark(_) => false,
+    })
+}
+
+fn puts_in_constants_only(given: &[Rust]) -> bool {
+    let [Rust::Text { value, .. }] = given else {
+        return false;
+    };
+    value.split('{').skip(1).all(|after| {
+        after.split_once('}').is_some_and(|(name, _)| {
+            name.starts_with(|first: char| first.is_ascii_uppercase())
+                && name
+                    .chars()
+                    .all(|one| one.is_ascii_uppercase() || one.is_ascii_digit() || one == '_')
+        })
+    })
+}
+
 fn parameters(takes: &[Rust]) -> Option<Vec<String>> {
     parted(takes)
         .into_iter()
@@ -422,7 +468,7 @@ impl Reader<'_> {
                         || matches!(next, Some(Rust::Group(inside)) if matches!(
                             inside.as_slice(),
                             [Rust::Word(format), Rust::Mark('!'), Rust::Group(given)]
-                                if format == "format" && matches!(given.first(), Some(Rust::Text { .. }))
+                                if format == "format" && puts_in_constants_only(given)
                         ));
                     if !built_in_sight || READS_SQL_FROM_ELSEWHERE.contains(&word.as_str()) {
                         self.unread.push(word.clone());
@@ -723,8 +769,13 @@ fn statements(text: &str) -> Result<Vec<Statement>, String> {
                 }
                 keep(table, columns);
             }
-            "update" if matches!(before, Some("for" | "key" | "then")) => {}
-            "delete" if before == Some("then") => {}
+            "merge" if read.is(at + 1, &["into"]) || read.open_ended(at + 1) => {
+                return Err("a MERGE is not read, so write it as other statements".to_owned());
+            }
+            "insert" | "update" | "delete" if before == Some("then") => {
+                return Err("it is an action of a MERGE".to_owned());
+            }
+            "update" if matches!(before, Some("for" | "key")) => {}
             "update" if before == Some("do") => {
                 if !of_a_conflict.contains(&at) {
                     return Err("DO UPDATE follows no INSERT".to_owned());
@@ -738,9 +789,6 @@ fn statements(text: &str) -> Result<Vec<Statement>, String> {
             "delete" if read.is(at + 1, &["from"]) => {
                 keep(read.name(at + 2)?.0, vec![row("removed")]);
             }
-            "merge" if read.is(at + 1, &["into"]) => {
-                keep(read.name(at + 2)?.0, vec![row("merged")]);
-            }
             "truncate" => {
                 let mut next = at + 1 + usize::from(read.is(at + 1, &["table"]));
                 loop {
@@ -752,14 +800,19 @@ fn statements(text: &str) -> Result<Vec<Statement>, String> {
                     next = after + 1;
                 }
             }
-            "insert" | "delete" | "merge" if read.open_ended(at + 1) => {
+            "insert" | "delete" if read.open_ended(at + 1) => {
                 return Err("the statement is cut off".to_owned());
+            }
+            "copy" if matches!(read.tokens.get(at + 1), Some((Sql::Unknown, _))) => {
+                return Err("no table is named".to_owned());
             }
             "copy" => {
                 if let Ok((table, next)) = read.name(at + 1) {
                     let next = read.names(next).map_or(next, |(_, next)| next);
-                    if read.is(next, &["from"]) {
-                        keep(table, vec![row("copied")]);
+                    if read.is(next, &["from"]) || read.mark(next, '(') {
+                        return Err(format!(
+                            "a COPY into {table} is not read, so write it as an INSERT"
+                        ));
                     }
                 }
             }

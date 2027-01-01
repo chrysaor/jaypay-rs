@@ -1,5 +1,10 @@
 from copy import deepcopy
+import os
+from pathlib import Path
+import subprocess
+import tempfile
 import unittest
+from unittest.mock import patch
 
 import gitops_parity
 
@@ -70,3 +75,29 @@ class GitopsParityTest(unittest.TestCase):
         for suffix in ("--- # extra\nkind: Secret\n", "---\nkind: Secret\n", "...\n"):
             with self.assertRaises(ValueError):
                 gitops_parity.check_documents(pair + suffix)
+
+    def test_a_tag_object_cannot_stand_in_for_the_requested_commit(self):
+        proposed = "a" * 40
+        resolved = "b" * 40
+        with patch.dict(os.environ, PARITY_REPO="local", PARITY_CANDIDATE=proposed), \
+                patch.object(gitops_parity, "snapshot", return_value=(resolved, self.files)):
+            with self.assertRaisesRegex(ValueError, "PARITY_CANDIDATE"):
+                gitops_parity.main()
+
+    def test_local_replacement_cannot_hide_a_new_application(self):
+        with tempfile.TemporaryDirectory() as repo:
+            def git(*args):
+                return subprocess.check_output(["git", "-C", repo, "-c", "user.name=Test", "-c",
+                                                "user.email=test@example.invalid", "-c", "commit.gpgsign=false",
+                                                *args], text=True).strip()
+
+            git("init", "--quiet", "--initial-branch=main")
+            git("commit", "--allow-empty", "-qm", "base")
+            path = "dev/service/new.yaml"
+            (Path(repo) / path).parent.mkdir(parents=True)
+            (Path(repo) / path).touch()
+            git("add", path)
+            git("commit", "-qm", "proposal")
+            proposed = git("rev-parse", "HEAD")
+            git("replace", proposed, "HEAD^")
+            self.assertEqual(gitops_parity.snapshot(repo, proposed), (proposed, [path]))
