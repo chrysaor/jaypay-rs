@@ -825,6 +825,18 @@ fn every_listed_caller_is_a_service_that_calls_and_no_route_lists_the_gateway() 
     }
 }
 
+#[test]
+fn membership_service_is_a_caller_of_no_route() {
+    for (callee, routes) in service_identity::callers() {
+        for (route, allowed) in routes {
+            assert!(
+                !allowed.iter().any(|caller| caller == "membership-service"),
+                "{callee} {route}"
+            );
+        }
+    }
+}
+
 #[tokio::test]
 async fn a_direct_peer_requires_its_own_valid_token_for_the_receiver() {
     let signer = Signer::generated();

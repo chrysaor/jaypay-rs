@@ -6,10 +6,13 @@ What each release adds and changes, newest first. Every PR into `main` that chan
 
 ### Added
 
+- The membership service can read its AWS encryption key from one named, immutable Kubernetes Secret at startup. It validates the approved Secret UID and the original writer fixture before opening the database. Deployed configurations still use Vault ([#1232](https://github.com/chrysaor/jaypay-rs/issues/1232))
+
 - The membership service can rehearse an injected key for AWS. It verifies a fixture from the original writer before opening the database. Deployed environments continue to use Vault ([#1232](https://github.com/chrysaor/jaypay-rs/issues/1232))
 
 ### Changed
 
+- The check of the members of before 0.23.0 against the bank is gone: its two requests, their routes of the gateway and the calls of membership-service to banking-service. A member that 0.22.0 stored and the check did not turn off stays valid, so an environment that wants it checked runs it on 0.23.0 before this release ([#963](https://github.com/chrysaor/jaypay-rs/issues/963))
 - The migrations drop 13 tables of the old top-ups and of the payouts of one payment that 0.23.0 does not use, in the databases `banking`, `money` and `wallet`, and the functions `request_payout_limit` and `approve_payout_limit`. 0.23.0 still runs on the schema. Upgrade from 0.23.0 only: a database with an old top-up that was not retired, a limit of those payouts above zero or an answer of the bank the ledger did not take is refused and left as it is ([#963](https://github.com/chrysaor/jaypay-rs/issues/963))
 - money-service reads no table of the payouts of one payment any more: its cash comparison names no request for a `confirmed:payout:<payment>`, the round of the payouts is the one of `payout_usage`, and the approval of a limit of the batches no longer asks whether an old limit is above zero or an old payout unresolved. Money migration `0116` refuses a database in which such a payout is held, has no answer of the bank or is not yet walked and matched by the cash comparison of 0.23.0, with `OLD_PAYOUT_NOT_RESOLVED` or `OLD_PAYOUT_NOT_COMPARED_WITH_THE_BANK`, and changes nothing. 0.23.0 still runs on the schema, and its rounds and those of 0.24.0 go up by one in turn. See decision [0329](docs/decisions/0329-money-service-reads-no-table-of-the-payouts-of-one-payment-and-refuses-a-database-where-one-still-decides.md) and the [runbook](docs/runbooks/old-payouts-before-0-23-0.md#the-migration-of-money-service-0240) ([#963](https://github.com/chrysaor/jaypay-rs/issues/963))
 - payment-service no longer checks the old payouts at each start. It upgrades a database of 0.23.0 only: on any other that holds migrations it ends with `NOT_UPGRADED_THROUGH_0_23_0` before a migration runs, and payment migration `0085` reads the old tables once and raises `OLD_PAYOUTS_NOT_ENDED`, `REFUND_LINE_NOT_TURNED`, `HANDOVER_NOT_ENDED` or `NOT_HANDED_OVER` on old work that is left, which leaves the database as it is. After it the service reads none of `payout`, `payout_payment`, `payout_stop`, `refund_line_authority` and `old_payout_handover`, so no instance of 0.22.0 may run beside 0.24.0, and `jaypay_payment_public_ids_missing` has no label `payout` any more, see [the runbook](docs/runbooks/old-payouts-before-0-23-0.md#the-upgrade-to-0240) ([#963](https://github.com/chrysaor/jaypay-rs/issues/963))
@@ -18,7 +21,13 @@ What each release adds and changes, newest first. Every PR into `main` that chan
 
 ### Fixed
 
+- An open connection no longer copies every route of its service. 320 idle connections filled the 64 MiB of payment-service and it started again, and they now take 8 MiB. Every service had it ([#449](https://github.com/chrysaor/jaypay-rs/issues/449))
+- `make load` starts again. It ended with an error since the traffic script reads a time zone ([#449](https://github.com/chrysaor/jaypay-rs/issues/449))
 - A merchant whose payments did not reconcile for a while is paid by the next run of the batches again once they do. When no other merchant was due, the run ended before it reconciled, so the payout waited for the reconciliation on the schedule, an hour unless an operator changed it, and could slip to the next banking day ([#1073](https://github.com/chrysaor/jaypay-rs/issues/1073))
+
+### Security
+
+- An API key that is revoked while its request is running opens no checkout session and is answered none. The key was read before the session was stored, and a revocation between the two did not stop it ([#1241](https://github.com/chrysaor/jaypay-rs/issues/1241))
 
 ## [0.23.0] - 2027-01-01
 

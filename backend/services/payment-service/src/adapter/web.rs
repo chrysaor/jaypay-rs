@@ -972,9 +972,17 @@ async fn key_holder<S: PaymentUseCases>(
     scope: KeyScope,
 ) -> Result<MembershipId, KeyNotTaken> {
     let key = presented_key(headers).ok_or(KeyNotTaken::Invalid)?;
+    holder_of(web, &key, scope).await
+}
+
+async fn holder_of<S: PaymentUseCases>(
+    web: &Web<S>,
+    key: &ApiKey,
+    scope: KeyScope,
+) -> Result<MembershipId, KeyNotTaken> {
     let holder: KeyHolder = web
         .payments
-        .key_holder(&key)
+        .key_holder(key)
         .await
         .map_err(|_| KeyNotTaken::StoreFailed)?
         .ok_or(KeyNotTaken::Invalid)?;
@@ -991,7 +999,10 @@ async fn open_session<S: PaymentUseCases>(
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
-    let merchant = match key_holder(&web, &headers, KeyScope::Checkout).await {
+    let Some(key) = presented_key(&headers) else {
+        return KeyNotTaken::Invalid.answer(uri.path());
+    };
+    let merchant = match holder_of(&web, &key, KeyScope::Checkout).await {
         Ok(merchant) => merchant,
         Err(refused) => return refused.answer(uri.path()),
     };
@@ -1004,7 +1015,7 @@ async fn open_session<S: PaymentUseCases>(
         Ok(order) => order,
         Err(rejection) => return rejection.into_response(),
     };
-    match web.payments.open_session(order).await {
+    match web.payments.open_session(&key, order).await {
         Ok(checkout) => Json(SessionDetail::from(&checkout)).into_response(),
         Err(refused) => session_refused(refused, uri.path()),
     }
@@ -1091,6 +1102,7 @@ async fn approve_session<S: PaymentUseCases>(
 
 fn session_refused(refused: SessionRefused, path: &str) -> Response {
     match refused {
+        SessionRefused::KeyNotValid => KeyNotTaken::Invalid.answer(path),
         SessionRefused::NotFound => SESSION_NOT_FOUND.answer(StatusCode::NOT_FOUND),
         SessionRefused::InvalidMerchant => Answer {
             error: "INVALID_MERCHANT",

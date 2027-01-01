@@ -299,6 +299,7 @@ pub enum Admitted {
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum SessionRefused {
+    KeyNotValid,
     NotFound,
     InvalidMerchant,
     MerchantSuspended,
@@ -819,8 +820,9 @@ pub trait Sessions {
         &self,
         id: &SessionId,
         order: &NewSession,
+        by: &KeyDigest,
         lifetime: Duration,
-    ) -> impl Future<Output = Result<CheckoutSession, StoreFailed>> + Send;
+    ) -> impl Future<Output = Result<Option<CheckoutSession>, StoreFailed>> + Send;
 
     fn session(
         &self,
@@ -1124,6 +1126,7 @@ pub trait PaymentUseCases:
 
     fn open_session(
         &self,
+        by: &ApiKey,
         order: NewSession,
     ) -> impl Future<Output = Result<Checkout, SessionRefused>> + Send;
 
@@ -2507,7 +2510,11 @@ where
         self.store.holder(&key.digest()).await
     }
 
-    async fn open_session(&self, order: NewSession) -> Result<Checkout, SessionRefused> {
+    async fn open_session(
+        &self,
+        by: &ApiKey,
+        order: NewSession,
+    ) -> Result<Checkout, SessionRefused> {
         let Some(merchant) = self.store.merchant(&order.merchant).await? else {
             return Err(SessionRefused::InvalidMerchant);
         };
@@ -2517,8 +2524,9 @@ where
         let id = SessionId::from_random(random::<SESSION_RANDOM_BYTES>());
         let session = self
             .store
-            .open(&id, &order, CheckoutSession::LIFETIME)
-            .await?;
+            .open(&id, &order, &by.digest(), CheckoutSession::LIFETIME)
+            .await?
+            .ok_or(SessionRefused::KeyNotValid)?;
         if session.order != order {
             return Err(SessionRefused::OrderIdReused);
         }
