@@ -1,6 +1,7 @@
 export type Field = { name: string; type: string; what: string }
 
 export const merchantLimitPerMinute = 120
+export const checkoutRateLimit = `Compose has no rate limit. In Kubernetes, both checkout endpoints share a limit of ${String(merchantLimitPerMinute)} requests per minute per client address.`
 
 export const scopes = [
   { name: 'CHECKOUT', what: 'Opens and reads checkout sessions. The only scope a shop needs to take payments.' },

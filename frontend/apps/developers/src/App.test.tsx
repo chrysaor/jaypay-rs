@@ -1,6 +1,6 @@
 import { cleanup, screen, within } from '@testing-library/react'
 import { describe, expect, test } from 'vitest'
-import { errors, sessionFields } from './reference'
+import { errors, merchantLimitPerMinute, sessionFields } from './reference'
 import { renderApp } from './test/render'
 
 const pages = [
@@ -22,6 +22,25 @@ describe('the developer site', () => {
 
       expect(screen.getByRole('heading', { level: 1, name: title })).toBeInTheDocument()
     }
+  })
+
+  test.each(['/', '/errors'])('explains which gateway limits checkout requests on %s', (path) => {
+    renderApp(path)
+
+    const page = screen.getByRole('article')
+    expect(page).toHaveTextContent(/Compose has no rate limit/i)
+    expect(page).toHaveTextContent(/In Kubernetes, both checkout endpoints share/i)
+    expect(page).toHaveTextContent(`${String(merchantLimitPerMinute)} requests per minute per client address`)
+  })
+
+  test('distinguishes the documentation and API addresses and the credential the merchant sends', () => {
+    renderApp('/')
+
+    const page = screen.getByRole('article')
+    expect(page).toHaveTextContent('localhost:8099')
+    expect(page).toHaveTextContent('localhost:8090/api/payment')
+    expect(page).toHaveTextContent('app.<zone>/api/payment')
+    expect(page).toHaveTextContent(/a customer token cannot replace the API key/i)
   })
 
   test('shows no key and no signing secret on any page', () => {

@@ -1,4 +1,4 @@
-import { errors, merchantLimitPerMinute } from '../reference'
+import { checkoutRateLimit, errors } from '../reference'
 
 export function Errors() {
   return (
@@ -35,7 +35,7 @@ export function Errors() {
       <h2>Without a code</h2>
       <ul>
         <li>
-          429: more than {merchantLimitPerMinute} requests a minute came from one address. Wait and send the request again.
+          429: Wait before retrying. {checkoutRateLimit}
         </li>
         <li>
           500 and above, or no answer: JayPay did not say what happened. Opening a session again with the same <code>orderId</code> and{' '}
