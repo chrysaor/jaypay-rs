@@ -2693,12 +2693,17 @@ impl Generations {
         }
     }
 
-    fn queued_pace(&self) -> Pace {
-        if self.queued.as_ref().is_some_and(|queued| queued.at_once) {
-            Pace::AtOnce
-        } else {
-            Pace::Spaced
+    fn pace_of(&mut self, number: u64) -> Pace {
+        match self.numbered(number) {
+            Some(generation) if generation.at_once => Pace::AtOnce,
+            _ => Pace::Spaced,
         }
+    }
+
+    fn take_waiting(&mut self, number: u64) -> Option<Generation> {
+        [&mut self.queued, &mut self.following]
+            .into_iter()
+            .find_map(|slot| slot.take_if(|generation| generation.number == number))
     }
 }
 
@@ -2938,6 +2943,9 @@ impl<S: ReconciliationBooks> LedgerReconciliations<S> {
             return Err(ReadRefused::Overloaded(whole_seconds(asked.spacing)));
         }
         if freshness == Freshness::Shared {
+            if pace == Pace::AtOnce && generations.following.is_some() {
+                self.hurried.notify_waiters();
+            }
             let Generations {
                 active, following, ..
             } = &mut *generations;
@@ -2985,20 +2993,36 @@ impl<S: ReconciliationBooks> LedgerReconciliations<S> {
     }
 
     async fn drive(self: Arc<Self>, number: u64, tell: Tell) {
+        let ends = GenerationEnds {
+            reconciliations: self.clone(),
+            number,
+        };
+        let read = self.read_in_turn(number).await;
+        drop(ends);
+        let _ = tell.send(Some(read));
+    }
+
+    async fn read_in_turn(&self, number: u64) -> Result<OnDemand, ReadRefused> {
+        loop {
+            let strict = self.turn_of(number).await?;
+            if let Some(read) = self.read_or_share(number, strict).await? {
+                return Ok(read);
+            }
+        }
+    }
+
+    async fn turn_of(&self, number: u64) -> Result<bool, ReadRefused> {
         let spacing = self.timing.asked.spacing;
-        let strict = loop {
+        loop {
             let hurried = self.hurried.notified();
             tokio::pin!(hurried);
             hurried.as_mut().enable();
             let turn = {
-                let generations = self.generations();
+                let mut generations = self.generations();
+                let pace = generations.pace_of(number);
                 match &generations.active {
                     Some(active) => Turn::AfterTheActive(active.told.clone()),
-                    None => Turn::At(generations.earliest_start(
-                        Instant::now(),
-                        spacing,
-                        generations.queued_pace(),
-                    )),
+                    None => Turn::At(generations.earliest_start(Instant::now(), spacing, pace)),
                 }
             };
             match turn {
@@ -3017,41 +3041,33 @@ impl<S: ReconciliationBooks> LedgerReconciliations<S> {
                     }
                     let now = Instant::now();
                     let mut generations = self.generations();
-                    let pace = generations.queued_pace();
+                    let pace = generations.pace_of(number);
                     if generations.active.is_some()
                         || generations.earliest_start(now, spacing, pace) > now
                     {
                         continue;
                     }
-                    let Some(queued) = generations.queued.take_if(|queued| queued.number == number)
-                    else {
-                        return;
+                    let waiting = generations.take_waiting(number).filter(|waiting| {
+                        waiting
+                            .latest_deadline()
+                            .is_some_and(|deadline| deadline > now)
+                    });
+                    let Some(waiting) = waiting else {
+                        return Err(ReadRefused::Overloaded(whole_seconds(spacing)));
                     };
-                    let Some(latest) = queued.latest_deadline() else {
-                        return;
-                    };
-                    if latest <= now {
-                        drop(generations);
-                        let _ =
-                            tell.send(Some(Err(ReadRefused::Overloaded(whole_seconds(spacing)))));
-                        return;
-                    }
-                    let strict = queued.strict;
-                    generations.active = Some(queued);
-                    break strict;
+                    let strict = waiting.strict;
+                    generations.active = Some(waiting);
+                    return Ok(strict);
                 }
             }
-        };
-        let ends = GenerationEnds {
-            reconciliations: self.clone(),
-            number,
-        };
-        let read = self.read_or_share(number, strict).await;
-        drop(ends);
-        let _ = tell.send(Some(read));
+        }
     }
 
-    async fn read_or_share(&self, number: u64, strict: bool) -> Result<OnDemand, ReadRefused> {
+    async fn read_or_share(
+        &self,
+        number: u64,
+        strict: bool,
+    ) -> Result<Option<OnDemand>, ReadRefused> {
         if self.sweep().await.is_err() {
             warn!("Could not mark the reconciliations of the ledger past their deadline");
         }
@@ -3066,9 +3082,9 @@ impl<S: ReconciliationBooks> LedgerReconciliations<S> {
         match begun.map_err(|StoreFailed| ReadRefused::Failed)? {
             Begun::Claimed(claim) => {
                 self.reads(number, claim.started);
-                self.read_on_demand(&claim).await
+                self.read_on_demand(&claim).await.map(Some)
             }
-            Begun::Kept(read) => Ok(*read),
+            Begun::Kept(read) => Ok(Some(*read)),
             Begun::Running(run) => {
                 self.follows(number);
                 self.end_of(run).await
@@ -3094,7 +3110,7 @@ impl<S: ReconciliationBooks> LedgerReconciliations<S> {
         self.hurried.notify_waiters();
     }
 
-    async fn end_of(&self, run: RunningRun) -> Result<OnDemand, ReadRefused> {
+    async fn end_of(&self, run: RunningRun) -> Result<Option<OnDemand>, ReadRefused> {
         let waits_until = Instant::now() + run.ends_within;
         loop {
             let outcome = self
@@ -3111,8 +3127,7 @@ impl<S: ReconciliationBooks> LedgerReconciliations<S> {
                         .store
                         .shared(Some(run.run_id), self.timing.asked.shared_for)
                         .await
-                        .map_err(|StoreFailed| ReadRefused::Failed)?
-                        .ok_or(ReadRefused::Overloaded(whole_seconds(Duration::ZERO)));
+                        .map_err(|StoreFailed| ReadRefused::Failed);
                 }
                 RunOutcome::Failed => return Err(ReadRefused::Failed),
                 RunOutcome::Running | RunOutcome::TimedOut | RunOutcome::Abandoned => {

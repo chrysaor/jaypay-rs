@@ -78,7 +78,7 @@ What was read and tried in PostgreSQL 18:
 | Change | What |
 |---|---|
 | 2 | The time of a reading of a large ledger, and the time limit that follows from it |
-| 3 | money-service shares a reading that was asked for, for 60 seconds, in the database. The design expected no column for it, but a kept run named the wallets, balance rows and reserved amounts that differ without their amounts, so a finding now keeps the rows the answer lists in the nullable column `shown`. A run of 0.23.0 without them is not shared |
+| 3 | money-service shares a reading that was asked for, for 60 seconds, in the database, without a new table or column. A kept run names the wallets, balance rows and reserved amounts that differ without all their amounts, so only a reading whose kept run gives back the whole answer is shared: a pass without the warning `RESERVED_DIFFERS`. After any other the next request reads again |
 | 4 | payment-service asks for a reading before each run that moves money |
 | 5 | The rule of this record: the round at the end of a reading, no hold, no gap of evidence, the migration. Approved again before the merge |
 | 6 | The schedule of 30 minutes, the alerts, the runbooks and the views. Approved again before the merge |
