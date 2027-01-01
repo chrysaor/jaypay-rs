@@ -192,6 +192,8 @@ pub const PAID_DESPITE_CLOSE_HELP: &str = "Payments that were paid although a st
 pub const SWEEP_EVERY: Duration = Duration::from_secs(30);
 pub const APPROVAL_WAITS_AT_MOST_SECONDS: u32 = 7 * 24 * 60 * 60;
 pub const WATCH_UNPAID_EVERY: Duration = Duration::from_secs(30);
+
+pub const WATCH_THE_PAYOUT_STOPS_EVERY: Duration = Duration::from_secs(30);
 pub const LOOK_FOR_THE_BATCHES_EVERY: Duration = Duration::from_secs(10);
 pub const PUBLIC_ID_FILL_EVERY: Duration = Duration::from_secs(1);
 pub const PUBLIC_ID_FILL_BATCH: i64 = 500;
@@ -544,6 +546,7 @@ pub async fn app(metrics: Metrics) -> Result<App, Box<dyn Error>> {
     pay_by_batch_in_the_service(
         &workers,
         payouts_run_in,
+        &settlement,
         payouts.clone(),
         database.pool().clone(),
     );
@@ -790,12 +793,11 @@ pub async fn jobs(metrics: Metrics) -> Result<Database, Box<dyn Error>> {
         PassTiming::default(),
     )?;
     let payouts = match payouts {
-        Some(payouts) => {
-            let (_, payouts) = payouts
+        Some(payouts) => Some(
+            payouts
                 .starts_on(&database, &metrics, Pace::default())
-                .await?;
-            Some(payouts)
-        }
+                .await?,
+        ),
         None => None,
     };
     let workers = Workers::new(&metrics);
@@ -805,8 +807,8 @@ pub async fn jobs(metrics: Metrics) -> Result<Database, Box<dyn Error>> {
         database.pool().clone(),
         LOOK_FOR_THE_PASS_EVERY,
     );
-    if let Some(payouts) = payouts {
-        pay_by_batch_in_background(&workers, payouts, database.pool().clone());
+    if let Some((settlement, payouts)) = payouts {
+        pay_by_batch_in_background(&workers, &settlement, payouts, database.pool().clone());
     }
     Ok(database)
 }
@@ -958,18 +960,43 @@ pub fn batch_payouts(
 pub fn pay_by_batch_in_the_service(
     workers: &Workers,
     payouts_run_in: PayoutsRunIn,
+    settlement: &Arc<Settlement>,
     payouts: BatchPayouts,
     pool: sqlx::PgPool,
 ) {
     if payouts_run_in == PayoutsRunIn::Service {
-        pay_by_batch_in_background(workers, payouts, pool);
+        pay_by_batch_in_background(workers, settlement, payouts, pool);
     }
 }
 
-pub fn pay_by_batch_in_background(workers: &Workers, payouts: BatchPayouts, pool: sqlx::PgPool) {
+pub fn pay_by_batch_in_background(
+    workers: &Workers,
+    settlement: &Arc<Settlement>,
+    payouts: BatchPayouts,
+    pool: sqlx::PgPool,
+) {
+    watch_the_payout_stops(workers, settlement, WATCH_THE_PAYOUT_STOPS_EVERY);
     workers.start(adapter::batch_payouts::JOB, RESTART_AFTER, move || {
         jobs::look_every(pool.clone(), payouts.clone(), LOOK_FOR_THE_BATCHES_EVERY)
     });
+}
+
+pub fn watch_the_payout_stops(workers: &Workers, settlement: &Arc<Settlement>, every: Duration) {
+    let settlement = settlement.clone();
+    workers.start("watch-the-payout-stops", RESTART_AFTER, move || {
+        watch_the_payout_stops_every(settlement.clone(), every)
+    });
+}
+
+async fn watch_the_payout_stops_every(settlement: Arc<Settlement>, every: Duration) {
+    loop {
+        if settlement.watch_the_payout_stops().await.is_err() {
+            warn!(
+                "Whether the payouts are stopped was not read, because the payment store failed, so the gauge keeps what was read before"
+            );
+        }
+        sleep(every).await;
+    }
 }
 
 pub fn payout_account_preview(
