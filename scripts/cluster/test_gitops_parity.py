@@ -1,5 +1,7 @@
 from copy import deepcopy
+import os
 import unittest
+from unittest.mock import patch
 
 import gitops_parity
 
@@ -70,3 +72,11 @@ class GitopsParityTest(unittest.TestCase):
         for suffix in ("--- # extra\nkind: Secret\n", "---\nkind: Secret\n", "...\n"):
             with self.assertRaises(ValueError):
                 gitops_parity.check_documents(pair + suffix)
+
+    def test_a_tag_object_cannot_stand_in_for_the_requested_commit(self):
+        proposed = "a" * 40
+        resolved = "b" * 40
+        with patch.dict(os.environ, PARITY_REPO="local", PARITY_CANDIDATE=proposed), \
+                patch.object(gitops_parity, "snapshot", return_value=(resolved, self.files)):
+            with self.assertRaisesRegex(ValueError, "PARITY_CANDIDATE"):
+                gitops_parity.main()

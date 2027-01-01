@@ -1,5 +1,9 @@
 from copy import deepcopy
+import os
+import subprocess
+import tempfile
 import unittest
+from unittest.mock import patch
 
 import dev_readiness
 
@@ -127,3 +131,44 @@ class DevReadinessTest(unittest.TestCase):
         self.alertmanager["volumeMounts"][0]["readOnly"] = False
         self.alertmanager["env"].clear()
         self.rejected()
+
+
+class EnvironmentRevision(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.repo = directory.name
+        self.git("init", "--quiet", "--initial-branch=main")
+        self.git("commit", "--allow-empty", "-qm", "base")
+        self.base = self.git("rev-parse", "HEAD")
+        self.git("update-ref", "refs/remotes/origin/main", self.base)
+        self.git("commit", "--allow-empty", "-qm", "proposal")
+        self.proposal = self.git("rev-parse", "HEAD")
+        self.git("tag", "-a", "proposal", "-m", "proposal")
+        self.git("commit", "--allow-empty", "-qm", "another change")
+        self.addCleanup(os.chdir, os.getcwd())
+        os.chdir(self.repo)
+        output = patch("dev_readiness.print")
+        output.start()
+        self.addCleanup(output.stop)
+
+    def git(self, *args):
+        return subprocess.check_output(["git", "-C", self.repo, "-c", "user.name=Test", "-c", "user.email=test@example.invalid",
+                                        "-c", "commit.gpgsign=false", "-c", "tag.gpgsign=false", *args], text=True).strip()
+
+    def test_readiness_uses_the_proposed_commit_or_defaults_to_origin_main(self):
+        with patch.dict(os.environ, PARITY_REPO=self.repo), patch.object(dev_readiness, "check") as check:
+            os.environ.pop("PARITY_CANDIDATE", None)
+            dev_readiness.main()
+            self.assertEqual(check.call_args.args[3], self.base)
+            os.environ["PARITY_CANDIDATE"] = self.proposal
+            dev_readiness.main()
+            self.assertEqual(check.call_args.args[3], self.proposal)
+
+    def test_invalid_or_missing_commits_cannot_fall_back_to_main(self):
+        for value in ("", "HEAD", self.proposal[:12], self.proposal.upper(), "0" * 40, self.git("rev-parse", "refs/tags/proposal")):
+            with self.subTest(value=value), patch.dict(os.environ, PARITY_REPO=self.repo, PARITY_CANDIDATE=value):
+                with patch.object(dev_readiness, "check") as check:
+                    with self.assertRaises((ValueError, subprocess.CalledProcessError)):
+                        dev_readiness.main()
+                    check.assert_not_called()

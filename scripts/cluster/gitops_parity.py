@@ -125,7 +125,9 @@ def main():
     if candidate is not None:
         if not re.fullmatch("[0-9a-f]{40}", candidate):
             raise ValueError("PARITY_CANDIDATE must be a full environment commit")
-        _, proposed = snapshot(repo, candidate)
+        resolved, proposed = snapshot(repo, candidate)
+        if resolved != candidate:
+            raise ValueError("PARITY_CANDIDATE must name the commit itself")
         for group in GROUPS:
             compare_inventory(files, proposed, group)
         revision, files = candidate, proposed
