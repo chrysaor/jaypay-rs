@@ -6,7 +6,7 @@ Use `make runtime-image-inventory` with synthetic data only. This offline compar
 
 From the repository root, run `make runtime-image-operator`. The command obtains the pinned chart if needed, checks its checksum and renders it locally with Helm in a container without network access. The [example values](../../deploy/examples/trivy-operator/values.json) are inputs to this check only. Keep them out of GitOps.
 
-Expect a successful local check with `installation` set to `blocked`, three aggregate roles, 12 CRDs and zero operator replicas. The render also contains one metrics service. Never apply the raw render. The [decision record](../decisions/0295-rehearse-trivy-operator-before-installation.md) explains why the roles prevent installation and what to verify in a future trial.
+Expect a successful local check with `installation` set to `blocked`, three aggregate roles, 12 CRDs and zero operator replicas. The render also contains one metrics service. Never apply the raw render. The [decision record](../decisions/archive/0.23.0/0295-rehearse-trivy-operator-before-installation.md) explains why the roles prevent installation and what to verify in a future trial.
 
 ## Try two platforms
 
@@ -50,7 +50,7 @@ The command prints counts only. An incomplete result or a discrepancy exits unsu
 | `ambiguous` | Several releases share the same child. Do not choose an exception by matching that child alone. |
 | `unexpected` | A known image or its pinned index disagrees with the approved release. Review the deployment record. |
 
-Counts can overlap. No observations or incomplete history also prevent complete coverage. An invalid document can invalidate the whole comparison. See [decision 0266](../decisions/0266-rehearse-running-image-matches-offline.md) and the [remaining controls](../models/runtime-images.md) before considering a live trial.
+Counts can overlap. No observations or incomplete history also prevent complete coverage. An invalid document can invalidate the whole comparison. See [decision 0266](../decisions/archive/0.23.0/0266-rehearse-running-image-matches-offline.md) and the [remaining controls](../models/runtime-images.md) before considering a live trial.
 
 ## Check the evidence for a running release
 
@@ -167,7 +167,7 @@ The rehearsal assumes trusted batch identifiers and one open episode per reposit
 
 Expect `simulated_issues` and `simulated_alerts` to be one each after racing workers on the issue and the same batch alert. One subsequent batch lacks an alert destination and another loses the dispatch commit reply. Both attempts remain pending, so `pending_before_restore` is two. Expect `restore_disabled` to be true after switching to an earlier snapshot. The command reports the rehearsal duration in `elapsed_ms`. The simulated provider tracks effects separately from PostgreSQL and stays disabled after the snapshot restore, including after a new database generation is assigned.
 
-For future live recovery, stop sends outside the restored database, reconcile against authoritative provider evidence and verify that old senders cannot deliver before re-enabling. A timed-out send stays pending until a receipt is verified or authoritative absence and the end of the old sender's ability to deliver are both proven. See the [pilot decision](../decisions/0297-rehearse-durable-claims-for-image-notices.md).
+For future live recovery, stop sends outside the restored database, reconcile against authoritative provider evidence and verify that old senders cannot deliver before re-enabling. A timed-out send stays pending until a receipt is verified or authoritative absence and the end of the old sender's ability to deliver are both proven. See the [pilot decision](../decisions/archive/0.23.0/0297-rehearse-durable-claims-for-image-notices.md).
 
 
 ## Rehearse daily and runtime evidence intake
@@ -176,7 +176,7 @@ Run `make runtime-image-intake` with Docker available. This offline rehearsal us
 
 A batch seals after both sources cover their expected targets with consistent evidence. Expiry holds a batch even when neither source arrived. Incomplete scans or a conflicting source replay hold further finding claims, including after a batch seals. A held batch retains valid findings. Health and verified unlisted image signals can still qualify independently. Recover incomplete collection in a fresh batch. A stopped issue episode stays blocked pending reconciliation.
 
-Expect `runtime_rows` to be 294 and `findings` to be 49. The fixture deduplicates by repository, child digest, platform, advisory and package. Expect `issues` and `alerts` to be one each after reopening claim state from another process. The command also prints `elapsed_ms`. See the [durable claims decision](../decisions/0297-rehearse-durable-claims-for-image-notices.md).
+Expect `runtime_rows` to be 294 and `findings` to be 49. The fixture deduplicates by repository, child digest, platform, advisory and package. Expect `issues` and `alerts` to be one each after reopening claim state from another process. The command also prints `elapsed_ms`. See the [durable claims decision](../decisions/archive/0.23.0/0297-rehearse-durable-claims-for-image-notices.md).
 
 ## Rehearse image scan health alerts
 

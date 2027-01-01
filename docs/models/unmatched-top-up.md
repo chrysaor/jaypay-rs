@@ -1,6 +1,6 @@
 # A bank charge with no matching top-up
 
-New charges follow [decision 0250](../decisions/0250-claim-a-top-up-before-charging-the-bank.md). The [models](top-up-claim/README.md) check admission and cutover. The settlement options below concern historical funds.
+New charges follow [decision 0250](../decisions/archive/0.23.0/0250-claim-a-top-up-before-charging-the-bank.md). The [models](top-up-claim/README.md) check admission and cutover. The settlement options below concern historical funds.
 
 Proposal for [#706](https://github.com/chrysaor/jaypay-rs/issues/706). No action, journal account or authority below is approved. The [wallet runbook](../runbooks/wallet-top-ups.md#a-charge-moved-and-the-ledger-keeps-the-top-up-for-nobody) remains in force. Follow [0169](../decisions/archive/0.20.0/0169-a-review-of-a-top-up-is-settled-by-what-the-bank-said-and-money-service-finishes-the-reviews-it-holds.md) for ordinary reviews.
 

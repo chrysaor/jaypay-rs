@@ -18,4 +18,4 @@ The earlier admission check covered ids already in use. It did not cover a secon
 
 ## What changed so it is caught next time
 
-Model both orders of the competing requests, delayed replies and old workers in the [decision](../decisions/0250-claim-a-top-up-before-charging-the-bank.md). Verify the ledger rejects a competing balance change once a top-up claims the id.
+Model both orders of the competing requests, delayed replies and old workers in the [decision](../decisions/archive/0.23.0/0250-claim-a-top-up-before-charging-the-bank.md). Verify the ledger rejects a competing balance change once a top-up claims the id.

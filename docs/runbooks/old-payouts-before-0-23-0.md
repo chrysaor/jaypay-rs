@@ -1,6 +1,6 @@
 # The old payouts before 0.23.0
 
-0.23.0 pays a merchant with one batch a banking day and holds no code that sends, follows or closes a payout of one payment. What the sender of 0.22.0 left has to be ended before the upgrade, decision [0322](../decisions/0322-a-database-with-old-payouts-that-are-not-ended-does-not-start-and-the-ended-ones-are-kept-in-a-table-of-their-own.md). The states are in [flow-states](../flow-states.md#the-payouts-the-old-sender-left).
+0.23.0 pays a merchant with one batch a banking day and holds no code that sends, follows or closes a payout of one payment. What the sender of 0.22.0 left has to be ended before the upgrade, decision [0322](../decisions/archive/0.23.0/0322-a-database-with-old-payouts-that-are-not-ended-does-not-start-and-the-ended-ones-are-kept-in-a-table-of-their-own.md). The states are in [flow-states](../flow-states.md#the-payouts-the-old-sender-left).
 
 Read this page before the upgrade to 0.23.0, or when payment-service ended with `OLD_PAYOUTS_NOT_ENDED`.
 
@@ -71,7 +71,7 @@ A payment that is `PAID` and that no sender touched is not counted. The batches 
 
 ## A payment 0.22.0 cannot pay
 
-0.22.0 cannot end every payment: a payout the bank refused for its account stays refused as long as the account of the merchant is wrong. No release hands such a payment over to the batches, because the code for it was deleted before 0.23.0, decision [0323](../decisions/0323-the-sender-of-one-payout-for-each-payment-is-deleted.md). One commit of `main` does, `dc5714fa9262d6055d16a29fc2fceb93e1cbfd02`, and the whole rehearsal of the cutover passed on it.
+0.22.0 cannot end every payment: a payout the bank refused for its account stays refused as long as the account of the merchant is wrong. No release hands such a payment over to the batches, because the code for it was deleted before 0.23.0, decision [0323](../decisions/archive/0.23.0/0323-the-sender-of-one-payout-for-each-payment-is-deleted.md). One commit of `main` does, `dc5714fa9262d6055d16a29fc2fceb93e1cbfd02`, and the whole rehearsal of the cutover passed on it.
 
 1. Tell the owner. This is a cutover on images built from a commit and not from a release.
 2. Build and run that commit and follow [its own runbook](https://github.com/chrysaor/jaypay-rs/blob/dc5714fa9262d6055d16a29fc2fceb93e1cbfd02/docs/runbooks/payout-sender-cutover.md) under a stop of every payout: the closure, then a handover of each payment that is left. From that point no instance of 0.22.0 is started again.
@@ -110,7 +110,7 @@ No request, setting or job of 0.23.0 copies a row a second time, and this page h
 
 ## A payment 0.22.0 quoted after the upgrade
 
-An instance of payment-service 0.22.0 that runs after the payouts were kept can quote a paid payment without writing a row of `payout`. Beside a money-service of 0.22.0 it also records the payout in the ledger. A money-service of 0.23.0 answers 404 to that record, decision [0325](../decisions/0325-a-merchant-is-paid-by-batch-and-in-no-other-way.md), so the ledger holds nothing of it and the instance asks again at each run. No start reads that. The batches take a quoted payment only with the mark they write themselves, so the payment stays `PAID` and no run pays it.
+An instance of payment-service 0.22.0 that runs after the payouts were kept can quote a paid payment without writing a row of `payout`. Beside a money-service of 0.22.0 it also records the payout in the ledger. A money-service of 0.23.0 answers 404 to that record, decision [0325](../decisions/archive/0.23.0/0325-a-merchant-is-paid-by-batch-and-in-no-other-way.md), so the ledger holds nothing of it and the instance asks again at each run. No start reads that. The batches take a quoted payment only with the mark they write themselves, so the payment stays `PAID` and no run pays it.
 
 The Unpaid payments page of the settlement site and `GET /settlement/unpaid-payments` list it with the reason `PAYOUT_QUOTED_OUTSIDE_THE_BATCHES`, before any other reason, `jaypay_settlement_unpaid_payments` counts it under that reason and `PaidPaymentNotPaidOut` fires an hour after its payout was due.
 

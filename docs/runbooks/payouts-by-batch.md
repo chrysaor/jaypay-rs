@@ -1,6 +1,6 @@
 # The payouts by batch
 
-A merchant is paid once a banking day by one transfer for all its payments, decision [0291](../decisions/0291-a-merchant-is-paid-once-a-banking-day-by-one-transfer-for-many-payments.md), and in no other way, decision [0325](../decisions/0325-a-merchant-is-paid-by-batch-and-in-no-other-way.md). This page is for the operator: what has to be there before a merchant is paid, the order of the rollout of 0.23.0, how to stop, why a merchant waits, and what to do with a held batch. The states are in [flow-states](../flow-states.md#batches-of-the-payouts).
+A merchant is paid once a banking day by one transfer for all its payments, decision [0291](../decisions/archive/0.23.0/0291-a-merchant-is-paid-once-a-banking-day-by-one-transfer-for-many-payments.md), and in no other way, decision [0325](../decisions/archive/0.23.0/0325-a-merchant-is-paid-by-batch-and-in-no-other-way.md). This page is for the operator: what has to be there before a merchant is paid, the order of the rollout of 0.23.0, how to stop, why a merchant waits, and what to do with a held batch. The states are in [flow-states](../flow-states.md#batches-of-the-payouts).
 
 The release sends no money by itself. A batch leaves for a merchant only when all of these hold:
 
@@ -11,7 +11,7 @@ The release sends no money by itself. A batch leaves for a merchant only when al
 
 ## What the services need to pay by batch
 
-No switch is left at banking-service, money-service and remittance-service, decision [0325](../decisions/0325-a-merchant-is-paid-by-batch-and-in-no-other-way.md): the routes of the batches, of the payout accounts and of the proofs are always there, the ledger decides a round at each scheduled reconciliation, and banking-service delivers what the bank did with a batch.
+No switch is left at banking-service, money-service and remittance-service, decision [0325](../decisions/archive/0.23.0/0325-a-merchant-is-paid-by-batch-and-in-no-other-way.md): the routes of the batches, of the payout accounts and of the proofs are always there, the ledger decides a round at each scheduled reconciliation, and banking-service delivers what the bank did with a batch.
 
 The routes take a caller by its token alone, so the services prove their names, `SERVICE_IDENTITY` `proven`, and a caller whose name is only declared gets 403. `deploy/envs` and `infra/docker/compose.yaml` [prove them](compose-identity.md). banking-service does not start without `SERVICE_REMITTANCE_URL`. `make verify STEPS=charts` fails on a file where payment-service, money-service, banking-service or remittance-service only declares its name, where banking-service has no address of remittance-service, and where payment-service is deployed without one of the three, `scripts/verify/payouts_by_batch.py`.
 
@@ -75,7 +75,7 @@ It has to be 0. When it is not, [stop every payout](payout-stop.md), keep both r
 
 ## Stop the batches
 
-No value turns the batches off, decision [0325](../decisions/0325-a-merchant-is-paid-by-batch-and-in-no-other-way.md), and no release from 0.23.0 on has an old sender to turn on. [An instance of 0.22.0 is not started again](release-flow.md#the-oldest-release-to-go-back-to), decision [0320](../decisions/0320-an-environment-on-0-23-0-does-not-go-back-to-the-old-payouts.md). A fault of the batches is answered by one of these, the first that is enough:
+No value turns the batches off, decision [0325](../decisions/archive/0.23.0/0325-a-merchant-is-paid-by-batch-and-in-no-other-way.md), and no release from 0.23.0 on has an old sender to turn on. [An instance of 0.22.0 is not started again](release-flow.md#the-oldest-release-to-go-back-to), decision [0320](../decisions/archive/0.23.0/0320-an-environment-on-0-23-0-does-not-go-back-to-the-old-payouts.md). A fault of the batches is answered by one of these, the first that is enough:
 
 | What | How | What it holds back | What goes on |
 | --- | --- | --- | --- |
@@ -181,7 +181,7 @@ An unknown outcome is asked about and never sent again. A return or a hold can c
 
 ## What the bank did reaches the ledger
 
-banking-service tells the ledger what the bank did with a batch, in every environment and without a switch, decision [0325](../decisions/0325-a-merchant-is-paid-by-batch-and-in-no-other-way.md). The worker cannot ask the bank to move money. Read `payout_batch_delivery` by batch, see [its states](../flow-states.md#a-batch-of-payouts-at-the-bank):
+banking-service tells the ledger what the bank did with a batch, in every environment and without a switch, decision [0325](../decisions/archive/0.23.0/0325-a-merchant-is-paid-by-batch-and-in-no-other-way.md). The worker cannot ask the bank to move money. Read `payout_batch_delivery` by batch, see [its states](../flow-states.md#a-batch-of-payouts-at-the-bank):
 
 - A row without `acknowledged_at` is due at `due_at` and is sent again until the ledger answers. Another instance can take it. A lost answer leaves the same row due, and a row that no receiver takes stays due, so nothing is lost. Never delete a row.
 - A row with `acknowledged_at` was taken at that time. A later contradiction adds a `HOLD`, and none reverses an entry of the ledger.

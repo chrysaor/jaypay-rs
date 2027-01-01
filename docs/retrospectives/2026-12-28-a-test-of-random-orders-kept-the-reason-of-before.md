@@ -6,7 +6,7 @@ CI of [#1116](https://github.com/chrysaor/jaypay-rs/pull/1116) failed in `any_or
 
 ## Cause
 
-The order was: the bank does not answer, a payout is sent, and its merchant is switched off. The bank holds no transfer of that payout, so asking it never ends the payout. Since decision [0283](../decisions/0283-only-a-merchant-that-was-admitted-and-is-switched-on-is-paid-out.md) such a payment is listed as `PAYOUT_UNCONFIRMED`, because its payout was sent, and no longer as `MERCHANT_SWITCHED_OFF`. The decision names the case. The test still asked for the reason of before.
+The order was: the bank does not answer, a payout is sent, and its merchant is switched off. The bank holds no transfer of that payout, so asking it never ends the payout. Since decision [0283](../decisions/archive/0.23.0/0283-only-a-merchant-that-was-admitted-and-is-switched-on-is-paid-out.md) such a payment is listed as `PAYOUT_UNCONFIRMED`, because its payout was sent, and no longer as `MERCHANT_SWITCHED_OFF`. The decision names the case. The test still asked for the reason of before.
 
 ## Fix
 

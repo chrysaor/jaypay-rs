@@ -6,7 +6,7 @@
 
 ## Status
 
-accepted, the comparison of the requested registration with the greatest id and the last change superseded by [0278](../../0278-banking-service-chooses-the-account-of-a-payout.md): the request names no account, and the attempt takes the account of the last change
+accepted, the comparison of the requested registration with the greatest id and the last change superseded by [0278](../0.23.0/0278-banking-service-chooses-the-account-of-a-payout.md): the request names no account, and the attempt takes the account of the last change
 
 ## Context
 

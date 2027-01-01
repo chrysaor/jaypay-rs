@@ -2,7 +2,7 @@
 
 ## What happened
 
-During the isolated [merchant receivables exercise](../decisions/0254-review-merchant-receivables-before-posting.md), the approval worker could end an approved request when another transaction held payout control. No production action was available.
+During the isolated [merchant receivables exercise](../decisions/archive/0.23.0/0254-review-merchant-receivables-before-posting.md), the approval worker could end an approved request when another transaction held payout control. No production action was available.
 
 ## Cause
 

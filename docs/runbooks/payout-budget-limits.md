@@ -53,4 +53,4 @@ After a timeout or a lost commit answer, roll back any failed transaction. Retry
 
 Keep payouts stopped during rollback. The database administrator revokes temporary access, ends active operator sessions and reconciles committed receipts with the requests, limits and usage. Preserve both history tables and the migration. Use a new approved request to lower limits. Never delete a reservation or edit a round by hand. If the control incarnation changed, follow [control recovery](payout-control-incarnation.md) and keep the stop in place.
 
-See [the two logins](../decisions/0244-two-logins-for-a-payout-limit.md), [the limits of a batch](../decisions/0291-a-merchant-is-paid-once-a-banking-day-by-one-transfer-for-many-payments.md) and [the reservation tests](../testing.md#models).
+See [the two logins](../decisions/archive/0.23.0/0244-two-logins-for-a-payout-limit.md), [the limits of a batch](../decisions/archive/0.23.0/0291-a-merchant-is-paid-once-a-banking-day-by-one-transfer-for-many-payments.md) and [the reservation tests](../testing.md#models).

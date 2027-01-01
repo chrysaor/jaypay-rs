@@ -1,6 +1,6 @@
 # Check the members of before
 
-A member that 0.22.0 stored is valid whether the bank ever confirmed an account of it. This check asks banking-service and the bank about every valid member and turns off the ones without a confirmed account, decision [0287](../decisions/0287-staff-check-the-members-of-before-against-the-bank-page-by-page.md). A member that is turned off keeps its balance and cannot top up, send, receive or pay until it registers an account the bank confirms.
+A member that 0.22.0 stored is valid whether the bank ever confirmed an account of it. This check asks banking-service and the bank about every valid member and turns off the ones without a confirmed account, decision [0287](../decisions/archive/0.23.0/0287-staff-check-the-members-of-before-against-the-bank-page-by-page.md). A member that is turned off keeps its balance and cannot top up, send, receive or pay until it registers an account the bank confirms.
 
 Nothing runs it but the requests of this page. The owner approves each run in each environment, because it changes what members may do. It is done once for an environment, and the code is deleted in 0.24.0.
 
@@ -10,7 +10,7 @@ Every line holds, or the check waits.
 
 | What | Why | How to see it |
 | --- | --- | --- |
-| Every instance of money-service runs 0.23.0 | A money-service of 0.22.0 answers `NO_WALLET_TO_RECEIVE` to the refund of a payment whose payer is not valid, and the refund waits. 0.23.0 records it, decision [0277](../decisions/0277-the-ledger-takes-money-that-comes-back-whatever-the-state-of-the-member.md) | The image of every pod of money-service |
+| Every instance of money-service runs 0.23.0 | A money-service of 0.22.0 answers `NO_WALLET_TO_RECEIVE` to the refund of a payment whose payer is not valid, and the refund waits. 0.23.0 records it, decision [0277](../decisions/archive/0.23.0/0277-the-ledger-takes-money-that-comes-back-whatever-the-state-of-the-member.md) | The image of every pod of money-service |
 | Every instance of banking-service and membership-service runs 0.23.0 | A banking-service of 0.22.0 registers no account for a member that is not valid, so a member the check turned off could not come back. A membership-service of 0.22.0 stores a new member as valid | The image of every pod of both |
 | The job `tell-of-confirmed-bank-accounts` runs | It makes a member valid whose notice was lost | [The notices of banking-service](scheduled-jobs.md#the-notices-of-banking-service): not `PAUSED`, not `OVERDUE`, and the last run ended `DONE` |
 | The last instance of banking-service 0.22.0 stopped more than 24 hours ago | It stored accounts without asking the bank, and the job tells of every registration of the last 24 hours. A member the check turned off for such an account would be valid again within 10 minutes | The time the rollout of banking-service ended |

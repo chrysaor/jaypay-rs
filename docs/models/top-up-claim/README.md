@@ -1,6 +1,6 @@
 # Claim a top-up before a charge
 
-[Decision 0250](../../decisions/0250-claim-a-top-up-before-charging-the-bank.md) uses the existing account check. Run `make verify STEPS=models`. The [case format](../settlement-gate/README.md#the-cases) checks the reachable states of the chosen rules, counterexamples for the rejected rules and witnesses for useful outcomes.
+[Decision 0250](../../decisions/archive/0.23.0/0250-claim-a-top-up-before-charging-the-bank.md) uses the existing account check. Run `make verify STEPS=models`. The [case format](../settlement-gate/README.md#the-cases) checks the reachable states of the chosen rules, counterexamples for the rejected rules and witnesses for useful outcomes.
 
 [TopUpClaim](TopUpClaim.tla) starts after a free request id was observed. A balance change can claim the same id. The account check queues a claim. Only an answer for the same live claim can queue a bank charge. Each phase change and the messages it adds stand for one Outlast transaction. Work remains available for late delivery. Two senders share one bank key. A lost reply can leave a committed claim, charge, credit or return. An early void closes the id. After the charge was queued, a reversal can fence a late charge or return a completed one.
 

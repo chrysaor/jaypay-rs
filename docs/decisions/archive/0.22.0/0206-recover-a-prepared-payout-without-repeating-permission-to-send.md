@@ -6,7 +6,7 @@
 
 ## Status
 
-The decision remains accepted. [Decision 0272](../../0272-an-open-reservation-is-granted-again-and-a-key-is-sent-only-while-the-bank-has-no-record-of-it.md) supersedes the sentence "Only the winning call can receive permission once" and the recovery worker, and lets banking-service update the control revision of an attempt. [Decision 0285](../../0285-banking-service-delivers-a-proven-refusal-and-records-an-answer-of-the-bank-only-when-it-changes.md) replaces the sentence "Keep every bank answer": an answer of the bank is kept whenever it differs from the one before.
+The decision remains accepted. [Decision 0272](../0.23.0/0272-an-open-reservation-is-granted-again-and-a-key-is-sent-only-while-the-bank-has-no-record-of-it.md) supersedes the sentence "Only the winning call can receive permission once" and the recovery worker, and lets banking-service update the control revision of an attempt. [Decision 0285](../0.23.0/0285-banking-service-delivers-a-proven-refusal-and-records-an-answer-of-the-bank-only-when-it-changes.md) replaces the sentence "Keep every bank answer": an answer of the bank is kept whenever it differs from the one before.
 
 ## Context
 

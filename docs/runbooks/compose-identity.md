@@ -1,6 +1,6 @@
 # Service identity in Compose
 
-Every service and job of `infra/docker/compose.yaml` runs with `SERVICE_IDENTITY: proven`, as in a cluster, see [service identity](../../SECURITY.md#service-identity). A call to a service port without a token is refused with 401 `SERVICE_TOKEN_MISSING`, and a name in `X-JayPay-Service` proves nothing. shop-server is the one workload that stays `declared`: it stands for a company outside JayPay, takes no call from a service and calls the gateway with its API key. [Decision 0321](../decisions/0321-the-default-compose-stack-proves-service-identity.md) says why.
+Every service and job of `infra/docker/compose.yaml` runs with `SERVICE_IDENTITY: proven`, as in a cluster, see [service identity](../../SECURITY.md#service-identity). A call to a service port without a token is refused with 401 `SERVICE_TOKEN_MISSING`, and a name in `X-JayPay-Service` proves nothing. shop-server is the one workload that stays `declared`: it stands for a company outside JayPay, takes no call from a service and calls the gateway with its API key. [Decision 0321](../decisions/archive/0.23.0/0321-the-default-compose-stack-proves-service-identity.md) says why.
 
 ## What issues the tokens
 
@@ -55,7 +55,7 @@ make compose-rehearsal
 ```
 
 - It creates `build/rehearsal.env` with new credentials and writes the number of the instances into `build/rehearsal-shape.json`. The identities are those of `compose.yaml`. Git ignores `build/`. `infra/docker/.env` is not read.
-- It moves the clock of the databases banking, money and payment with the file the Rust tests use, see [decision 0316](../decisions/0316-the-rehearsal-moves-the-clock-of-the-databases-and-approves-its-limits-as-two-logins.md). The databases cannot be used afterwards, which is why the project is not `jaypay`.
+- It moves the clock of the databases banking, money and payment with the file the Rust tests use, see [decision 0316](../decisions/archive/0.23.0/0316-the-rehearsal-moves-the-clock-of-the-databases-and-approves-its-limits-as-two-logins.md). The databases cannot be used afterwards, which is why the project is not `jaypay`.
 - A run takes about twenty minutes.
 - It takes no address. Start it in a shell without `DATABASE_URL`, `KUBECONFIG` and every variable that begins with `PG`, `AWS_` or `SMOKE_`, with Docker on a local socket and without volumes of `jaypay-rehearsal`. Otherwise it stops with `REFUSED` and the reason before it starts anything.
 - A step that fails prints what was expected and found, and the last lines of payment-service, money-service, banking-service and remittance-service with the values of `build/rehearsal.env` taken out. The project is removed then too.
@@ -80,4 +80,4 @@ make up
 
 Read the list the second command prints before the third removes it. Every token of the old authority is refused from then on, and the new ones are written before a service starts.
 
-See [decision 0321](../decisions/0321-the-default-compose-stack-proves-service-identity.md) and, for the rehearsal that came before it, [decision 0269](../decisions/0269-rehearse-proven-service-identity-in-compose.md).
+See [decision 0321](../decisions/archive/0.23.0/0321-the-default-compose-stack-proves-service-identity.md) and, for the rehearsal that came before it, [decision 0269](../decisions/archive/0.23.0/0269-rehearse-proven-service-identity-in-compose.md).
