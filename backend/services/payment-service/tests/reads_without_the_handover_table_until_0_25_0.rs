@@ -62,7 +62,7 @@ fn of_the_columns_of_0_23_0(read: &Value) -> Value {
     let in_the_ledger = read.remove("payout_in_the_ledger").unwrap() == Value::Bool(true);
     let recorded = in_the_ledger || read["payment_status"] == "SETTLED";
     read.insert("payout_recorded".to_owned(), Value::Bool(recorded));
-    for added in ["refunded_amount", "in_a_batch", "batch_moved"] {
+    for added in ["in_a_batch", "batch_moved"] {
         assert!(read.remove(added).is_some(), "{added}");
     }
     Value::Object(read)

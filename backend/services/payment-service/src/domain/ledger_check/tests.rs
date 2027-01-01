@@ -25,7 +25,6 @@ fn payment(id: i64, status: PaymentStatus, debit: Debit) -> PaymentSeen {
         id,
         status,
         debit,
-        refunded: 0,
         payout: PayoutProgress::NotStarted,
     }
 }

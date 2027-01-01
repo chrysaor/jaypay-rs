@@ -21,7 +21,6 @@ fn payment(status: PaymentStatus, payout: PayoutRecords) -> PaymentSeen {
             CURRENCY.to_owned(),
         )
         .unwrap(),
-        refunded: 0,
         payout: PayoutProgress::read(status, &payout),
     }
 }

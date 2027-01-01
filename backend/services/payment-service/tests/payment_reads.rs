@@ -59,7 +59,6 @@ fn seen(id: i64, status: PaymentStatus, price: i64, fee: i64) -> (i64, Look) {
             CURRENCY.to_owned(),
         )
         .unwrap(),
-        refunded: 0,
         payout: match status {
             PaymentStatus::Settled if price == fee => unproven(
                 0,
@@ -397,7 +396,6 @@ async fn a_settled_payment_that_kept_no_payout_columns_is_read_as_recorded_with_
     .await;
     let seen = seen_of(&pool, id).await;
     assert_eq!(seen.payout, paid_by_an_old_payout(97, 0, FEE));
-    assert_eq!(seen.refunded, 40);
 }
 
 #[tokio::test]
@@ -810,16 +808,16 @@ async fn a_payout_whose_attempts_were_handed_over_is_read_as_prepared_only_once_
 }
 
 #[tokio::test]
-async fn a_payment_is_read_as_what_the_customer_paid_what_went_back_and_how_far_its_payout_is() {
+async fn a_payment_is_read_as_what_the_customer_paid_and_how_far_its_payout_is() {
     let postgres = Postgres::start().await;
     let pool = migrated(&postgres).await;
     let id = stored(&pool, "PAID", 100, 3).await;
     let read = async || {
         let seen = seen_of(&pool, id).await;
-        (seen.status.customer_payment(), seen.refunded, seen.payout)
+        (seen.status.customer_payment(), seen.payout)
     };
     let received = CustomerPayment::Received;
-    assert_eq!(read().await, (received, 0, PayoutProgress::NotStarted));
+    assert_eq!(read().await, (received, PayoutProgress::NotStarted));
 
     change(
         &pool,
@@ -827,7 +825,7 @@ async fn a_payment_is_read_as_what_the_customer_paid_what_went_back_and_how_far_
         "refunded_amount = 40, refunded_fee = 1, refund_count = 1",
     )
     .await;
-    assert_eq!(read().await, (received, 40, PayoutProgress::NotStarted));
+    assert_eq!(read().await, (received, PayoutProgress::NotStarted));
 
     change(
         &pool,
@@ -836,7 +834,7 @@ async fn a_payment_is_read_as_what_the_customer_paid_what_went_back_and_how_far_
     )
     .await;
     let nothing_left = PayoutProgress::NothingToPay(NothingToPay::NothingLeft);
-    assert_eq!(read().await, (received, 100, nothing_left));
+    assert_eq!(read().await, (received, nothing_left));
 
     change(
         &pool,
@@ -857,7 +855,7 @@ async fn a_payment_is_read_as_what_the_customer_paid_what_went_back_and_how_far_
         fee: FEE,
         prepared: true,
     };
-    assert_eq!(read().await, (received, 0, all_offset));
+    assert_eq!(read().await, (received, all_offset));
 
     change(&pool, id, "payout_offset = 0").await;
     linked_to(&pool, id, FIRST_BATCH, 0).await;
@@ -871,5 +869,5 @@ async fn a_payment_is_read_as_what_the_customer_paid_what_went_back_and_how_far_
         id,
     )
     .await;
-    assert_eq!(read().await, (received, 0, came_back()));
+    assert_eq!(read().await, (received, came_back()));
 }

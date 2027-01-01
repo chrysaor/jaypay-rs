@@ -52,24 +52,21 @@ pub enum Kept {
     Disagrees(Evidence),
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PaymentSeen {
     pub id: i64,
     pub status: PaymentStatus,
     pub debit: Debit,
-    pub refunded: i64,
     pub payout: PayoutProgress,
 }
 
-impl PartialEq for PaymentSeen {
-    fn eq(&self, other: &Self) -> bool {
-        let to_the_ledger =
-            |seen: &Self| (seen.id, seen.status, seen.payout.as_the_ledger_can_tell());
-        to_the_ledger(self) == to_the_ledger(other) && self.debit == other.debit
-    }
+pub fn same_to_the_ledger(before: Option<&PaymentSeen>, after: Option<&PaymentSeen>) -> bool {
+    let told = |seen: &PaymentSeen| PaymentSeen {
+        payout: seen.payout.as_the_ledger_can_tell(),
+        ..seen.clone()
+    };
+    before.map(told) == after.map(told)
 }
-
-impl Eq for PaymentSeen {}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Finding {
@@ -237,7 +234,7 @@ fn without_a_payment(kept: &Kept) -> Result<Verdict, Finding> {
 }
 
 pub fn judge(before: Option<&PaymentSeen>, kept: &Kept, after: Option<&PaymentSeen>) -> Verdict {
-    if before != after {
+    if !same_to_the_ledger(before, after) {
         return Verdict::Deferred;
     }
     before

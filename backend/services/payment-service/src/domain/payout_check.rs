@@ -2,7 +2,7 @@ use std::time::Duration;
 
 use super::{
     CustomerPayment,
-    ledger_check::{Evidence, Finding, Found, PaymentSeen, cut},
+    ledger_check::{Evidence, Finding, Found, PaymentSeen, cut, same_to_the_ledger},
     payout_progress::{MissingProof, PayoutAmounts, PayoutProgress},
 };
 
@@ -401,7 +401,7 @@ pub fn judge(
     entry: ReturnEntry,
     after: Option<&PaymentSeen>,
 ) -> PayoutVerdict {
-    if before != after {
+    if !same_to_the_ledger(before, after) {
         return PayoutVerdict::NotJudged;
     }
     let held = Held::by(before);

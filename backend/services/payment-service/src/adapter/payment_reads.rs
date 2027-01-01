@@ -21,7 +21,6 @@ macro_rules! payments_where {
              (attempts.made AND prepared.batch_source IS DISTINCT FROM 'HANDOVER') AS payout_attempted, attempts.paid AS payout_paid, \
              prepared.payment_id IS NOT NULL AS payout_prepared, \
              batches.transaction_number, batches.return_number, \
-             payment.refunded_amount::bigint AS refunded_amount, \
              batches.batch_id IS NOT NULL AS in_a_batch, \
              coalesce(batches.moved, false) AS batch_moved, \
              (SELECT count(*) FROM payout_batch_payment linked JOIN payout_batch USING (batch_id) \
@@ -86,7 +85,6 @@ struct Row {
     transaction_number: Option<i64>,
     return_number: Option<i64>,
     sent_before: i64,
-    refunded_amount: i64,
     payout_in_the_ledger: bool,
     in_a_batch: bool,
     batch_moved: bool,
@@ -127,7 +125,6 @@ impl Row {
     fn look(self) -> (i64, Look) {
         let id = self.payment_id;
         let payout_records = self.payout_records();
-        let refunded = self.refunded_amount;
         let status = PaymentStatus::parse(&self.payment_status).ok_or_else(|| {
             Unreadable(format!(
                 "the payment {id} has the status {:?}, which this build does not know",
@@ -155,7 +152,6 @@ impl Row {
                 id,
                 status,
                 debit,
-                refunded,
                 payout: PayoutProgress::read(status, &payout_records),
             })
         });
