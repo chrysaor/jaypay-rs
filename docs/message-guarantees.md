@@ -44,7 +44,7 @@ At least once means a receiver can get the same message twice, minutes or months
 
 Every receiver that moves money refuses a repeat by a key of its own tables that is never deleted, so a repeat at any age moves nothing.
 
-wallet-service also forgets the answers to the steps of its top-ups after 14 days, which it keeps under `durably-saga:top-up`. An answer or a fact that comes again after that finds the stage of its top-up past it and moves nothing, decision [0271](decisions/0271-wallet-service-forgets-every-message-it-handled-after-14-days.md).
+wallet-service also forgets the answers to the steps of its top-ups after 14 days, which it keeps under `durably-saga:top-up`. An answer or a fact that comes again after that finds the stage of its top-up past it and moves nothing, decision [0271](decisions/archive/0.23.0/0271-wallet-service-forgets-every-message-it-handled-after-14-days.md).
 
 money-query-service is the only receiver whose only guard is an inbox that forgets. A top-up that came again after 30 days would be counted twice, which a test of the service shows. It cannot come from Kafka, because the broker drops a record after 7 days, and `make verify` fails when a broker of `infra/docker/compose.yaml` or of `deploy/envs/` names no retention or one that is not shorter than the kept period. Two ways around the broker remain, and both take a person:
 

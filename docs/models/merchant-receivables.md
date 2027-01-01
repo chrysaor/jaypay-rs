@@ -1,6 +1,6 @@
 # Merchant receivables collection and write-off
 
-[Decision 0254](../decisions/0254-review-merchant-receivables-before-posting.md) covers the isolated exercise for [#425](https://github.com/chrysaor/jaypay-rs/issues/425). Start with the [read-only comparison](../runbooks/merchant-reconciliation.md#check-a-negative-balance). The [bounded checks and counterexamples](receivables/README.md) show why a snapshot cannot authorize a live action.
+[Decision 0254](../decisions/archive/0.23.0/0254-review-merchant-receivables-before-posting.md) covers the isolated exercise for [#425](https://github.com/chrysaor/jaypay-rs/issues/425). Start with the [read-only comparison](../runbooks/merchant-reconciliation.md#check-a-negative-balance). The [bounded checks and counterexamples](receivables/README.md) show why a snapshot cannot authorize a live action.
 
 ## Exercise the two actions
 

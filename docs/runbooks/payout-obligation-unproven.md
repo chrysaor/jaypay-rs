@@ -13,7 +13,7 @@ money-service keeps one row of `payout_obligation` for the payout of a payment, 
 1. Read the rows: `SELECT entry_key, reason, seen_at FROM payout_obligation_unproven ORDER BY seen_at`.
 2. Read the lines and the command of the payout: `SELECT account_type, account_owner, amount FROM ledger_line WHERE entry_key = $1` and `SELECT operation, fingerprint FROM ledger_command WHERE entry_key = $1`.
 3. Find the debit of the payment in `wallet_change` under the request id `payment-<paymentId>-decrease`, its payer and its merchant.
-4. When the debit exists and backs this payout, nothing proves it by itself: no request for a payout proves one since 0.23.0, see [decision 0325](../decisions/0325-a-merchant-is-paid-by-batch-and-in-no-other-way.md), and the worker does not look at the entry again. Only the record of a refund of the payment under that debit proves the payout and removes the row. Report it with the entry, the reason and the debit, and leave the row.
+4. When the debit exists and backs this payout, nothing proves it by itself: no request for a payout proves one since 0.23.0, see [decision 0325](../decisions/archive/0.23.0/0325-a-merchant-is-paid-by-batch-and-in-no-other-way.md), and the worker does not look at the entry again. Only the record of a refund of the payment under that debit proves the payout and removes the row. Report it with the entry, the reason and the debit, and leave the row.
 5. When the reason is `DEBIT_OF_ANOTHER_OBLIGATION` or the debit is that of another payment, two payouts claim one debit. Nothing corrects the ledger yet, see [#34](https://github.com/chrysaor/jaypay-rs/issues/34). Report it with both keys and leave the refund `REQUESTED`.
 
 ## A refund the ledger cannot place

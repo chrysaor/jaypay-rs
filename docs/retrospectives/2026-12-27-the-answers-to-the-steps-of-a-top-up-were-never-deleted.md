@@ -10,7 +10,7 @@ outlast records the messages of a saga under a consumer of its own, `durably-sag
 
 ## Fix
 
-The round deletes the rows of both consumers after 14 days, decision [0271](../decisions/0271-wallet-service-forgets-every-message-it-handled-after-14-days.md). The sagas stay.
+The round deletes the rows of both consumers after 14 days, decision [0271](../decisions/archive/0.23.0/0271-wallet-service-forgets-every-message-it-handled-after-14-days.md). The sagas stay.
 
 ## Why the checks missed it
 

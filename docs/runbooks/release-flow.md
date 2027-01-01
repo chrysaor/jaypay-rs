@@ -1,6 +1,6 @@
 # Release Flow
 
-Which branch a change goes through, how a release is made from it, and what to do when one goes wrong. Decision [0246](../decisions/0246-release-flow-with-one-main-branch.md) says why.
+Which branch a change goes through, how a release is made from it, and what to do when one goes wrong. Decision [0246](../decisions/archive/0.23.0/0246-release-flow-with-one-main-branch.md) says why.
 
 `main` is the one long-lived branch and the default branch. It can always be released, so an unfinished feature is merged turned off. A release branch is cut for one version and is never merged back.
 
@@ -59,7 +59,7 @@ The `migrations` step compares a release branch and a backport with the newest r
 
 ## The oldest release to go back to
 
-0.23.0 is the oldest release to go back to. A correction such as 0.23.1 can be taken back to 0.23.0. An environment that ran 0.23.0 starts no instance of 0.22.0 or an earlier release again, whether or not it paid a batch yet. Decision [0320](../decisions/0320-an-environment-on-0-23-0-does-not-go-back-to-the-old-payouts.md) says why.
+0.23.0 is the oldest release to go back to. A correction such as 0.23.1 can be taken back to 0.23.0. An environment that ran 0.23.0 starts no instance of 0.22.0 or an earlier release again, whether or not it paid a batch yet. Decision [0320](../decisions/archive/0.23.0/0320-an-environment-on-0-23-0-does-not-go-back-to-the-old-payouts.md) says why.
 
 During the rollout of 0.23.0 instances of 0.22.0 still run beside it, so the schema of 0.23.0 works for both. That rollout is done under a stop of every payout, after [the old payouts were ended](old-payouts-before-0-23-0.md). The rollout ends with every instance on 0.23.0. One that fails halfway is finished with a corrected release and not undone.
 

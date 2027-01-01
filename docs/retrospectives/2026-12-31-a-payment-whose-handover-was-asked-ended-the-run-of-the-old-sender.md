@@ -8,7 +8,7 @@ The row is written for a payment the old sender never tried, by a raise or by th
 
 ## Cause
 
-`attempt` of the store writes no attempt for a payment that has a row, which is the rule of [0305](../decisions/0305-a-handover-is-marked-at-the-payment-before-the-ledger-is-asked.md). It then read the last attempt of the payment and answered an error when there was none. With a refused attempt before the row there is a last attempt, and that was the only case the rule was written for. The payments without an attempt came later, with [0307](../decisions/0307-a-payout-the-old-sender-never-tried-is-raised-with-the-mark-of-a-handover.md) and [0309](../decisions/0309-a-recorded-payout-the-old-sender-never-tried-is-handed-over-or-settled.md). The run stops at the first error of the store, so one such payment ended it for every merchant.
+`attempt` of the store writes no attempt for a payment that has a row, which is the rule of [0305](../decisions/archive/0.23.0/0305-a-handover-is-marked-at-the-payment-before-the-ledger-is-asked.md). It then read the last attempt of the payment and answered an error when there was none. With a refused attempt before the row there is a last attempt, and that was the only case the rule was written for. The payments without an attempt came later, with [0307](../decisions/archive/0.23.0/0307-a-payout-the-old-sender-never-tried-is-raised-with-the-mark-of-a-handover.md) and [0309](../decisions/archive/0.23.0/0309-a-recorded-payout-the-old-sender-never-tried-is-handed-over-or-settled.md). The run stops at the first error of the store, so one such payment ended it for every merchant.
 
 ## Fix
 

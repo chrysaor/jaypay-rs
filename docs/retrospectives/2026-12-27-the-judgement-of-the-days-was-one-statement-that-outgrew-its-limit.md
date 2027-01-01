@@ -12,7 +12,7 @@ The limit was known and written down: [limitations.md](../limitations.md) said s
 
 ## Fix
 
-The judgement reads the open items, the matches and the pairs in parts of 5,000 inside the transaction that holds the row of `cash_pass`, and adds the sums of the parts for each day, decision [0270](../decisions/0270-the-days-read-are-judged-from-parts-of-5000-inside-one-transaction.md). The longest statement at four million items took 0.12 seconds and the judgement 30.5. The rules of the judgement and its results did not change.
+The judgement reads the open items, the matches and the pairs in parts of 5,000 inside the transaction that holds the row of `cash_pass`, and adds the sums of the parts for each day, decision [0270](../decisions/archive/0.23.0/0270-the-days-read-are-judged-from-parts-of-5000-inside-one-transaction.md). The longest statement at four million items took 0.12 seconds and the judgement 30.5. The rules of the judgement and its results did not change.
 
 ## Why the checks missed it
 

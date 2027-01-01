@@ -6,7 +6,7 @@
 
 ## Status
 
-superseded by [0272](../../0272-an-open-reservation-is-granted-again-and-a-key-is-sent-only-while-the-bank-has-no-record-of-it.md), which grants an open reservation again under the current control version and needs no recovery with the stored one
+superseded by [0272](../0.23.0/0272-an-open-reservation-is-granted-again-and-a-key-is-sent-only-while-the-bank-has-no-record-of-it.md), which grants an open reservation again under the current control version and needs no recovery with the stored one
 
 ## Context
 
