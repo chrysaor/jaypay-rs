@@ -8,6 +8,7 @@ mod batches;
 mod exports;
 mod ledger_answers;
 mod payout_control;
+mod reconciliation;
 mod settlement;
 mod webhooks;
 
@@ -29,22 +30,20 @@ use crate::domain::{
     Bucket, BusinessNumber, ChangedBy, Charge, Checkout, CheckoutSession, ClosedReview,
     ControlReceipt, ControlSeen, CustomerPayment, Debit, DebitVoiding, FeeRate, FirstControl,
     IssuedKey, JournalRead, KeyChange, KeyDigest, KeyHolder, KeyScope, LONGEST_STATISTICS,
-    LedgerAnswer, LedgerBooks, Listed, Membership, MembershipId, Merchant, MerchantLedger,
-    MerchantPayout, MerchantReconciliation, MerchantStanding, Mismatch, MoneyControl,
+    LedgerAnswer, Listed, Membership, MembershipId, Merchant, MerchantLedger, MerchantPayout,
+    MerchantReconciliation, MerchantStanding, Mismatch, MoneyControl,
     NEGATIVE_BALANCE_OVERDUE_AFTER, NegativeBalance, NewPayment, NewSession, OpenPermit,
     OpenRefunds, Page, Payment, PaymentBooks, PaymentMethod, PaymentStatus, Payout,
-    PayoutAccountId, PayoutAuthorityNow, PayoutPage, PayoutStatus, PayoutsListed, Period,
-    QuoteDiscard, REFUND_SENT_BEFORE_THE_TURN, Reason, ReceivedFilter, ReceivedPayment,
-    ReconcileEvery, ReconcileSchedule, Reconciliation, RecordedChange, Refund, RefundAsked,
-    RefundAttempt, RefundControlChange, RefundControls, RefundDispatch, RefundLedgerAnswer,
-    RefundPolicy, RefundStatus, Refusal, RequestId, ReturnWalkPlace, ReturnsTold,
-    SESSION_RANDOM_BYTES, Sales, ScheduleChange, SessionId, SettlementHold, Statistics,
-    StatisticsUnit, TimeZoneName, UnpaidOfReason, UnpaidPayment, UnpaidReason, mismatches,
+    PayoutAccountId, PayoutAuthorityNow, PayoutStatus, Period, QuoteDiscard,
+    REFUND_SENT_BEFORE_THE_TURN, Reason, ReceivedFilter, ReceivedPayment, ReconcileEvery,
+    ReconcileSchedule, Reconciliation, RecordedChange, Refund, RefundAsked, RefundAttempt,
+    RefundControlChange, RefundControls, RefundDispatch, RefundLedgerAnswer, RefundPolicy,
+    RefundStatus, Refusal, RequestId, ReturnWalkPlace, ReturnsTold, SESSION_RANDOM_BYTES, Sales,
+    ScheduleChange, SessionId, SettlementHold, Statistics, StatisticsUnit, TimeZoneName,
+    UnpaidOfReason, UnpaidPayment, UnpaidReason,
     payout_batch::{BatchAnswer, BatchAsked, BatchPage, MerchantDue, PayoutBatch},
     webhook::WebhookPolicy,
 };
-
-const LEDGER_NOT_READ: &str = "LEDGER_NOT_READ";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ScheduledReconciliation {
@@ -1012,12 +1011,6 @@ pub trait PaymentUseCases:
         limit: i64,
     ) -> impl Future<Output = Result<Vec<Payment>, StoreFailed>> + Send;
 
-    fn payable_page(
-        &self,
-        after: Option<(OffsetDateTime, i64)>,
-        limit: i64,
-    ) -> impl Future<Output = Result<(Vec<Payment>, i64), StoreFailed>> + Send;
-
     fn review_page(
         &self,
         after: Option<(OffsetDateTime, i64)>,
@@ -1035,23 +1028,6 @@ pub trait PaymentUseCases:
         id: i64,
         reason: Reason,
     ) -> impl Future<Output = Result<ClosedReview, ReviewRefused>> + Send;
-
-    fn unpaid_by_reason(
-        &self,
-    ) -> impl Future<Output = Result<Vec<UnpaidOfReason>, StoreFailed>> + Send;
-
-    fn unpaid_page(
-        &self,
-        reason: Option<UnpaidReason>,
-        after: Option<(OffsetDateTime, i64)>,
-        limit: i64,
-    ) -> impl Future<Output = Result<UnpaidPage, StoreFailed>> + Send;
-
-    fn payouts(
-        &self,
-        status: PayoutStatus,
-        page: PayoutPage,
-    ) -> impl Future<Output = Result<PayoutsListed<Payout>, StoreFailed>> + Send;
 
     fn merchant(
         &self,
@@ -1083,13 +1059,6 @@ pub trait PaymentUseCases:
         unit: StatisticsUnit,
         zone: &TimeZoneName,
     ) -> impl Future<Output = Result<Statistics, StatisticsRefused>> + Send;
-
-    fn payouts_of(
-        &self,
-        merchant: &MembershipId,
-        period: Period,
-        page: PayoutPage,
-    ) -> impl Future<Output = Result<PayoutsListed<MerchantPayout>, StoreFailed>> + Send;
 
     fn admit(
         &self,
@@ -1169,10 +1138,6 @@ pub trait PaymentUseCases:
         page: Page,
     ) -> impl Future<Output = Result<Listed<Refund>, StoreFailed>> + Send;
 
-    fn negative_balances(
-        &self,
-    ) -> impl Future<Output = Result<Vec<NegativeBalance>, StoreFailed>> + Send;
-
     fn refunds_in(
         &self,
         status: RefundStatus,
@@ -1209,43 +1174,6 @@ pub trait PaymentUseCases:
         merchant: &MembershipId,
         page: Page,
     ) -> impl Future<Output = Result<Listed<RefundControlChange>, StoreFailed>> + Send;
-
-    fn merchant_mismatches(
-        &self,
-    ) -> impl Future<Output = Result<MerchantReconciliation, StoreFailed>> + Send;
-
-    fn merchant_reconciliation(
-        &self,
-        merchant: &MembershipId,
-    ) -> impl Future<Output = Result<MerchantReconciliation, StoreFailed>> + Send;
-
-    fn reconcile_merchant_again(
-        &self,
-        merchant: &MembershipId,
-        reason: Reason,
-    ) -> impl Future<Output = Result<MerchantReconciliation, ReconcileRefused>> + Send;
-
-    fn settle_again(
-        &self,
-        payment_id: i64,
-        reason: Reason,
-    ) -> impl Future<Output = Result<Payment, SettleAgainRefused>> + Send;
-
-    fn reconcile_schedule(
-        &self,
-    ) -> impl Future<Output = Result<ReconcileSchedule, StoreFailed>> + Send;
-
-    fn change_reconcile_schedule(
-        &self,
-        every: ReconcileEvery,
-        reason: Reason,
-    ) -> impl Future<Output = Result<ReconcileSchedule, ScheduleRefused>> + Send;
-
-    fn reconcile_schedule_changes_page(
-        &self,
-        before: Option<(OffsetDateTime, i64)>,
-        limit: i64,
-    ) -> impl Future<Output = Result<Vec<ScheduleChange>, StoreFailed>> + Send;
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1606,85 +1534,6 @@ where
         Ok(AskedAbout::Sent(concluded))
     }
 
-    pub async fn reconcile_merchants_when_due(
-        &self,
-    ) -> Result<ScheduledReconciliation, StoreFailed> {
-        if !self.store.schedule(self.reconcile_every).await?.due {
-            return Ok(ScheduledReconciliation::NotDue);
-        }
-        Ok(match self.reconcile_merchants().await? {
-            Some(_) => ScheduledReconciliation::Reconciled,
-            None => ScheduledReconciliation::LedgerNotRead,
-        })
-    }
-
-    pub async fn reconcile_merchants(&self) -> Result<Option<MerchantReconciliation>, StoreFailed> {
-        let payments = self.store.payment_books(self.sweep.attempts).await?;
-        let mut ledger = LedgerBooks::default();
-        let mut after: Option<String> = None;
-        loop {
-            let Some(page) = self
-                .money
-                .merchant_ledgers(payments.up_to, after.as_deref())
-                .await
-            else {
-                return Ok(None);
-            };
-            ledger.fee_revenue = page.fee_revenue;
-            ledger.merchants.extend(page.merchants);
-            match page.next_after {
-                Some(next) if after.as_ref() != Some(&next) => after = Some(next),
-                Some(_) => return Ok(None),
-                None => break,
-            }
-        }
-        let found = mismatches(&payments, &ledger);
-        for mismatch in &found {
-            let merchant = mismatch
-                .merchant
-                .map_or_else(|| "the whole ledger".to_owned(), |id| id.to_string());
-            error!(
-                merchant_id = mismatch.merchant,
-                equation = mismatch.equation.as_str(),
-                expected = mismatch.expected,
-                in_flight = mismatch.in_flight,
-                given_up = mismatch.given_up,
-                found = mismatch.found,
-                "The payments of {} do not reconcile in {}: payment-service expects {} and up to {} more in flight, and finds {}, while payments of {} the sweep gave up on are not in flight",
-                merchant,
-                mismatch.equation.as_str(),
-                mismatch.expected,
-                mismatch.in_flight,
-                mismatch.found,
-                mismatch.given_up
-            );
-        }
-        if !self.store.note_reconciliation(&payments, &found).await? {
-            warn!(
-                up_to = payments.up_to,
-                "A reconciliation of the merchants read the payments before the run stored last, so it wrote nothing"
-            );
-        }
-        Ok(Some(self.store.merchant_reconciliation(None).await?))
-    }
-
-    async fn ledger_reconciles(&self) -> Result<Option<bool>, StoreFailed> {
-        failpoint!(self, SETTLEMENT_BEFORE_RECONCILIATION);
-        let reconciliation = self.money.reconcile().await;
-        failpoint!(self, SETTLEMENT_AFTER_RECONCILIATION);
-        let Some(reconciliation) = reconciliation else {
-            return Ok(None);
-        };
-        if reconciliation.balanced() {
-            return Ok(Some(true));
-        }
-        let reason = reconciliation.problem();
-        error!(
-            "This run pays nothing out, because {reason}. money-service opens its own block for a ledger that does not reconcile"
-        );
-        Ok(Some(false))
-    }
-
     async fn resume(&self, payment: &Payment) -> Result<Option<Payment>, StoreFailed> {
         failpoint!(self, PAYMENT_BEFORE_DEBIT);
         let debit = match payment.request.method {
@@ -1891,15 +1740,6 @@ where
         self.store.paid_by(membership_id, before, limit).await
     }
 
-    async fn payable_page(
-        &self,
-        after: Option<(OffsetDateTime, i64)>,
-        limit: i64,
-    ) -> Result<(Vec<Payment>, i64), StoreFailed> {
-        let found = self.store.payable_after(after, limit).await?;
-        Ok((found, self.store.payable_count().await?))
-    }
-
     async fn review_page(
         &self,
         after: Option<(OffsetDateTime, i64)>,
@@ -1955,43 +1795,6 @@ where
             self.flow.concluded(&payment);
         }
         Ok(ClosedReview { payment, debit })
-    }
-
-    async fn unpaid_by_reason(&self) -> Result<Vec<UnpaidOfReason>, StoreFailed> {
-        self.store.unpaid_by_reason().await
-    }
-
-    async fn unpaid_page(
-        &self,
-        reason: Option<UnpaidReason>,
-        after: Option<(OffsetDateTime, i64)>,
-        limit: i64,
-    ) -> Result<UnpaidPage, StoreFailed> {
-        self.store.unpaid_page(reason, after, limit).await
-    }
-
-    async fn payouts(
-        &self,
-        status: PayoutStatus,
-        page: PayoutPage,
-    ) -> Result<PayoutsListed<Payout>, StoreFailed> {
-        let batches = match page.batches_before() {
-            Some(before) => {
-                self.store
-                    .batch_payouts(status, before, page.one_more())
-                    .await?
-            }
-            None => Vec::new(),
-        };
-        let room = page.room_after(&batches);
-        let of_the_old_sender = if room > 0 {
-            self.store
-                .payouts(status, page.of_the_old_sender_before(), room)
-                .await?
-        } else {
-            Vec::new()
-        };
-        Ok(page.cut(batches, of_the_old_sender, |payout| payout.id))
     }
 
     async fn merchant(&self, id: &MembershipId) -> Result<MerchantStanding, MerchantRefused> {
@@ -2052,31 +1855,6 @@ where
             .ok_or(StatisticsRefused::TimeZoneUnknown)?;
         let total = self.store.sales(merchant, period).await?;
         Ok(Statistics { buckets, total })
-    }
-
-    async fn payouts_of(
-        &self,
-        merchant: &MembershipId,
-        period: Period,
-        page: PayoutPage,
-    ) -> Result<PayoutsListed<MerchantPayout>, StoreFailed> {
-        let batches = match page.batches_before() {
-            Some(before) => {
-                self.store
-                    .batch_payouts_of(merchant, period, before, page.one_more())
-                    .await?
-            }
-            None => Vec::new(),
-        };
-        let room = page.room_after(&batches);
-        let of_the_old_sender = if room > 0 {
-            self.store
-                .payouts_of(merchant, period, page.of_the_old_sender_before(), room)
-                .await?
-        } else {
-            Vec::new()
-        };
-        Ok(page.cut(batches, of_the_old_sender, |payout| payout.id))
     }
 
     async fn admit(&self, request: AdmissionRequest) -> Result<MerchantStanding, AdmissionRefused> {
@@ -2322,12 +2100,6 @@ where
             .map(|found| page.cut(found, |refund| refund.id)))
     }
 
-    async fn negative_balances(&self) -> Result<Vec<NegativeBalance>, StoreFailed> {
-        self.store
-            .negative_balances(self.negative_balance_overdue_after)
-            .await
-    }
-
     async fn refunds_of_merchant(
         &self,
         merchant: &MembershipId,
@@ -2440,115 +2212,5 @@ where
             .refund_control_changes(merchant, page.before, page.one_more())
             .await?;
         Ok(page.cut(found, |change| change.id))
-    }
-
-    async fn merchant_mismatches(&self) -> Result<MerchantReconciliation, StoreFailed> {
-        self.store.merchant_reconciliation(None).await
-    }
-
-    async fn merchant_reconciliation(
-        &self,
-        merchant: &MembershipId,
-    ) -> Result<MerchantReconciliation, StoreFailed> {
-        self.store.merchant_reconciliation(Some(merchant)).await
-    }
-
-    async fn settle_again(
-        &self,
-        payment_id: i64,
-        reason: Reason,
-    ) -> Result<Payment, SettleAgainRefused> {
-        let control = self
-            .control_now()
-            .await?
-            .ok_or(SettleAgainRefused::ControlNotRead)?;
-        let merchant = self
-            .store
-            .find(payment_id)
-            .await?
-            .map(|payment| payment.request.merchant);
-        if control.stops_every_merchant()
-            || merchant.is_some_and(|merchant| control.stops(&merchant))
-        {
-            return Err(SettleAgainRefused::PayoutsStopped);
-        }
-        match self.ledger_reconciles().await? {
-            Some(true) => {}
-            Some(false) => return Err(SettleAgainRefused::PayoutsStopped),
-            None => return Err(SettleAgainRefused::LedgerNotRead),
-        }
-        let payment = self
-            .store
-            .note_settle_again(payment_id, &reason)
-            .await?
-            .ok_or(SettleAgainRefused::NotHeld)?;
-        info!(
-            payment_id,
-            staff = reason.staff,
-            reason_code = reason.code.as_str(),
-            "A staff member lets the next payout run take payment {} again after the ledger refused its payout",
-            payment_id
-        );
-        Ok(payment)
-    }
-
-    async fn reconcile_merchant_again(
-        &self,
-        merchant: &MembershipId,
-        reason: Reason,
-    ) -> Result<MerchantReconciliation, ReconcileRefused> {
-        let before = self.store.merchant_reconciliation(Some(merchant)).await?;
-        let after = match self.reconcile_merchants().await? {
-            Some(_) => Some(self.store.merchant_reconciliation(Some(merchant)).await?),
-            None => None,
-        };
-        let outcome = after
-            .as_ref()
-            .map_or(LEDGER_NOT_READ, |after| after.state().as_str());
-        self.store
-            .note_reconcile_again(merchant, before.state().as_str(), outcome, &reason)
-            .await?;
-        info!(
-            merchant_id = merchant.as_str(),
-            staff = reason.staff,
-            reason_code = reason.code.as_str(),
-            outcome,
-            "A staff member reconciled the payments of merchant {} again, with the outcome {}",
-            merchant.as_str(),
-            outcome
-        );
-        after.ok_or(ReconcileRefused::LedgerNotRead)
-    }
-
-    async fn reconcile_schedule(&self) -> Result<ReconcileSchedule, StoreFailed> {
-        self.store.schedule(self.reconcile_every).await
-    }
-
-    async fn change_reconcile_schedule(
-        &self,
-        every: ReconcileEvery,
-        reason: Reason,
-    ) -> Result<ReconcileSchedule, ScheduleRefused> {
-        let changed = self
-            .store
-            .change_schedule(self.reconcile_every, every, &reason)
-            .await?
-            .ok_or(ScheduleRefused::Unchanged)?;
-        info!(
-            staff = reason.staff,
-            reason_code = reason.code.as_str(),
-            every_seconds = every.seconds(),
-            "A staff member changed the schedule of the reconciliation of each merchant to every {} seconds",
-            every.seconds()
-        );
-        Ok(changed)
-    }
-
-    async fn reconcile_schedule_changes_page(
-        &self,
-        before: Option<(OffsetDateTime, i64)>,
-        limit: i64,
-    ) -> Result<Vec<ScheduleChange>, StoreFailed> {
-        self.store.schedule_changes(before, limit).await
     }
 }

@@ -171,8 +171,8 @@ use crate::{
         webhook::HttpWebhookSender,
     },
     application::{
-        PaymentService, PaymentUseCases, PayoutPolicy, Rules, ScheduledReconciliation, StoreFailed,
-        SweepPolicy,
+        PaymentService, PayoutPolicy, Rules, ScheduledReconciliation, SettlementUseCases,
+        StoreFailed, SweepPolicy,
     },
     domain::{
         FeeRate, LeftBeforeTheHandover, NEGATIVE_BALANCE_OVERDUE_AFTER, PayoutAuthorityNow,

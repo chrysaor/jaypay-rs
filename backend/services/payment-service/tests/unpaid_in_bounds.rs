@@ -9,7 +9,7 @@ use payment_service::{
         metrics::{MerchantReconciliationGauges, UnpaidGauges},
         persistence::PgStore,
     },
-    application::{Exports, PaymentUseCases},
+    application::{Exports, SettlementUseCases},
     domain::{UnpaidPayment, UnpaidReason, payout_day},
 };
 use support::{Payment, rows_read};
