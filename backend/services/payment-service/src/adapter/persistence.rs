@@ -3159,7 +3159,7 @@ impl Refunds for PgStore {
                 (split, status, None)
             }
             Err(refusal) => {
-                let amount = asked.amount.unwrap_or(paid.refundable()).max(0);
+                let amount = asked.amount.unwrap_or(paid.left_of_the_price()).max(0);
                 (
                     RefundSplit {
                         amount,

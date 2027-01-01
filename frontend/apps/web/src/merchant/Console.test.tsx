@@ -684,6 +684,18 @@ describe('the merchant console', () => {
     expect(await refunds.findByText('1 refunds', { exact: false })).toBeInTheDocument()
   })
 
+  test('shows what is left to refund of a payment that is paid out', async () => {
+    const paidOut = { paymentId: 6, publicId: null, orderId: null, amount: 3000, fee: 75, payout: 2925, paymentStatus: 'SETTLED', unpaidReason: null, requestedAt: '2026-11-01T01:00:00Z', refundedAmount: 1000, refundableAmount: 2000 }
+    serve({
+      'GET /api/payment/merchants/1/payments?before=7&size=1': { body: { payments: [paidOut], nextBefore: null } },
+      'GET /api/payment/payments/6/refunds': { body: { refunds: [refundOf(2, 6, null, null)], nextBefore: null } },
+    })
+    renderApp('/merchant/payments/6', { signedIn: true })
+    const page = await region('Payment')
+    expect(await page.findByText('SETTLED')).toBeInTheDocument()
+    expect(page.getByText('Left to refund').nextElementSibling).toHaveTextContent('₩2,000')
+  })
+
   test('finds no payment at an internal id the merchant does not have', async () => {
     serve({
       'GET /api/payment/merchants/1/payments?before=8&size=1': {

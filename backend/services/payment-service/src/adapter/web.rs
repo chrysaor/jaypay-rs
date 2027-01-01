@@ -372,14 +372,6 @@ impl<'a> PaymentDetail<'a> {
     }
 }
 
-fn refundable(payment: &Payment) -> i64 {
-    if payment.waits_for_its_payout() {
-        payment.refundable()
-    } else {
-        0
-    }
-}
-
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct MerchantDetail<'a> {
@@ -2382,7 +2374,7 @@ impl<'a> ReceivedDetail<'a> {
             requested_at: instant(&payment.requested_at),
             approved_at: payment.approved_at.as_ref().map(instant),
             refunded_amount: payment.refunded.amount,
-            refundable_amount: refundable(payment),
+            refundable_amount: payment.refundable(),
         }
     }
 }
