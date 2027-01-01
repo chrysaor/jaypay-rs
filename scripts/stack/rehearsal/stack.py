@@ -92,6 +92,16 @@ class Stack:
             raise SystemExit(f"rehearsal: FAILED: {service} runs {len(names)} instances, not two")
         return names
 
+    def hostname(self, instance):
+        return self.run(["docker", "container", "inspect", "--format", "{{.Config.Hostname}}", instance]).strip()
+
+    def stop(self, instance):
+        self.run(["docker", "stop", instance])
+
+    def start_again(self, service):
+        self.run(self.compose("up", "--detach", "--no-build", "--no-deps", "--no-recreate",
+                              "--wait", "--wait-timeout", "300", service))
+
     def sql(self, database, statements, user="jaypay", fails=None):
         command = self.compose("exec", "--no-TTY", "postgres", "psql", "--no-psqlrc", "--quiet", "--tuples-only",
                                "--no-align", "--field-separator", SEPARATOR, "--set", "ON_ERROR_STOP=1",
