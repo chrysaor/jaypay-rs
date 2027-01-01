@@ -510,7 +510,13 @@ fn evidence_of(payment: Option<&PaymentSeen>) -> String {
 fn evidence_with_the_payout(payment: Option<&PaymentSeen>) -> String {
     payment.map_or_else(
         || "no payment".to_owned(),
-        |payment| format!("{}, {}", payment.evidence(), payment.payout.evidence()),
+        |payment| {
+            format!(
+                "{}, {}",
+                payment.evidence(),
+                payout_check::payout_evidence(&payment.payout)
+            )
+        },
     )
 }
 

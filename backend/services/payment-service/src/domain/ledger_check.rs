@@ -1,4 +1,6 @@
-use super::{PaymentStatus, Price, debit_request_id, payout_check::PayoutSeen};
+use super::{
+    CustomerPayment, PaymentStatus, Price, debit_request_id, payout_progress::PayoutProgress,
+};
 
 pub const CURRENCY: &str = "KRW";
 pub const LONGEST_LEDGER_EVIDENCE: usize = 4_000;
@@ -55,7 +57,15 @@ pub struct PaymentSeen {
     pub id: i64,
     pub status: PaymentStatus,
     pub debit: Debit,
-    pub payout: PayoutSeen,
+    pub payout: PayoutProgress,
+}
+
+pub fn same_to_the_ledger(before: Option<&PaymentSeen>, after: Option<&PaymentSeen>) -> bool {
+    let told = |seen: &PaymentSeen| PaymentSeen {
+        payout: seen.payout.as_the_ledger_can_tell(),
+        ..seen.clone()
+    };
+    before.map(told) == after.map(told)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -201,13 +211,13 @@ impl PaymentSeen {
     }
 
     fn against(&self, kept: &Kept) -> Result<Verdict, Finding> {
-        use PaymentStatus::{Failed, Paid, Requested, Settled};
-        match (self.status, kept) {
+        use CustomerPayment::{Failed, Received, Requested};
+        match (self.status.customer_payment(), kept) {
             (_, Kept::Disagrees(_)) => Err(Finding::LedgerEvidenceBroken),
             (Requested, _) => Ok(Verdict::Open),
-            (Paid | Settled, Kept::Debited(debit)) if *debit == self.debit => Ok(Verdict::Agrees),
-            (Paid | Settled, Kept::Debited(_)) => Err(Finding::DebitDiffers),
-            (Paid | Settled, Kept::Nothing | Kept::Failed(_) | Kept::Voided(_)) => {
+            (Received, Kept::Debited(debit)) if *debit == self.debit => Ok(Verdict::Agrees),
+            (Received, Kept::Debited(_)) => Err(Finding::DebitDiffers),
+            (Received, Kept::Nothing | Kept::Failed(_) | Kept::Voided(_)) => {
                 Err(Finding::PaymentWithoutADebit)
             }
             (Failed, Kept::Debited(_)) => Err(Finding::DebitOfAFailedPayment),
@@ -224,7 +234,7 @@ fn without_a_payment(kept: &Kept) -> Result<Verdict, Finding> {
 }
 
 pub fn judge(before: Option<&PaymentSeen>, kept: &Kept, after: Option<&PaymentSeen>) -> Verdict {
-    if before != after {
+    if !same_to_the_ledger(before, after) {
         return Verdict::Deferred;
     }
     before

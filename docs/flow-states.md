@@ -372,6 +372,37 @@ The truth is `payment`, `payout_preparation`, the rows of the batches and the le
 | Payout recorded, transfer held by the control | `payout_authority.state = 'MONEY'`, the payout of the payment is recorded in the ledger, whether this request recorded it or an earlier one, and the control read again before the transfer was not read, is not the one activated, has an open block of every payout or of the merchant, has a scheduled reconciliation past its deadline or evidence that is too old | The next run asks the ledger for the same payout, which answers it as recorded before, and reads the control again | Never. The payment stays `PAID` with no payout row and nothing was sent to the bank | Lift the block, or follow the row above when the control is not read, or the rows of the run past its deadline and of the evidence too old in [Blocks of the payouts](#blocks-of-the-payouts) | None of its own: the alerts of the block, of the control not read, of the run past its deadline and of the evidence |
 | `PAID`, a person stopped the payouts of its merchant | An open block of the merchant with the cause `STAFF` in money-service, copied to `payout_block_read`. The payment stays `PAID` without a hold of its own | A settlement manager lifts the block of that merchant. Neither reconciliation does | `PaidPaymentNotPaidOut` with `reason="MERCHANT_PAYOUTS_STOPPED"` after an hour. The Payout stop page lists the merchant and the Unpaid payments page the payment | Lift with a reason, see [Blocks of the payouts](#blocks-of-the-payouts) | None |
 
+### The payment and its payout read apart
+
+`payment.payment_status` is one column for two questions. The code answers them apart, decision [0331](decisions/0331-the-payment-of-the-customer-and-the-payout-of-the-merchant-are-read-apart.md). The column, what writes it and every answer, file and event stay as they are.
+
+| `payment_status` | What the customer paid, `CustomerPayment` | Does the service say that the payout is over |
+| --- | --- | --- |
+| `REQUESTED` | `Requested` | No |
+| `PAID` | `Received` | No |
+| `SETTLED` | `Received` | Yes. The column alone proves no movement of the bank |
+| `FAILED` | `Failed` | No |
+
+What went back to the customer is `payment.refunded_amount`. A refund and a return of the bank change neither answer of the table: the payment stays `Received`.
+
+How far the payout is comes from the rows, as `PayoutProgress`. The [check against the ledger](#check-of-the-payments-against-the-ledger) reads it:
+
+| `PayoutProgress` | The rows that prove it |
+| --- | --- |
+| `NothingToPay` | No payout started, and the payment is not `Received`, or its refunds and its fee left nothing |
+| `NotStarted` | `Received`, and no payout started |
+| `Quoted` | A payout started, and `payout_posted_at` is null |
+| `Recorded` | `payout_posted_at` is set, no batch that counts holds the payment, and it is not `SETTLED`. `prepared` says whether it has a row of `payout_preparation` |
+| `InABatch` | The latest batch that counts has no outcome, or is `MOVED` and did not come to this payment yet. `moved_by_the_bank` tells the two apart |
+| `PaidOut` | The latest batch is `MOVED` without a return and settled this payment |
+| `Returned` | The latest batch is `MOVED` with a `return_number` |
+| `PaidAgain` | As `PaidOut`, after an earlier batch of the payment came back |
+| `AllOffset` | `SETTLED`, `payout_offset` is the whole `payout_owed`, and `payout_posted_at` is set. No money left |
+| `PaidByAnOldPayout` | A row of `old_payout` that moved money, and the batches did not take the payment over |
+| `Unproven` | The rows do not prove what the status says. It names why |
+
+A batch counts while it has no outcome or is `MOVED`. One that was refused, cancelled or not sent leaves the payment `Recorded`. `Unproven` has one of five reasons: `SettledWithoutAMovement`, `SettledBeforeItsBatch`, `OffsetNotInTheLedger`, `OldPayoutNotInTheLedger` and `BatchWithoutAPreparation`. It is only read. It neither pays a payment nor stops one, and the payments of a batch are chosen as before.
+
 ## Refund
 
 payment-service. The truth is the `refund` row, the running totals `refunded_amount`, `refunded_fee` and `refund_count` of its payment, and the entry `refund:<paymentId>:<refundId>` of the ledger. A refund the request refuses is stored as `REFUSED` with its reason, so no state is unknown. A refund of a payment whose payout started is stored with `after_payout`, and its share is owed by the merchant in `MERCHANT_RECEIVABLES:<merchantId>` until later payouts keep it back. See [0070](decisions/archive/0.15.0/0070-a-paid-payment-is-refunded-in-full-or-in-part-until-its-payout-starts.md) and [0072](decisions/archive/0.15.0/0072-a-refund-after-the-payout-is-owed-by-the-merchant-and-kept-back-from-its-next-payouts.md).

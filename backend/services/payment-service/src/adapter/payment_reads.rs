@@ -5,7 +5,7 @@ use sqlx::{FromRow, PgPool};
 use crate::domain::{
     PaymentStatus, PayoutStatus, Price,
     ledger_check::{CURRENCY, Debit, PaymentSeen},
-    payout_check::{PayoutSeen, Prepared, Recorded, Transfer},
+    payout_progress::{LatestBatch, PayoutAmounts, PayoutProgress, PayoutRecords},
 };
 
 macro_rules! payments_where {
@@ -14,13 +14,15 @@ macro_rules! payments_where {
             "SELECT payment.payment_id, payment.payment_status, payment.request_membership_id::text AS payer, \
              payment.franchise_id::text AS merchant, payment.request_price, payment.fee, \
              (payment.payout_started_at IS NOT NULL OR payment.payment_status = 'SETTLED' OR attempts.made) AS payout_started, \
-             (payment.payout_posted_at IS NOT NULL OR payment.payment_status = 'SETTLED') AS payout_recorded, \
+             payment.payout_posted_at IS NOT NULL AS payout_in_the_ledger, \
              coalesce(payment.payout_owed, payment.payout - payment.refunded_amount + payment.refunded_fee)::bigint AS payout_owed, \
              coalesce(payment.payout_offset, 0)::bigint AS payout_offset, \
              payment.payout_fee::bigint AS payout_fee, \
              (attempts.made AND prepared.batch_source IS DISTINCT FROM 'HANDOVER') AS payout_attempted, attempts.paid AS payout_paid, \
              prepared.payment_id IS NOT NULL AS payout_prepared, \
              batches.transaction_number, batches.return_number, \
+             batches.batch_id IS NOT NULL AS in_a_batch, \
+             coalesce(batches.moved, false) AS batch_moved, \
              (SELECT count(*) FROM payout_batch_payment linked JOIN payout_batch USING (batch_id) \
               WHERE linked.payment_id = payment.payment_id AND payout_batch.outcome = 'MOVED' \
                 AND payout_batch.return_number IS NOT NULL \
@@ -31,7 +33,7 @@ macro_rules! payments_where {
                        OR (payment.payment_status = 'SETTLED' AND (payout_batch.settled_at IS NOT NULL \
                            OR payout_batch.settled_to >= payment.payment_id))) \
                      THEN payout_batch.transaction_number END AS transaction_number, \
-                   payout_batch.return_number \
+                   payout_batch.return_number, payout_batch.outcome IS NOT DISTINCT FROM 'MOVED' AS moved \
                  FROM payout_batch_payment linked JOIN payout_batch USING (batch_id) \
                  WHERE linked.payment_id = payment.payment_id \
                    AND (payout_batch.outcome IS NULL OR payout_batch.outcome = 'MOVED') \
@@ -74,7 +76,6 @@ struct Row {
     request_price: i64,
     fee: i64,
     payout_started: bool,
-    payout_recorded: bool,
     payout_owed: i64,
     payout_offset: i64,
     payout_fee: Option<i64>,
@@ -84,42 +85,46 @@ struct Row {
     transaction_number: Option<i64>,
     return_number: Option<i64>,
     sent_before: i64,
+    payout_in_the_ledger: bool,
+    in_a_batch: bool,
+    batch_moved: bool,
 }
 
 impl Row {
-    fn transfer(&self) -> Transfer {
-        if self.payout_attempted || !self.payout_prepared {
-            return Transfer::ByAttempts {
-                paid: self.payout_paid,
-            };
-        }
-        Transfer::Prepared(match (self.transaction_number, self.return_number) {
-            (None, _) => Prepared::Waiting,
-            (Some(transaction_number), None) => Prepared::Moved { transaction_number },
-            (Some(transaction_number), Some(return_number)) => Prepared::Returned {
-                transaction_number,
-                return_number,
-            },
-        })
+    fn latest_batch(&self) -> Option<LatestBatch> {
+        self.in_a_batch
+            .then_some(match (self.transaction_number, self.return_number) {
+                (Some(transaction_number), Some(return_number)) => LatestBatch::Returned {
+                    transaction_number,
+                    return_number,
+                },
+                (Some(transaction_number), None) => {
+                    LatestBatch::SettledThePayment { transaction_number }
+                }
+                (None, _) if self.batch_moved => LatestBatch::Moved,
+                (None, _) => LatestBatch::Open,
+            })
     }
 
-    fn payout(&self) -> PayoutSeen {
-        match (self.payout_started, self.payout_recorded) {
-            (false, _) => PayoutSeen::NotStarted,
-            (true, false) => PayoutSeen::Quoted,
-            (true, true) => PayoutSeen::Recorded(Recorded {
+    fn payout_records(&self) -> PayoutRecords {
+        PayoutRecords {
+            started: self.payout_started,
+            in_the_ledger: self.payout_in_the_ledger,
+            amounts: PayoutAmounts {
                 owed: self.payout_owed,
                 offset: self.payout_offset,
                 fee: self.payout_fee,
-                transfer: self.transfer(),
-                sent_before: usize::try_from(self.sent_before).unwrap_or(usize::MAX),
-            }),
+            },
+            prepared: self.payout_prepared && !self.payout_attempted,
+            old_payout_paid: self.payout_paid,
+            batch: self.latest_batch(),
+            came_back_before: usize::try_from(self.sent_before).unwrap_or(usize::MAX),
         }
     }
 
     fn look(self) -> (i64, Look) {
         let id = self.payment_id;
-        let payout = self.payout();
+        let payout_records = self.payout_records();
         let status = PaymentStatus::parse(&self.payment_status).ok_or_else(|| {
             Unreadable(format!(
                 "the payment {id} has the status {:?}, which this build does not know",
@@ -147,7 +152,7 @@ impl Row {
                 id,
                 status,
                 debit,
-                payout,
+                payout: PayoutProgress::read(status, &payout_records),
             })
         });
         (id, look)

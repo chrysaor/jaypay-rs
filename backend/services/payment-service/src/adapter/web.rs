@@ -373,7 +373,7 @@ impl<'a> PaymentDetail<'a> {
 }
 
 fn refundable(payment: &Payment) -> i64 {
-    if payment.status == PaymentStatus::Paid {
+    if payment.waits_for_its_payout() {
         payment.refundable()
     } else {
         0

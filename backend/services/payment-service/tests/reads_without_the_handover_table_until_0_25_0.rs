@@ -57,6 +57,17 @@ async fn read(connection: &mut PgConnection, statement: &'static str, payment: i
     .unwrap()
 }
 
+fn of_the_columns_of_0_23_0(read: &Value) -> Value {
+    let mut read = read.as_object().unwrap().clone();
+    let in_the_ledger = read.remove("payout_in_the_ledger").unwrap() == Value::Bool(true);
+    let recorded = in_the_ledger || read["payment_status"] == "SETTLED";
+    read.insert("payout_recorded".to_owned(), Value::Bool(recorded));
+    for added in ["in_a_batch", "batch_moved"] {
+        assert!(read.remove(added).is_some(), "{added}");
+    }
+    Value::Object(read)
+}
+
 #[tokio::test]
 async fn the_read_without_the_handover_table_answers_as_the_read_of_0_23_0_wherever_the_migration_passes()
  {
@@ -113,7 +124,9 @@ async fn the_read_without_the_handover_table_answers_as_the_read_of_0_23_0_where
                 }
 
                 let of_0_23_0 = read(&mut seeded, READ_OF_0_23_0, payment).await;
-                let of_this_release = read(&mut seeded, payment_reads::THESE, payment).await;
+                let of_this_release = of_the_columns_of_0_23_0(
+                    &read(&mut seeded, payment_reads::THESE, payment).await,
+                );
                 let refused = sqlx::raw_sql(THE_CHECK_OF_THE_OLD_WORK)
                     .execute(&mut *seeded)
                     .await
