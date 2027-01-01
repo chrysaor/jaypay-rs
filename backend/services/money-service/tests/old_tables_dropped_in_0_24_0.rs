@@ -1,5 +1,7 @@
 mod support;
 
+use std::{cell::Cell, time::Duration};
+
 use sqlx::{AssertSqlSafe, Connection, PgConnection};
 use support::{Postgres, old_top_ups::never_retired_in};
 
@@ -148,4 +150,54 @@ async fn a_limit_of_the_payouts_sent_one_by_one_above_zero_is_refused_until_it_i
         .unwrap();
     postgres.migrations().run(&mut connection).await.unwrap();
     assert!(named(&mut connection, TABLES, &DROPPED).await.is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_limit_approved_while_the_tables_are_dropped_is_seen_and_refused() {
+    let (postgres, mut connection) = of_the_release_before().await;
+    let mut approver = PgConnection::connect(&postgres.owner_url).await.unwrap();
+    let mut approval = approver.begin().await.unwrap();
+    sqlx::raw_sql(
+        "SELECT pg_advisory_xact_lock(hashtext('payout-budget'), hashtext('KRW')); \
+         INSERT INTO payout_budget_limit (incarnation, round_id, currency, merchant_id, \
+         round_count, round_amount, unresolved_count, unresolved_amount) \
+         SELECT incarnation, 1, 'KRW', NULL, 0, 0, 0, 1 FROM payout_control",
+    )
+    .execute(&mut *approval)
+    .await
+    .unwrap();
+    let mut onlooker = PgConnection::connect(&postgres.owner_url).await.unwrap();
+    let migrator = postgres.migrations();
+    let dropped = Cell::new(false);
+    let dropping = async {
+        let outcome = migrator.run(&mut connection).await;
+        dropped.set(true);
+        outcome
+    };
+    let approving = async {
+        while !dropped.get()
+            && !sqlx::query_scalar::<_, bool>(
+                "SELECT EXISTS (SELECT 1 FROM pg_locks WHERE locktype = 'advisory' AND NOT granted)",
+            )
+            .fetch_one(&mut onlooker)
+            .await
+            .unwrap()
+        {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        approval.commit().await.unwrap();
+    };
+
+    let (outcome, ()) = tokio::join!(dropping, approving);
+
+    let refused = outcome.unwrap_err().to_string();
+    assert!(
+        refused.contains("OLD_PAYOUT_LIMITS_ABOVE_ZERO"),
+        "{refused}"
+    );
+    assert_eq!(named(&mut connection, TABLES, &DROPPED).await, DROPPED);
+    assert_eq!(
+        named(&mut connection, FUNCTIONS, &DROPPED_FUNCTIONS).await,
+        DROPPED_FUNCTIONS
+    );
 }

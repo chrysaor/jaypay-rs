@@ -12,7 +12,7 @@ const DROPPED: [&str; 4] = [
 ];
 const TABLES: &str = "SELECT tablename::text FROM pg_tables WHERE schemaname = 'public' \
      AND tablename = ANY($1) ORDER BY tablename";
-const NOT_TOLD: [&str; 5] = [
+const NOT_TOLD: [&str; 6] = [
     "INSERT INTO payout_movement_delivery (attempt_key) VALUES ('settlement-7')",
     "INSERT INTO payout_movement_delivery (attempt_key, state, hold_queued_at) \
      VALUES ('settlement-7', 'HELD', now())",
@@ -27,6 +27,12 @@ const NOT_TOLD: [&str; 5] = [
          (attempt_key, payment_id, merchant_id, account_id, amount, currency, control_incarnation, \
           control_revision, obligation_revision, transaction_number, outcome, state, hold_queued_at) \
      VALUES ('settlement-7', 7, 1, 1, 5000, 'KRW', gen_random_uuid(), 4, 3, 71, 'REFUSED', 'HELD', now())",
+    "INSERT INTO payout_cancellation_delivery \
+         (attempt_key, payment_id, merchant_id, account_id, amount, currency, control_incarnation, \
+          control_revision, obligation_revision, transaction_number, outcome, state, acknowledged_at, \
+          hold_queued_at) \
+     VALUES ('settlement-7', 7, 1, 1, 5000, 'KRW', gen_random_uuid(), 4, 3, 71, 'CANCELLED', 'HELD', \
+             now(), now())",
 ];
 const TOLD: &str = "INSERT INTO payout_movement_delivery \
          (attempt_key, transaction_number, state, acknowledged_at, return_number, return_acknowledged_at) \
