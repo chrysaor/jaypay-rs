@@ -7,6 +7,7 @@ pub mod cash_day;
 pub mod cash_match;
 pub mod checkpoint;
 pub mod payout_batch;
+pub mod payout_limit;
 pub mod payout_progress;
 pub mod repair;
 pub mod statement;
