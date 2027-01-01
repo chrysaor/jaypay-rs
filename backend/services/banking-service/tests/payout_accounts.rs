@@ -594,7 +594,7 @@ async fn two_instances_at_once_make_one_first_designation_and_let_one_change_thr
 }
 
 #[tokio::test]
-async fn a_payout_account_is_designated_and_changed_without_a_closure_of_the_old_sender() {
+async fn a_payout_account_is_designated_and_changed() {
     let accounts = Accounts::start().await;
     let firsts = [
         ("7", first_from("ADMISSION", "110-1")),
@@ -621,11 +621,6 @@ async fn a_payout_account_is_designated_and_changed_without_a_closure_of_the_old
         .map(|row| (row.0, row.1))
         .collect();
     assert_eq!(designated, [(7, 1), (7, 2), (8, 1), (10, 1)]);
-    let closures: i64 = sqlx::query_scalar("SELECT count(*) FROM old_payout_sender_closure")
-        .fetch_one(accounts.banking.database.pool())
-        .await
-        .unwrap();
-    assert_eq!(closures, 0);
 }
 
 #[tokio::test]

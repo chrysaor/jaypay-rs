@@ -135,4 +135,6 @@ No request of 0.23.0 hands such a payment to the batches. Do not change `payment
 
 ## After the upgrade
 
-`payout`, `payout_payment` and `old_payout_handover` stay as they are in 0.23.0, so that an instance of 0.22.0 does not fail during the rollout. After its start 0.23.0 reads `old_payout_handover` only in the check against the ledger, for a payout that a candidate of 0.23.0 handed over, and nothing else of them. 0.24.0 drops them.
+`payout`, `payout_payment` and `old_payout_handover` stay as they are in 0.23.0, so that an instance of 0.22.0 does not fail during the rollout. After its start 0.23.0 reads `old_payout_handover` only in the check against the ledger, for a payout that a candidate of 0.23.0 handed over, and nothing else of them. 0.25.0 drops them.
+
+`OLD_PAYOUT_EVIDENCE_NOT_TOLD` in the log of banking-service 0.24.0: its migration `0037` found an answer of the bank in `payout_movement_delivery` or `payout_cancellation_delivery` that the ledger did not take, and dropped nothing. No release after 0.22.0 delivers one. Keep banking-service on 0.23.0, read the rows and what the bank says of `attempt_key`, and bring them to the owner. Do not delete a row to make the migration pass.

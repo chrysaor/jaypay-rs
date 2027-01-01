@@ -420,8 +420,6 @@ async fn a_refusal_that_is_not_of_the_account_leaves_the_account_to_the_next_bat
 const OF_THE_RELEASE_BEFORE: &str = "SELECT string_agg(kept, E'\\n' ORDER BY kept) FROM (
      SELECT to_jsonb(t)::text AS kept FROM payout_attempt t
      UNION ALL SELECT to_jsonb(t)::text FROM bank_evidence t
-     UNION ALL SELECT to_jsonb(t)::text FROM payout_movement_delivery t
-     UNION ALL SELECT to_jsonb(t)::text FROM payout_cancellation_delivery t
      UNION ALL SELECT to_jsonb(t)::text FROM bank_transfer t) of_before";
 
 #[tokio::test]
@@ -437,7 +435,6 @@ async fn attempts_of_the_release_before_and_batches_do_not_read_each_other() {
                 (11, 'settlement-11', 1, 1, 5000, 'KRW', gen_random_uuid(), 4, 3);
          INSERT INTO bank_evidence (attempt_key, answer, refusal_code)
          VALUES ('settlement-10', 'REFUSED', 'ACCOUNT_SUSPENDED'), ('settlement-11', 'LANDED', NULL);
-         INSERT INTO payout_movement_delivery (attempt_key) VALUES ('settlement-11');
          INSERT INTO bank_transfer (request_id, amount, requested_at, status)
          VALUES ('settlement-12', 5000, now(), 'SUCCEEDED')",
     )
