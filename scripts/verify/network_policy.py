@@ -23,12 +23,44 @@ def services(manifests):
         if manifest.get("kind") == "Service":
             ports = {}
             for port in manifest["spec"].get("ports", []):
+                if port.get("protocol", "TCP") != "TCP":
+                    continue
                 target = port.get("targetPort", port["port"])
                 ports[port["port"]] = target
                 if "name" in port:
                     ports[port["name"]] = target
             result[manifest["metadata"]["name"]] = {"selector": manifest["spec"].get("selector", {}), "ports": ports}
     return result
+
+
+def matches_port(port, container):
+    target = port.get("targetPort", port["port"])
+    return (port["port"] == container["containerPort"]
+            and port.get("protocol", "TCP") == container.get("protocol", "TCP")
+            and port.get("name") == container.get("name")
+            and target == (container.get("name") if isinstance(target, str) else container["containerPort"]))
+
+
+def service_port_problems(manifests, namespace):
+    problems = []
+    workloads = [(item, pod_template(item)) for item in manifests if item.get("kind") in WITH_PODS]
+    for service in manifests:
+        if service.get("kind") != "Service" or not service["spec"].get("selector"):
+            continue
+        name = service["metadata"]["name"]
+        scope = service["metadata"].get("namespace", namespace)
+        selector = service["spec"]["selector"]
+        selected = [(item, pod) for item, pod in workloads
+                    if item["metadata"].get("namespace", namespace) == scope
+                    and selector.items() <= pod["metadata"].get("labels", {}).items()]
+        if not selected:
+            problems.append(f"Service {name} selects no workload in {scope}")
+        for item, pod in selected:
+            ports = [port for container in pod["spec"]["containers"] for port in container.get("ports") or []]
+            for port in service["spec"].get("ports", []):
+                if not any(matches_port(port, declared) for declared in ports):
+                    problems.append(f"Service {name} port {port['port']} does not match a container port of {item['kind']} {item['metadata']['name']}")
+    return problems
 
 
 def config_strings(node):
@@ -71,12 +103,14 @@ def derived_calls(envs):
 
     def add(caller_namespace, caller, callee_namespace, callee, port, source):
         ports = known[(callee_namespace, callee)]["ports"]
-        if port is None:
+        if port is None and not ports:
+            problems.append(f"{caller}: {source} points at {callee}, a Service without a TCP port")
+        elif port is None:
             edges.update((callee_namespace, callee, target, caller_label(caller_namespace, caller, callee_namespace)) for key, target in ports.items() if isinstance(key, int))
         elif port in ports:
             edges.add((callee_namespace, callee, ports[port], caller_label(caller_namespace, caller, callee_namespace)))
         else:
-            problems.append(f"{caller}: {source} points at {callee}:{port}, a port that the Service {callee} does not expose")
+            problems.append(f"{caller}: {source} points at {callee}:{port}, a port that the Service {callee} does not expose over TCP")
 
     for namespace, manifests, config_files in envs:
         for manifest in manifests:
