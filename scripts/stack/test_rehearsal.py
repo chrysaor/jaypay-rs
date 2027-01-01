@@ -212,6 +212,66 @@ class Limits(unittest.TestCase):
             self.assertIn(f"ALTER ROLE {login} NOLOGIN", last)
 
 
+class TwoLedgers:
+    def __init__(self, rounds, next_to_decide):
+        self.rounds = dict(rounds)
+        self.next_to_decide = list(next_to_decide)
+        self.running = {"first", "second"}
+        self.done = []
+        self.sleep = lambda _: self.a_minute_passes()
+
+    def instances(self, service):
+        return sorted(f"{name}-of-{service}" for name in self.running)
+
+    def hostname(self, instance):
+        return instance.split("-of-")[0]
+
+    def stop(self, instance):
+        self.done.append(("stop", self.hostname(instance)))
+        self.running.discard(self.hostname(instance))
+
+    def start_again(self, service):
+        self.done.append(("start", service))
+        self.running = {"first", "second"}
+
+    def a_minute_passes(self):
+        decides = self.next_to_decide.pop(0) if self.next_to_decide else "first"
+        if decides not in self.running:
+            decides, = self.running
+        self.rounds[decides] = self.rounds.get(decides, 0) + 1
+
+    def sql(self, database, statement):
+        return [[name, str(rounds)] for name, rounds in sorted(self.rounds.items())]
+
+
+class TheRoundsOfTheLedger(unittest.TestCase):
+    def rehearsed(self, rounds, next_to_decide=()):
+        ledgers = TwoLedgers(rounds, next_to_decide)
+        rehearsal = batches.Batches(ledgers)
+        rehearsal.lifted_after = datetime(2027, 1, 5, tzinfo=timezone.utc)
+        rehearsal.each_ledger_decides_a_round()
+        return ledgers
+
+    def test_an_instance_that_lost_every_turn_decides_while_the_other_is_stopped(self):
+        ledgers = self.rehearsed({"first": 7})
+        self.assertEqual(ledgers.done, [("stop", "first"), ("start", "money-service")])
+        self.assertEqual(ledgers.rounds["second"], 1)
+        self.assertEqual(ledgers.running, {"first", "second"})
+
+    def test_an_instance_that_takes_its_turn_by_itself_stops_nothing(self):
+        ledgers = self.rehearsed({"first": 7}, ["second"])
+        self.assertEqual((ledgers.done, ledgers.rounds), ([], {"first": 7, "second": 1}))
+
+    def test_two_instances_that_decided_are_left_alone(self):
+        ledgers = self.rehearsed({"first": 4, "second": 3})
+        self.assertEqual((ledgers.done, ledgers.rounds), ([], {"first": 4, "second": 3}))
+
+    def test_a_ledger_that_decides_nothing_fails(self):
+        with mock.patch.object(batches.time, "monotonic", side_effect=range(0, 10_000, 60)), \
+                mock.patch.object(TwoLedgers, "a_minute_passes"), self.assertRaises(batches.Failed):
+            self.rehearsed({"first": 7})
+
+
 class TheReconciliationsOfTheLedger(unittest.TestCase):
     def ledger(self, *runs):
         database = sqlite3.connect(":memory:")
