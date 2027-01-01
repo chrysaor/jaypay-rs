@@ -16,6 +16,7 @@ What each release adds and changes, newest first. Every PR into `main` that chan
 ### Fixed
 
 - An API key that is revoked while its request is running opens no checkout session and is answered none. The key was read before the session was stored, and a revocation between the two did not stop it ([#1241](https://github.com/chrysaor/jaypay-rs/issues/1241))
+- A merchant whose payments did not reconcile for a while is paid by the next run of the batches again once they do. When no other merchant was due, the run ended before it reconciled, so the payout waited for the reconciliation on the schedule, an hour unless an operator changed it, and could slip to the next banking day ([#1073](https://github.com/chrysaor/jaypay-rs/issues/1073))
 
 ## [0.23.0] - 2027-01-01
 
