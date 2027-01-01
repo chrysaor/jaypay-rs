@@ -58,10 +58,11 @@ pub fn batch_routes(database: Database, money: Arc<Money>, zone: BusinessZone) -
         .route("/ledger/payout-batches/evidence", post(evidence))
         .route("/ledger/payout-batches/{batchId}", get(batch))
         .with_state(Batches {
-            database,
+            database: database.clone(),
             money,
             zone,
         })
+        .merge(super::payout_limit::routes(database))
 }
 
 #[derive(Deserialize)]

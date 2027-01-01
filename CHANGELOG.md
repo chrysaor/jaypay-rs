@@ -6,6 +6,8 @@ What each release adds and changes, newest first. Every PR into `main` that chan
 
 ### Added
 
+- money-service lets one person change the largest payout batch of one merchant without a stop of the payouts, up to an amount that two people set with the new scope `ONE_PERSON` of the payout limits. Migration `0118` of the database `money` adds it at zero, so nothing changes until two people raise it, and only payment-service may send a change. No page sends one yet. Each change is kept with the staff member and the reason. See [change the limits of the payouts](docs/runbooks/payout-budget-limits.md#one-person-changes-the-limit-of-a-merchant) ([#1231](https://github.com/chrysaor/jaypay-rs/issues/1231))
+
 - The membership service can read its AWS encryption key from one named, immutable Kubernetes Secret at startup. It validates the approved Secret UID and the original writer fixture before opening the database. Deployed configurations still use Vault ([#1232](https://github.com/chrysaor/jaypay-rs/issues/1232))
 
 - The membership service can rehearse an injected key for AWS. It verifies a fixture from the original writer before opening the database. Deployed environments continue to use Vault ([#1232](https://github.com/chrysaor/jaypay-rs/issues/1232))
@@ -24,6 +26,8 @@ What each release adds and changes, newest first. Every PR into `main` that chan
 ### Fixed
 
 - Each instance of payment-service reads the gauges of the reconciliation of each merchant and of the payout authority from the database every 30 seconds. An instance served only what it had found itself, so `MerchantPaymentsDoNotReconcile` could miss a mismatch that another instance had found, or go on after another instance had seen it end, when the instance did not reconcile again ([#483](https://github.com/chrysaor/jaypay-rs/issues/483))
+- Dev readiness now checks the environment commit requested with `PARITY_CANDIDATE`. Both readiness and GitOps comparison reject annotated tag objects in place of commits ([#194](https://github.com/chrysaor/jaypay-rs/issues/194))
+
 - Argo CD keeps Applications when inputs disappear from an external environment repository. Cluster handover checks the expected Applications and their sources before reporting success ([#194](https://github.com/chrysaor/jaypay-rs/issues/194))
 - payment-service no longer restarts at its memory limit because many paid payments wait for their payout. Every 30 seconds, and for each page of `GET /settlement/unpaid-payments`, it read all of them into memory. Now the database counts them by what their reason depends on, and the service reads those counts and the payments of the page. The metrics, the order, the reasons and the totals are as before ([#449](https://github.com/chrysaor/jaypay-rs/issues/449))
 - An open connection no longer copies every route of its service. 320 idle connections filled the 64 MiB of payment-service and it started again, and they now take 8 MiB. Every service had it ([#449](https://github.com/chrysaor/jaypay-rs/issues/449))

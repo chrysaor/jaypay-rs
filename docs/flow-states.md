@@ -868,6 +868,22 @@ A run hears of a return from the entries the journal of the ledger got since its
 
 A payment that is `PAID` without `approved_at`, or whose payout 0.22.0 started for the old sender, is in no batch. A database with a `PAID` payment of the second kind [does not start](#the-payouts-the-old-sender-left).
 
+### The largest batch of one merchant
+
+money-service, `payout_merchant_limit`, migration `0118`, decision [0335](decisions/0335-one-person-changes-the-largest-batch-of-one-merchant-up-to-an-amount-two-people-set.md). The limit has two states and none between them: nothing is pending, waits for an approval or expires.
+
+| State | What is stored | What moves it on | When it alerts | What an operator does | What cannot be seen |
+| --- | --- | --- | --- | --- | --- |
+| Follows the default | No row of `payout_merchant_limit` with the merchant. The row without a merchant decides | [A change by one person](api-contract.md#post-ledgerpayout-limitsmerchantsmerchantid), or an approval of the [two logins](runbooks/payout-budget-limits.md) | Never | Nothing | None |
+| Has its own | A row with the merchant. It replaces the default, also when it is smaller | A change by one person, which also deletes the row to go back to the default, or an approval of the two logins | Never. A refused change is one `WARN` with the staff member | Nothing | A change of the two logins is in `payout_batch_limit_request` and `payout_batch_limit_receipt` and not in `payout_merchant_limit_change`. [The list](api-contract.md#get-ledgerpayout-limitschanges) reads both |
+
+- The limit of a merchant is never above the smaller amount of `payout_total_limit`. The change by one person and every request and approval of the two logins take the lock `payout-budget` first and check it under the lock.
+- What one person writes is never above `payout_total_limit.largest_by_one_person` as it is then. That amount starts at zero and only the two logins change it.
+- Each change by one person is one row of `payout_merchant_limit_change`, written in the transaction that writes the limit, with the staff member, the reason, the own limit before and after and the default then. The login of the service can neither change nor delete a row, and it writes a limit only through the view `payout_limit_of_one_merchant`, which shows no default.
+- A request for a batch, the seal of a draft and a grant read the limit once under the lock of the merchant, which the change holds too. Each is judged by the limit before the change or by the one after it.
+- A change touches no reservation, no usage, no round and no row of the control. A granted batch keeps its grant under a lower limit. A sealed batch without a grant is refused until the limit fits it, and is closed as [`NOT_SENT`](#a-batch-of-payouts-at-the-bank) when its payout day is over. A merchant that waits with `OVER_THE_MAXIMUM` gets its batch with the next request of the day after a raise.
+- A change that is not given both locks within five seconds writes nothing and answers 503 `PAYOUT_LIMIT_NOT_COMMITTED`.
+
 ## Blocks of the payouts
 
 A [budget request](runbooks/payout-budget-limits.md) stays pending until a different login approves it. Its limits take effect together with the receipt. The stop remains open. A stale request can no longer take effect. Replaying an approved request returns its original receipt without restoring old amounts.
