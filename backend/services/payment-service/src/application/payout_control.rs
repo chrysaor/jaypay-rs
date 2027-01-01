@@ -101,6 +101,15 @@ where
         Ok(self.control_in_force(&authority).await)
     }
 
+    pub async fn watch_the_payout_stops(&self) -> Result<(), StoreFailed> {
+        let authority = self.store.authority().await?;
+        if let Some(control) = self.control_read(&authority).await {
+            self.store
+                .every_payout_stopped_by_money(control.stops_every_merchant());
+        }
+        Ok(())
+    }
+
     pub(super) async fn control_in_force(
         &self,
         authority: &PayoutAuthorityNow,
