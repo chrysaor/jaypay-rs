@@ -67,6 +67,29 @@ class DevIdentityTest(unittest.TestCase):
             with self.subTest(url=url), self.assertRaisesRegex(dev_identity.Incompatible, "URL"):
                 self.check()
 
+    def test_the_service_and_job_must_reach_the_candidate_endpoint(self):
+        for workload in self.actual:
+            endpoint = workload["spec"]["template"]["spec"]["containers"][0]["env"][1]
+            original = endpoint["value"]
+            for url in ("http://money-service:9080", "http://money-service", "https://money-service:8080",
+                        "http://money-service:8080/other", "http://private-setting@money-service:8080",
+                        "http://money-service:8080?private-setting", "http://money-service:8080#private-setting"):
+                with self.subTest(name=workload["metadata"]["name"], url=url):
+                    endpoint["value"] = url
+                    with self.assertRaises(dev_identity.Incompatible) as caught:
+                        self.check()
+                    self.assertNotIn(url, str(caught.exception))
+                    self.assertNotIn("private-setting", str(caught.exception))
+            endpoint["value"] = original
+
+    def test_an_explicit_default_port_keeps_the_same_endpoint_and_token_audience(self):
+        for scheme, port in (("http", 80), ("https", 443)):
+            for side in self.rendered.values():
+                for workload in side:
+                    workload["spec"]["template"]["spec"]["containers"][0]["env"][1]["value"] = f"{scheme}://money-service"
+            self.pod["containers"][0]["env"][1]["value"] += f":{port}/"
+            self.check()
+
     def test_the_job_must_survive_a_chart_override(self):
         self.actual.pop()
         with self.assertRaisesRegex(dev_identity.Incompatible, "payment-service-jobs"):

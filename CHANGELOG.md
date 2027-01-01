@@ -28,6 +28,8 @@ What each release adds and changes, newest first. Every PR into `main` that chan
 - `make cluster-up` now requires native Pod policies in both environments. On a new cluster it verifies enforcement before synchronizing workloads ([#194](https://github.com/chrysaor/jaypay-rs/issues/194))
 - The chart check now catches a Service port that differs from the port on any selected Pod template, even when the NetworkPolicy agrees with the Service ([#202](https://github.com/chrysaor/jaypay-rs/issues/202))
 
+- `make verify-dev-readiness` and `make deploy-dev` now catch a service or job that uses the right host with the wrong scheme, port or base path ([#194](https://github.com/chrysaor/jaypay-rs/issues/194))
+
 - Dev readiness now checks the environment commit requested with `PARITY_CANDIDATE`. Both readiness and GitOps comparison reject annotated tag objects in place of commits ([#194](https://github.com/chrysaor/jaypay-rs/issues/194))
 
 - Argo CD keeps Applications when inputs disappear from an external environment repository. Cluster handover checks the expected Applications and their sources before reporting success ([#194](https://github.com/chrysaor/jaypay-rs/issues/194))
