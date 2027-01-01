@@ -3,11 +3,7 @@ use std::time::Instant;
 use money_service::adapter::cash_pass::{CASH_PASS_LEASED_FOR, WATCHED_DAYS};
 use support::asked;
 
-use super::{
-    pairing::turned,
-    seeded::{Flows, made},
-    *,
-};
+use super::{pairing::turned, seeded::made, *};
 
 const JUDGEMENT: [&str; 2] = ["WITH pass AS (%", "WITH day AS (%"];
 const LOOKS_AT_MOST: usize = 8;
@@ -106,9 +102,7 @@ async fn the_days_read_are_judged_again_over_many_matches_and_open_lines() {
         ..QUICK
     };
     let began = Instant::now();
-    let (books, pass) = made(1, days, Flows::ThatSettle, None)
-        .played_out(timing)
-        .await;
+    let (books, pass) = made(1, days, None).played_out(timing).await;
     let played = began.elapsed();
     let began = Instant::now();
     assert!(matches!(turned(&pass).await, Some(Looked::Whole { .. })));

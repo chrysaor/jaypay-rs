@@ -299,8 +299,34 @@ async fn a_new_round_empties_the_round_and_keeps_what_is_unresolved() {
     assert_eq!(batches.dispatch(&third).await.0, StatusCode::CONFLICT);
 }
 
+const THE_NEXT_ROUND_OF_0_23_0: &str = "SELECT max(round_id) + 1 FROM (
+       SELECT min(round_id) AS round_id FROM payout_budget_limit
+       WHERE currency = 'KRW'
+       HAVING count(*) > 1 AND count(*) FILTER (WHERE merchant_id IS NULL) = 1
+         AND bool_and(incarnation = (SELECT incarnation FROM payout_control))
+         AND min(round_id) = max(round_id)
+       UNION ALL
+       SELECT round_id FROM payout_usage JOIN payout_total_limit USING (currency)
+       WHERE currency = 'KRW' AND incarnation = (SELECT incarnation FROM payout_control)
+     ) limits
+     HAVING max(round_id) < 9223372036854775807
+       AND count(*) = (SELECT count(DISTINCT currency) FROM payout_budget_limit WHERE currency = 'KRW')
+                    + (SELECT count(*) FROM payout_usage WHERE currency = 'KRW')";
+
+async fn published_as_0_23_0_does(batches: &Batches) -> i64 {
+    let round = batches.total(THE_NEXT_ROUND_OF_0_23_0).await;
+    batches
+        .money
+        .execute(&format!(
+            "UPDATE payout_budget_limit SET round_id = {round} WHERE currency = 'KRW';
+             UPDATE payout_usage SET round_id = {round}, round_amount = 0 WHERE currency = 'KRW'"
+        ))
+        .await;
+    round
+}
+
 #[tokio::test(flavor = "multi_thread")]
-async fn a_new_round_moves_the_limits_of_both_ways_together() {
+async fn a_round_goes_up_by_one_whether_0_23_0_or_this_release_publishes_it() {
     let batches = Batches::with_limits(MANY, MANY, MANY).await;
     batch_of(&batches, PRICE).await;
     batches
@@ -311,13 +337,37 @@ async fn a_new_round_moves_the_limits_of_both_ways_together() {
              FROM payout_control, (VALUES (NULL::bigint), (42)) AS scope(merchant)",
         )
         .await;
+    let rounds_of_the_old_limits =
+        "SELECT min(round_id) FROM payout_budget_limit HAVING min(round_id) = max(round_id)";
+
+    assert_eq!(published_as_0_23_0_does(&batches).await, 2);
     let run = scheduler(&batches).run_slot().await.unwrap();
     assert!(matches!(run, SlotRun::Published(_)));
-    assert_eq!(batches.usage().await, (2, 0, 0));
+
+    assert_eq!(batches.usage().await, (3, 0, 0));
+    assert_eq!(batches.total(rounds_of_the_old_limits).await, 2);
     assert_eq!(
         batches
-            .total("SELECT count(*) FROM payout_budget_limit WHERE round_id = 2")
+            .total("SELECT max(payout_round_id) FROM ledger_reconciliation_run")
             .await,
-        2
+        3
     );
+    assert_eq!(published_as_0_23_0_does(&batches).await, 4);
+    assert_eq!(batches.usage().await, (4, 0, 0));
+    assert_eq!(batches.total(rounds_of_the_old_limits).await, 4);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_round_is_published_once_the_tables_of_the_payouts_sent_alone_are_dropped() {
+    let batches = Batches::with_limits(MANY, MANY, MANY).await;
+    batch_of(&batches, PRICE).await;
+    batches
+        .money
+        .execute(crate::support::THE_OLD_PAYOUT_TABLES_ARE_DROPPED)
+        .await;
+
+    let run = scheduler(&batches).run_slot().await.unwrap();
+
+    assert!(matches!(run, SlotRun::Published(_)));
+    assert_eq!(batches.usage().await, (2, 0, 0));
 }

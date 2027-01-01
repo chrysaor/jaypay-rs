@@ -26,7 +26,6 @@ impl Unnamed {
 #[derive(Clone, Copy, Debug)]
 pub struct Posted<'a> {
     pub entry: &'a Entry,
-    pub reserved_as: Option<&'a str>,
     pub refunds: Option<&'a str>,
     pub returned_as: Option<&'a str>,
 }
@@ -57,10 +56,7 @@ pub fn request_of(posted: &Posted<'_>) -> Result<String, Unnamed> {
     if payout_confirmed_by(entry.key())
         .is_some_and(|payment_id| confirms(entry, &Entry::payout_key(payment_id), amount))
     {
-        return posted
-            .reserved_as
-            .map(str::to_owned)
-            .ok_or(Unnamed::PayoutWithoutReservation);
+        return Err(Unnamed::PayoutWithoutReservation);
     }
     of_a_top_up(posted, amount)
         .or_else(|| of_a_batch(posted, amount))
@@ -158,7 +154,6 @@ mod tests {
     fn named(entry: &Entry) -> Result<String, Unnamed> {
         request_of(&Posted {
             entry,
-            reserved_as: None,
             refunds: None,
             returned_as: None,
         })
@@ -207,24 +202,11 @@ mod tests {
     }
 
     #[test]
-    fn a_confirmed_payout_names_only_the_attempt_it_was_reserved_for() {
+    fn a_confirmed_payout_of_one_payment_names_no_request() {
         let entry = confirmed_payout();
         assert_eq!(named(&entry), Err(Unnamed::PayoutWithoutReservation));
-        let reserved = Posted {
-            entry: &entry,
-            reserved_as: Some("settlement-71-2"),
-            refunds: None,
-            returned_as: None,
-        };
-        assert_eq!(request_of(&reserved), Ok("settlement-71-2".to_owned()));
         let other = Entry::recovered("settlement-71", 3000);
-        assert_eq!(
-            request_of(&Posted {
-                entry: &other,
-                ..reserved
-            }),
-            Err(Unnamed::FamilyNamesNoRequest)
-        );
+        assert_eq!(named(&other), Err(Unnamed::FamilyNamesNoRequest));
     }
 
     #[test]
@@ -237,7 +219,6 @@ mod tests {
         let told = |entry: &Entry| {
             request_of(&Posted {
                 entry,
-                reserved_as: None,
                 refunds: None,
                 returned_as: Some("back-7"),
             })
@@ -304,7 +285,6 @@ mod tests {
         assert_eq!(
             request_of(&Posted {
                 entry: &refund,
-                reserved_as: None,
                 refunds: Some("withdrawal"),
                 returned_as: None,
             }),
