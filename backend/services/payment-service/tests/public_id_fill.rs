@@ -1,18 +1,14 @@
 mod support;
 
 use jaypay_common::metrics::Metrics;
-use jaypay_id::{PaymentPublicId, PayoutPublicId, RefundPublicId};
+use jaypay_id::{PaymentPublicId, RefundPublicId};
 use payment_service::adapter::{metrics::PublicIdGauges, persistence::PublicIdFill};
 use reqwest::StatusCode;
 use serde_json::Value;
 use support::Payment;
 use uuid::Uuid;
 
-const TABLES: [(&str, &str); 3] = [
-    ("payment", "payment_id"),
-    ("refund", "refund_id"),
-    ("payout", "payout_id"),
-];
+const TABLES: [(&str, &str); 2] = [("payment", "payment_id"), ("refund", "refund_id")];
 
 async fn payments_of_the_release_before(service: &Payment, payer: &str, merchant: &str, rows: i32) {
     sqlx::query(
@@ -36,17 +32,6 @@ async fn rows_of_the_release_before(service: &Payment, payer: &str, merchant: &s
          merchant_share, reason, requester_kind, requester, refund_status, requested_at, concluded_at) \
          SELECT payment_id, franchise_id, request_membership_id, 'old-' || payment_id, 100, 3, 97, \
                 'DUPLICATE', 'STAFF', 'manager-kim', 'SUCCEEDED', now(), now() FROM payment",
-    )
-    .execute(service.database.pool())
-    .await
-    .unwrap();
-    sqlx::query(
-        "WITH old AS (INSERT INTO payout (request_id, merchant_id, amount, bank_name, \
-                      bank_account_number, payout_status, requested_at, answered_at) \
-                      SELECT 'settlement-' || payment_id, franchise_id, 970, 'jaybank', '100-1', \
-                             'PAID', now(), now() FROM payment RETURNING payout_id, request_id) \
-         INSERT INTO payout_payment (payout_id, payment_id, attempt) \
-         SELECT payout_id, replace(request_id, 'settlement-', '')::bigint, 1 FROM old",
     )
     .execute(service.database.pool())
     .await
@@ -94,7 +79,7 @@ async fn rows_without_a_public_id_get_one_and_the_answers_carry_it() {
 
     let filled = fill.step().await.unwrap();
 
-    assert_eq!(filled, 6);
+    assert_eq!(filled, 4);
     for (table, key) in TABLES {
         for (id, public_id) in public_ids(&service, table, key).await {
             let public_id = public_id.unwrap_or_else(|| panic!("{table} {id} has no public id"));
@@ -102,15 +87,10 @@ async fn rows_without_a_public_id_get_one_and_the_answers_carry_it() {
         }
     }
     let history = read(&service, &format!("/payment/history/{payer}")).await;
-    let payouts = read(&service, "/settlement/payouts?status=PAID").await;
     let refunds = read(&service, "/settlement/refunds?status=SUCCEEDED").await;
     for payment in history["payments"].as_array().unwrap() {
         let public_id: PaymentPublicId = payment["publicId"].as_str().unwrap().parse().unwrap();
         assert!(public_id.to_string().starts_with("pay_"), "{payment}");
-    }
-    for payout in payouts["payouts"].as_array().unwrap() {
-        let public_id: PayoutPublicId = payout["publicId"].as_str().unwrap().parse().unwrap();
-        assert!(public_id.to_string().starts_with("po_"), "{payout}");
     }
     let refunds = refunds["refunds"].as_array().unwrap();
     assert_eq!(refunds.len(), 2, "{refunds:?}");
@@ -160,7 +140,7 @@ async fn more_rows_than_a_batch_are_filled_over_several_runs_and_counted_once_th
 
     let first = fill.step().await.unwrap();
 
-    assert_eq!(first, 9);
+    assert_eq!(first, 6);
     for (table, _) in TABLES {
         assert_eq!(missing(&metrics, table), None, "{table}");
     }
@@ -168,7 +148,7 @@ async fn more_rows_than_a_batch_are_filled_over_several_runs_and_counted_once_th
     for _ in 0..2 {
         filled += fill.step().await.unwrap();
     }
-    assert_eq!(filled, 21);
+    assert_eq!(filled, 14);
     for (table, key) in TABLES {
         assert_eq!(missing(&metrics, table), Some(0), "{table}");
         let rows = public_ids(&service, table, key).await;
@@ -193,7 +173,7 @@ async fn rows_the_release_before_writes_after_a_pass_are_counted_and_filled_by_t
 
     let filled = fill.step().await.unwrap();
 
-    assert_eq!(filled, 12);
+    assert_eq!(filled, 8);
     for (table, key) in TABLES {
         assert_eq!(missing(&metrics, table), Some(0), "{table}");
         let rows = public_ids(&service, table, key).await;
@@ -228,7 +208,7 @@ async fn two_instances_at_once_write_each_public_id_once() {
         filled += instance.await.unwrap();
     }
 
-    assert_eq!(filled, 600);
+    assert_eq!(filled, 400);
     for (table, key) in TABLES {
         let rows = public_ids(&service, table, key).await;
         assert_eq!(rows.len(), 200, "{table}");
@@ -295,12 +275,7 @@ async fn a_table_the_fill_cannot_read_leaves_the_other_tables_filled() {
         .await
         .unwrap();
     assert!(failed.is_err());
-    for (table, key) in [("refund", "refund_id"), ("payout", "payout_id")] {
-        let rows = public_ids(&service, table, key).await;
-        assert_eq!(rows.len(), 2, "{table}");
-        assert!(
-            rows.iter().all(|(_, public_id)| public_id.is_some()),
-            "{table}"
-        );
-    }
+    let rows = public_ids(&service, "refund", "refund_id").await;
+    assert_eq!(rows.len(), 2);
+    assert!(rows.iter().all(|(_, public_id)| public_id.is_some()));
 }

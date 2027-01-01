@@ -133,7 +133,7 @@ use jaypay_business_zone::BusinessZone;
 use jaypay_common::{
     approval_book::{ApprovalBook, ApprovalGauges, Approvals},
     business_zone, config,
-    database::Database,
+    database::{Database, NotMigrated},
     flow::FlowEvents,
     http_client::{HttpClient, REQUEST_TIMEOUT, Url},
     jobs,
@@ -163,9 +163,7 @@ use crate::{
         payout_account_preview::PayoutAccountPreview,
         payout_account_seed::PayoutAccountSeed,
         persistence::{
-            OldPayouts, PAYOUTS_STOPPED, PAYOUTS_STOPPED_HELP, PgStore, PublicIdFill,
-            WebhookFanOut, left_by_the_old_sender, left_for_the_release_before, migrations,
-            old_payouts_are_kept,
+            PAYOUTS_STOPPED, PAYOUTS_STOPPED_HELP, PgStore, PublicIdFill, WebhookFanOut, migrations,
         },
         reports::{self, CopyGauges, ReadModel},
         scheduled::Scheduled,
@@ -179,8 +177,7 @@ use crate::{
     domain::{
         FeeRate, LeftBeforeTheHandover, NEGATIVE_BALANCE_OVERDUE_AFTER, PayoutAuthorityNow,
         REFUND_LIMIT, REFUND_SENT_BEFORE_THE_TURN, REFUND_WINDOW_DAYS, REFUNDS_SENT_BEFORE_LISTED,
-        ReconcileEvery, RefundPolicy, left_by_the_old_sender::OldSenderLeft,
-        webhook::WebhookPolicy,
+        ReconcileEvery, RefundPolicy, webhook::WebhookPolicy,
     },
 };
 
@@ -203,10 +200,8 @@ pub const MERCHANT_RECONCILE_EVERY_SECONDS: i64 = 3600;
 pub const MERCHANT_RECONCILE_DUE_CHECK_EVERY: Duration = Duration::from_secs(30);
 pub const HANDOVER_OF_THE_RELEASE_BEFORE: &str =
     "https://github.com/chrysaor/jaypay-rs/blob/v0.21.0/docs/runbooks/payout-authority-cutover.md";
-pub const TURN_OF_THE_REFUND_LINE: &str =
-    "https://github.com/chrysaor/jaypay-rs/blob/v0.21.0/docs/runbooks/refund-line-by-ledger.md";
-pub const LAST_MIGRATION_OF_0_22_0: i64 = 55;
-pub const OLD_PAYOUTS_NOT_ENDED: &str = "OLD_PAYOUTS_NOT_ENDED";
+pub const LAST_MIGRATION_OF_0_23_0: i64 = 84;
+pub const NOT_UPGRADED_THROUGH_0_23_0: &str = "NOT_UPGRADED_THROUGH_0_23_0";
 pub const OLD_PAYOUTS_BEFORE_THIS_RELEASE: &str =
     "https://github.com/chrysaor/jaypay-rs/blob/v0.23.0/docs/runbooks/old-payouts-before-0-23-0.md";
 pub const REFUND_WINDOW: &str = "PAYMENT_REFUND_WINDOW_DAYS";
@@ -383,18 +378,8 @@ fn name_the_refunds_sent_before(refunds: &[i64]) {
 }
 
 fn refused(left: LeftBeforeTheHandover) -> String {
-    let (what, page) = match left {
-        LeftBeforeTheHandover::RefundLineNotTurned => (
-            "this database was not turned to refunds whose side the ledger decides",
-            TURN_OF_THE_REFUND_LINE,
-        ),
-        LeftBeforeTheHandover::NotHandedOver | LeftBeforeTheHandover::HandoverNotEnded => (
-            "the stops of the payouts in this database were not handed over to money-service",
-            HANDOVER_OF_THE_RELEASE_BEFORE,
-        ),
-    };
     format!(
-        "{}: {what}, and this release does not start on it. Nothing was changed. Run payment-service 0.21.0 beside money-service 0.21.0 on it, do what {page} says, start 0.22.0, then start this release",
+        "{}: the stops of the payouts in this database were not handed over to money-service, and this release does not start on it. Nothing was changed. Run payment-service 0.21.0 beside money-service 0.21.0 on it, do what {HANDOVER_OF_THE_RELEASE_BEFORE} says, start 0.22.0, then 0.23.0, then this release",
         left.as_str()
     )
 }
@@ -405,77 +390,18 @@ pub fn starts_under(authority: &PayoutAuthorityNow) -> Result<(), String> {
         .map_or(Ok(()), |left| Err(refused(left)))
 }
 
-#[derive(Clone, Copy)]
-enum Migrated {
-    NotYet,
-    ByThisStart,
-}
-
-fn refused_by_the_old_sender(
-    left: &OldSenderLeft,
-    migrated: Migrated,
-    old_payouts: OldPayouts,
-) -> String {
-    let changed = match migrated {
-        Migrated::NotYet => "Nothing was changed",
-        Migrated::ByThisStart => {
-            "The migrations of this release ran, and no payment or payout was changed"
-        }
-    };
-    let to_do = match old_payouts {
-        OldPayouts::NotKeptYet | OldPayouts::KeptByThisStart => format!(
-            "Stop every payout, end them with payment-service 0.22.0 as {OLD_PAYOUTS_BEFORE_THIS_RELEASE} says, stop every instance of 0.22.0, then start this release"
-        ),
-        OldPayouts::KeptBefore => format!(
-            "An instance of 0.22.0 wrote them after this release kept the old payouts. Stop every payout, stop every instance of 0.22.0 and do what {OLD_PAYOUTS_BEFORE_THIS_RELEASE} says of a database that was kept before"
-        ),
-    };
-    format!(
-        "{OLD_PAYOUTS_NOT_ENDED}: this database holds payouts of the sender of 0.22.0 that are not ended, and this release does not start on it. {changed}. Left: {}. {to_do}",
-        left.named()
-    )
-}
-
-async fn ended_by_the_old_sender(
-    database: &Database,
-    migrated: Migrated,
-    old_payouts: OldPayouts,
-) -> Result<(), String> {
-    let left = left_by_the_old_sender(database.pool(), old_payouts)
-        .await
-        .map_err(|StoreFailed| "the store failed while what the old sender left was read")?;
-    if left.nothing() {
-        Ok(())
-    } else {
-        Err(refused_by_the_old_sender(&left, migrated, old_payouts))
-    }
-}
-
 pub async fn upgrade(database: &Database) -> Result<(), Box<dyn Error>> {
-    let mut of_0_22_0 = migrations();
-    of_0_22_0
-        .migrations
-        .to_mut()
-        .retain(|migration| migration.version <= LAST_MIGRATION_OF_0_22_0);
-    database.migrate(of_0_22_0).await?;
-    let left = left_for_the_release_before(database.pool())
+    match database
+        .migrate_since(migrations(), LAST_MIGRATION_OF_0_23_0)
         .await
-        .map_err(|StoreFailed| "the store failed while what 0.21.0 left was read")?;
-    if let Some(left) = left {
-        return Err(refused(left).into());
+    {
+        Ok(()) => Ok(()),
+        Err(NotMigrated::OlderThan { newest, .. }) => Err(format!(
+            "{NOT_UPGRADED_THROUGH_0_23_0}: this database holds the migrations of payment-service up to {newest} and not {LAST_MIGRATION_OF_0_23_0}, the last one of 0.23.0, and this release does not start on it. Nothing was changed. Start payment-service 0.23.0 on it as {OLD_PAYOUTS_BEFORE_THIS_RELEASE} says, then start this release"
+        )
+        .into()),
+        Err(NotMigrated::Failed(failed)) => Err(failed.into()),
     }
-    let kept_before = old_payouts_are_kept(database.pool()).await.map_err(
-        |StoreFailed| "the store failed while the copy of the old payouts was looked for",
-    )?;
-    let (before, after) = if kept_before {
-        (OldPayouts::KeptBefore, OldPayouts::KeptBefore)
-    } else {
-        (OldPayouts::NotKeptYet, OldPayouts::KeptByThisStart)
-    };
-    ended_by_the_old_sender(database, Migrated::NotYet, before).await?;
-    database.migrate(migrations()).await?;
-    ended_by_the_old_sender(database, Migrated::ByThisStart, after).await?;
-    Ok(())
 }
 
 pub async fn app(metrics: Metrics) -> Result<App, Box<dyn Error>> {
