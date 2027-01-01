@@ -53,8 +53,8 @@ use crate::{
             PaymentRecords,
         },
         payout_control::{
-            self, Activation, Commanded, Control, LedgerLift, Lift, LiftAsked, OpenBlock, Receipt,
-            Stop, WholeControl,
+            self, Activation, Commanded, Control, LedgerLift, Lift, LiftAsked, OpenBlock, OpenedBy,
+            Receipt, Stop, WholeControl,
         },
         payout_records::{PaidAgain, PayoutDisagreement, PayoutEvidence, PayoutRecords},
         persistence::PgMoney,
@@ -1304,6 +1304,9 @@ pub const PAYOUTS_BLOCKED: &str = "PAYOUTS_BLOCKED";
 const PAYOUT_CONTROL_ROUTE: &str = "GET /ledger/payout-control";
 const PAYOUT_STOP_ROUTE: &str = "POST /ledger/payout-blocks";
 const PAYOUT_LIFT_ROUTE: &str = "POST /ledger/payout-blocks/{blockId}/lift";
+const PAYOUT_STOP_BY_THE_CHECK_ROUTE: &str = "POST /ledger/payout-blocks/by-payment-check";
+const PAYOUT_LIFT_BY_THE_CHECK_ROUTE: &str =
+    "POST /ledger/payout-blocks/{blockId}/lift-by-payment-check";
 const PAYOUT_COMMAND_ROUTE: &str = "GET /ledger/payout-control/commands/{commandKey}";
 const PAYOUT_LEDGER_LIFT_ROUTE: &str =
     "POST /ledger/payout-blocks/{blockId}/lift-by-reconciliation";
@@ -1334,6 +1337,14 @@ pub fn payout_control_routes(pool: sqlx::PgPool) -> Router {
         .route(
             "/ledger/payout-blocks/{blockId}/lift",
             post(lift_payout_block),
+        )
+        .route(
+            "/ledger/payout-blocks/by-payment-check",
+            post(stop_payouts_by_the_check),
+        )
+        .route(
+            "/ledger/payout-blocks/{blockId}/lift-by-payment-check",
+            post(lift_payout_block_by_the_check),
         )
         .route(
             "/ledger/payout-control/commands/{commandKey}",
@@ -1510,7 +1521,7 @@ fn payout_command_answer(commanded: Commanded) -> Result<PayoutCommandDetail, Re
         ))),
         (payout_control::BLOCK_NOT_OF_STAFF, _) => Err(Refused::Conflict(Rejection::new(
             "PAYOUT_BLOCK_NOT_OF_STAFF",
-            "Staff lift only a block that staff opened. A block of the ledger or of missing evidence is lifted by a reconciliation of the ledger. Nothing changed.",
+            "Staff lift only a block that staff opened. A block of the ledger or of missing evidence is lifted by a reconciliation of the ledger, and one of the payment check by the next settlement run after its finding is resolved or accepted. Nothing changed.",
         ))),
         (payout_control::BLOCK_NOT_FOUND, _) => Err(Refused::NotFound(Rejection::new(
             "PAYOUT_BLOCK_NOT_FOUND",
@@ -1526,9 +1537,34 @@ async fn stop_payouts(
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
+    stopped_by(OpenedBy::Staff, &pool, &uri, &headers, &body).await
+}
+
+async fn stop_payouts_by_the_check(
+    State(pool): State<sqlx::PgPool>,
+    uri: Uri,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    stopped_by(OpenedBy::PaymentCheck, &pool, &uri, &headers, &body).await
+}
+
+async fn stopped_by(
+    opened_by: OpenedBy,
+    pool: &sqlx::PgPool,
+    uri: &Uri,
+    headers: &HeaderMap,
+    body: &Bytes,
+) -> Response {
     let answer = async {
-        payout_control_caller(&headers, PAYOUT_STOP_ROUTE)?;
-        let PayoutCommand { key, by, sent } = payout_command(&headers, &body)?;
+        payout_control_caller(
+            headers,
+            match opened_by {
+                OpenedBy::Staff => PAYOUT_STOP_ROUTE,
+                OpenedBy::PaymentCheck => PAYOUT_STOP_BY_THE_CHECK_ROUTE,
+            },
+        )?;
+        let PayoutCommand { key, by, sent } = payout_command(headers, body)?;
         let merchant_id = match sent.merchant_id.read()? {
             Some(merchant) => Some(member_number(Some(merchant), "merchantId")?),
             None => None,
@@ -1538,6 +1574,7 @@ async fn stop_payouts(
             let stopped = payout_control::stop(
                 &mut transaction,
                 &Stop {
+                    opened_by,
                     key: &key,
                     merchant_id: merchant_id.as_deref(),
                     by: &by,
@@ -1698,10 +1735,45 @@ async fn lift_payout_block(
     Path(block_id): Path<String>,
     body: Bytes,
 ) -> Response {
+    lifted_by(OpenedBy::Staff, &pool, &uri, &headers, &block_id, &body).await
+}
+
+async fn lift_payout_block_by_the_check(
+    State(pool): State<sqlx::PgPool>,
+    uri: Uri,
+    headers: HeaderMap,
+    Path(block_id): Path<String>,
+    body: Bytes,
+) -> Response {
+    lifted_by(
+        OpenedBy::PaymentCheck,
+        &pool,
+        &uri,
+        &headers,
+        &block_id,
+        &body,
+    )
+    .await
+}
+
+async fn lifted_by(
+    opened_by: OpenedBy,
+    pool: &sqlx::PgPool,
+    uri: &Uri,
+    headers: &HeaderMap,
+    block_id: &str,
+    body: &Bytes,
+) -> Response {
     let answer = async {
-        payout_control_caller(&headers, PAYOUT_LIFT_ROUTE)?;
-        let PayoutCommand { key, by, sent } = payout_command(&headers, &body)?;
-        let block_id = block_id_of(&block_id)?;
+        payout_control_caller(
+            headers,
+            match opened_by {
+                OpenedBy::Staff => PAYOUT_LIFT_ROUTE,
+                OpenedBy::PaymentCheck => PAYOUT_LIFT_BY_THE_CHECK_ROUTE,
+            },
+        )?;
+        let PayoutCommand { key, by, sent } = payout_command(headers, body)?;
+        let block_id = block_id_of(block_id)?;
         let incarnation = sent
             .incarnation
             .read()?
@@ -1723,6 +1795,7 @@ async fn lift_payout_block(
             let lifted = payout_control::lift(
                 &mut transaction,
                 &Lift {
+                    opened_by,
                     key: &key,
                     block_id,
                     seen,
