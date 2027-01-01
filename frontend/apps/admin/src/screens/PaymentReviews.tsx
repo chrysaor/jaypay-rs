@@ -35,6 +35,7 @@ function Actions({ review }: { review: PaymentReview }) {
     onSuccess: () => {
       evidence.clear()
       void queryClient.invalidateQueries({ queryKey: ['payment-reviews'] })
+      void queryClient.invalidateQueries({ queryKey: ['paid-despite-close'] })
     },
   })
   const pending = retry.isPending || close.isPending
