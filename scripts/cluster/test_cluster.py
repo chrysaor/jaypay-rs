@@ -32,10 +32,12 @@ case "$*" in
   *"get pods --all-namespaces"*) echo '{"items": []}' ;;
   *"create secret"*|*"create namespace"*) echo "kind: Made" ;;
   *"label --local"*) cat; echo "$*" ;;
-  *"exec caller"*) [ ! -e "$FAKE_STATE/refused" ] || [ -e "$FAKE_STATE/unenforced" ] ;;
+  *"exec caller"*) if [ -e "$FAKE_STATE/refused" ] && [ ! -e "$FAKE_STATE/unenforced" ]; then echo closed; else echo open; fi ;;
+  *"exec control"*) echo open ;;
+  *"delete networkpolicy allow-control-only"*) rm -f "$FAKE_STATE/refused" ;;
   *"jsonpath={.status.podIP}"*) echo 10.0.0.7 ;;
   *"delete namespace jaypay-policy-enforcement"*) rm -f "$FAKE_STATE/refused" ;;
-  *"--filename -"*) if grep -q refuse-every-caller; then touch "$FAKE_STATE/refused"; fi ;;
+  *"--filename -"*) if grep -q allow-control-only; then touch "$FAKE_STATE/refused"; fi ;;
 esac
 """
 

@@ -1,5 +1,7 @@
 SET LOCAL lock_timeout = '5s';
 
+SELECT pg_advisory_xact_lock(hashtext('payout-budget'), hashtext('KRW'));
+
 DO $$
 BEGIN
     IF NOT EXISTS (SELECT FROM public.top_up_retirement) THEN

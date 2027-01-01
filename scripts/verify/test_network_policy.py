@@ -114,6 +114,41 @@ class DerivedCallsTest(unittest.TestCase):
 
 
 class AllowedCallsTest(unittest.TestCase):
+    def calls(self, peer, **port):
+        deny = {"kind": "NetworkPolicy", "metadata": {"name": "default-deny"}, "spec": {"podSelector": {}, "policyTypes": ["Ingress"]}}
+        allow = {"kind": "NetworkPolicy", "metadata": {"name": "api"}, "spec": {
+            "podSelector": {"matchLabels": {network_policy.NAME: "api"}}, "policyTypes": ["Ingress"],
+            "ingress": [{"from": [peer], "ports": [port]}]}}
+        return network_policy.allowed_calls([service("api", 8080, "http"), deny, allow], "dev")
+
+    def test_only_the_gateway_of_this_environment_can_satisfy_a_gateway_call(self):
+        def gateway(namespace, owner, name):
+            return {"namespaceSelector": {"matchLabels": {network_policy.NAMESPACE_LABEL: namespace}},
+                    "podSelector": {"matchLabels": {network_policy.GATEWAY_POD_LABEL: name,
+                                                    "gateway.envoyproxy.io/owning-gateway-namespace": owner}}}
+
+        proxy = "envoy-gateway-system"
+        self.assertEqual(self.calls(gateway(proxy, "dev", "gateway"), port="http"),
+                         ({("api", "http", network_policy.GATEWAY)}, []))
+        for peer in (gateway("other", "dev", "gateway"), gateway(proxy, "prod", "gateway"), gateway(proxy, "dev", "other")):
+            edges, errors = self.calls(peer, port="http")
+            self.assertTrue(errors)
+            self.assertFalse(edges)
+
+    def test_a_restricted_peer_or_udp_port_does_not_prove_the_required_tcp_call(self):
+        labels = {network_policy.NAME: "caller"}
+        for selector, port in [
+            ({"matchLabels": {**labels, "unmatched": "yes"}}, {"port": "http"}),
+            ({"matchLabels": labels, "matchExpressions": [{"key": "extra", "operator": "Exists"}]}, {"port": "http"}),
+            ({"matchLabels": labels}, {"port": "http", "protocol": "UDP"}),
+            ({"matchLabels": labels}, {"protocol": "TCP"}),
+            ({"matchLabels": labels}, {"port": 8080, "endPort": 8090}),
+        ]:
+            edges, errors = self.calls({"podSelector": selector}, **port)
+            self.assertTrue(errors)
+            self.assertFalse(edges)
+
+
     def test_a_peer_of_another_namespace_is_read_as_that_namespace_and_workload(self):
         deny = {"kind": "NetworkPolicy", "metadata": {"name": "default-deny"}, "spec": {"podSelector": {}, "policyTypes": ["Ingress"]}}
         allow = {"kind": "NetworkPolicy", "metadata": {"name": "otel-collector"}, "spec": {
@@ -122,7 +157,7 @@ class AllowedCallsTest(unittest.TestCase):
                                    "podSelector": {"matchLabels": {network_policy.NAME: "money-service"}}}],
                          "ports": [{"port": "otlp-http"}]}]}}
 
-        edges, problems = network_policy.allowed_calls([*PLATFORM, deny, allow])
+        edges, problems = network_policy.allowed_calls([*PLATFORM, deny, allow], "dev")
 
         self.assertEqual([], problems)
         self.assertEqual({("otel-collector", "otlp-http", "jaypay/money-service")}, edges)
