@@ -42,15 +42,10 @@ use crate::{
 mod authority;
 mod exports;
 pub use exports::PAYOUTS_SELECTED;
-mod old_sender;
 mod public_ids;
 mod webhooks;
 
-pub use authority::left_for_the_release_before;
 pub use batches::MERCHANTS_DUE;
-pub use old_sender::{
-    OLD_PAYOUTS_KEPT_BY_MIGRATION, OldPayouts, left_by_the_old_sender, old_payouts_are_kept,
-};
 pub use public_ids::PublicIdFill;
 pub use webhooks::{WebhookFanOut, merchant_webhook_key};
 
@@ -1624,34 +1619,50 @@ impl Sessions for PgStore {
         &self,
         id: &SessionId,
         order: &NewSession,
+        by: &KeyDigest,
         lifetime: Duration,
-    ) -> Result<CheckoutSession, StoreFailed> {
-        self.changed(
-            sqlx::query(
-                "INSERT INTO checkout_session (session_id, merchant_id, order_id, order_name, amount, \
+    ) -> Result<Option<CheckoutSession>, StoreFailed> {
+        let mut transaction = self.database.begin().await.map_err(failed)?;
+        let taken = sqlx::query(
+            "SELECT key_id FROM merchant_api_key \
+             WHERE key_hash = $1 AND merchant_id = $2 AND $3 = ANY(scopes) \
+               AND revoked_at IS NULL FOR SHARE",
+        )
+        .bind(by.as_bytes())
+        .bind(order.merchant.number())
+        .bind(KeyScope::Checkout.as_str())
+        .fetch_optional(&mut *transaction)
+        .await
+        .map_err(failed)?;
+        if taken.is_none() {
+            return Ok(None);
+        }
+        sqlx::query(
+            "INSERT INTO checkout_session (session_id, merchant_id, order_id, order_name, amount, \
                  return_url, created_at, expires_at) \
                  VALUES ($1, $2, $3, $4, $5, $6, now(), now() + make_interval(secs => $7)) \
                  ON CONFLICT (merchant_id, order_id) DO NOTHING",
-            )
-            .bind(id.as_str())
+        )
+        .bind(id.as_str())
+        .bind(order.merchant.number())
+        .bind(order.order_id.as_str())
+        .bind(&order.order_name)
+        .bind(order.price.amount())
+        .bind(order.return_url.as_str())
+        .bind(lifetime.as_secs_f64())
+        .execute(&mut *transaction)
+        .await
+        .map_err(failed)?;
+        let row = sqlx::query(select_session_where!("merchant_id = $1 AND order_id = $2"))
             .bind(order.merchant.number())
             .bind(order.order_id.as_str())
-            .bind(&order.order_name)
-            .bind(order.price.amount())
-            .bind(order.return_url.as_str())
-            .bind(lifetime.as_secs_f64()),
-        )
-        .await?;
-        self.row(
-            sqlx::query(select_session_where!("merchant_id = $1 AND order_id = $2"))
-                .bind(order.merchant.number())
-                .bind(order.order_id.as_str()),
-        )
-        .await?
-        .as_ref()
-        .map(checkout_session)
-        .transpose()?
-        .ok_or_else(|| unreadable("session_id"))
+            .fetch_optional(&mut *transaction)
+            .await
+            .map_err(failed)?
+            .ok_or_else(|| unreadable("session_id"))?;
+        let session = checkout_session(&row)?;
+        transaction.commit().await.map_err(failed)?;
+        Ok(Some(session))
     }
 
     async fn session(&self, id: &SessionId) -> Result<Option<CheckoutSession>, StoreFailed> {

@@ -309,106 +309,7 @@ pub async fn ended(connection: &mut PgConnection) -> Ended {
     }
 }
 
-#[derive(Clone, Copy)]
-pub enum Left {
-    Open(&'static str),
-    ClosedWithoutTheBank,
-    NotAcknowledged(&'static str),
-    ClaimNotBooked,
-    PayoutOfNoPayment,
-    PayoutOfTwoPayments,
-    WithoutAPublicId,
-    PaidOutNotSettled,
-    RefusedAndStillPaid,
-    QuotedAndNeverTried,
-    StartedAndNeverQuoted,
-    PreparedBy0_22_0,
-}
-
-impl Left {
-    pub async fn left(self, connection: &mut PgConnection) -> i64 {
-        match self {
-            Left::Open(status) => {
-                let paid = payment(connection, 21, "PAID", Payout::WHOLE).await;
-                attempt(connection, paid, 1, status).await;
-                paid
-            }
-            Left::ClosedWithoutTheBank => {
-                let settled = payment(connection, 21, "SETTLED", Payout::WHOLE).await;
-                let closed = attempt(connection, settled, 1, "CLOSED_AS_NOT_PAID").await;
-                changed(connection, closed, "closed_without_the_bank = true").await;
-                attempt(connection, settled, 2, "PAID").await;
-                settled
-            }
-            Left::NotAcknowledged(status) => {
-                let settled = payment(connection, 21, "SETTLED", Payout::WHOLE).await;
-                let landed = attempt(connection, settled, 1, status).await;
-                changed(connection, landed, "acknowledged_at = NULL").await;
-                settled
-            }
-            Left::ClaimNotBooked => {
-                let settled = payment(connection, 21, "SETTLED", Payout::WHOLE).await;
-                attempt(connection, settled, 1, "CLOSED_BUT_PAID").await;
-                attempt(connection, settled, 2, "PAID").await;
-                settled
-            }
-            Left::PayoutOfNoPayment => {
-                let settled = payment(connection, 21, "SETTLED", Payout::WHOLE).await;
-                let paid = attempt(connection, settled, 1, "PAID").await;
-                sqlx::query("DELETE FROM payout_payment WHERE payout_id = $1")
-                    .bind(paid)
-                    .execute(connection)
-                    .await
-                    .unwrap();
-                settled
-            }
-            Left::PayoutOfTwoPayments => {
-                let settled = payment(connection, 21, "SETTLED", Payout::WHOLE).await;
-                let other = payment(connection, 21, "SETTLED", Payout::WHOLE).await;
-                attempt(connection, other, 1, "PAID").await;
-                let paid = attempt(connection, settled, 1, "PAID").await;
-                sqlx::query(
-                    "INSERT INTO payout_payment (payout_id, payment_id, attempt) VALUES ($1, $2, 2)",
-                )
-                .bind(paid)
-                .bind(other)
-                .execute(connection)
-                .await
-                .unwrap();
-                settled
-            }
-            Left::WithoutAPublicId => {
-                let settled = payment(connection, 21, "SETTLED", Payout::WHOLE).await;
-                let paid = attempt(connection, settled, 1, "PAID").await;
-                changed(connection, paid, "public_id = NULL").await;
-                settled
-            }
-            Left::PaidOutNotSettled => {
-                let paid = payment(connection, 21, "PAID", Payout::WHOLE).await;
-                attempt(connection, paid, 1, "PAID").await;
-                paid
-            }
-            Left::RefusedAndStillPaid => {
-                let paid = payment(connection, 21, "PAID", Payout::WHOLE).await;
-                attempt(connection, paid, 1, "REFUSED").await;
-                paid
-            }
-            Left::QuotedAndNeverTried => payment(connection, 21, "PAID", Payout::WHOLE).await,
-            Left::StartedAndNeverQuoted => payment(connection, 21, "PAID", Payout::Started).await,
-            Left::PreparedBy0_22_0 => {
-                let paid = payment(connection, 21, "PAID", Payout::NotStarted).await;
-                sqlx::query("INSERT INTO payout_preparation (payment_id) VALUES ($1)")
-                    .bind(paid)
-                    .execute(connection)
-                    .await
-                    .unwrap();
-                paid
-            }
-        }
-    }
-}
-
-async fn prepared(connection: &mut PgConnection, payment: i64, source: &str) {
+pub async fn prepared(connection: &mut PgConnection, payment: i64, source: &str) {
     sqlx::query("INSERT INTO payout_preparation (payment_id, batch_source) VALUES ($1, $2)")
         .bind(payment)
         .bind(source)
@@ -417,7 +318,7 @@ async fn prepared(connection: &mut PgConnection, payment: i64, source: &str) {
         .unwrap();
 }
 
-async fn handed_over(connection: &mut PgConnection, payment: i64, taken: bool, refused: bool) {
+pub async fn handed_over(connection: &mut PgConnection, payment: i64, taken: bool, refused: bool) {
     sqlx::query(
         "INSERT INTO old_payout_handover (payment_id, run_id, sent, attempts, staff, reason_code, reason, \
            handed_over_at, refused_as, refused_at) \
@@ -611,68 +512,7 @@ const POSTED_OF_0_22_0: &str = "\
 UPDATE payment SET payout_posted_at = coalesce(payout_posted_at, now()) \
 WHERE payment_id = $1 AND payout_owed IS NOT NULL AND payout_quote = $2 \
 RETURNING payment_id";
-const ANSWER_OF_0_22_0: &str = "\
-WITH changed AS (UPDATE payout SET payout_status = $3, answered_at = now(), unanswered_since = NULL \
-                 WHERE request_id = $1 AND payout_status = ANY($2) RETURNING payout_status) \
-SELECT payout_status, true AS changed FROM changed UNION ALL \
-SELECT payout_status, false AS changed FROM payout WHERE request_id = $1 AND NOT EXISTS (SELECT 1 FROM changed)";
-const NEW_ATTEMPT_OF_0_22_0: &str = "\
-INSERT INTO payout (request_id, merchant_id, amount, bank_name, bank_account_number, payout_status, requested_at, public_id) \
-VALUES ($1, $2, $3, $4, $5, 'UNCONFIRMED', now(), $6) \
-ON CONFLICT (request_id) DO NOTHING RETURNING payout_id";
-const LINK_OF_0_22_0: &str =
-    "INSERT INTO payout_payment (payout_id, payment_id, attempt) VALUES ($1, $2, $3)";
-const CLOSE_OF_0_22_0: &str = "\
-UPDATE payout SET payout_status = $2, answered_at = now(), unanswered_since = NULL, \
-       closed_without_the_bank = $3 \
-FROM payout_payment \
-WHERE payout.payout_id = $1 AND payout.payout_status = 'NEEDS_REVIEW' \
-  AND payout_payment.payout_id = payout.payout_id \
-  AND NOT EXISTS (SELECT 1 FROM payout_payment later \
-                  WHERE later.payment_id = payout_payment.payment_id \
-                    AND later.attempt > payout_payment.attempt) \
-RETURNING payout_payment.payment_id";
-const ANSWER_AFTER_CLOSE_OF_0_22_0: &str = "\
-UPDATE payout SET payout_status = $2, bank_answered_after_close_at = now(), \
-       refusal_code = coalesce($3, refusal_code), refusal_message = coalesce($4, refusal_message) \
-WHERE request_id = $1 AND payout_status = 'CLOSED_AS_NOT_PAID' \
-  AND closed_without_the_bank AND bank_answered_after_close_at IS NULL";
-const ACKNOWLEDGE_OF_0_22_0: &str = "\
-WITH acknowledged AS ( \
-    UPDATE payout SET acknowledged_at = now() \
-    WHERE payout_id = $1 AND payout_status = $6 AND acknowledged_at IS NULL \
-    RETURNING payout_id) \
-INSERT INTO review_action \
-(payment_id, payout_id, action, status_before, reason_code, reason, reference, staff) \
-SELECT payout_payment.payment_id, $1, $7, $6, $2, $3, $4, $5 \
-FROM acknowledged JOIN payout_payment ON payout_payment.payout_id = acknowledged.payout_id";
-const CLAIM_BOOKED_OF_0_22_0: &str =
-    "UPDATE payout SET claim_booked_at = now() WHERE payout_id = $1 AND claim_booked_at IS NULL";
-const SETTLE_OF_0_22_0: &str = "\
-UPDATE payment SET payment_status = 'SETTLED', settled_at = now() \
-WHERE payment_id = $1 AND payment_status = 'PAID' \
-  AND ((payout_owed = payout_offset AND payout_posted_at IS NOT NULL) \
-       OR EXISTS (SELECT 1 FROM payout_payment \
-                  JOIN payout ON payout.payout_id = payout_payment.payout_id \
-                  WHERE payout_payment.payment_id = $1 \
-                    AND payout.payout_status = ANY($2)))";
-const PREPARE_OF_0_22_0: &str = "INSERT INTO payout_preparation (payment_id) VALUES ($1)";
-const CLAIM_OF_0_22_0: &str = "\
-UPDATE payout_preparation p SET claimed_at = now(), account_id = $2, \
-       control_incarnation = $3, obligation_revision = $4 \
-FROM payment \
-WHERE p.payment_id = $1 AND p.claimed_at IS NULL \
-  AND payment.payment_id = p.payment_id AND payment.payment_status = 'PAID' \
-  AND payment.payout_posted_at IS NOT NULL AND payment.payout_quote = $5 \
-  AND payment.franchise_id = $6 AND payment.payout_owed - payment.payout_offset = $7 \
-  AND NOT EXISTS (SELECT 1 FROM payout_payment WHERE payment_id = p.payment_id)";
 const BEFORE_A_NEW_ATTEMPT: [&str; 3] = ["NOT_SENT", "REFUSED", "CLOSED_AS_NOT_PAID"];
-const MOVED_MONEY: [&str; 4] = [
-    "PAID",
-    "PAID_DESPITE_REFUSAL",
-    "CLOSED_AS_PAID",
-    "CLOSED_BUT_PAID",
-];
 
 async fn attempt_of_0_22_0(connection: &mut PgConnection, payment: i64, attempt: i32) -> String {
     let request = format!("settlement-{payment}-{attempt}");
@@ -718,17 +558,6 @@ async fn quoted_by_0_22_0(connection: &mut PgConnection, payment: i64) -> i64 {
     quote
 }
 
-async fn answered_by_0_22_0(connection: &mut PgConnection, request: &str, from: &[&str], to: &str) {
-    let (status, changed): (String, bool) = sqlx::query_as(ANSWER_OF_0_22_0)
-        .bind(request)
-        .bind(from)
-        .bind(to)
-        .fetch_one(connection)
-        .await
-        .unwrap();
-    assert_eq!((status.as_str(), changed), (to, true));
-}
-
 #[derive(Clone, Copy)]
 pub enum WrittenBy0_22_0 {
     ANewAttempt,
@@ -754,110 +583,4 @@ impl WrittenBy0_22_0 {
             }
         }
     }
-}
-
-pub async fn every_statement_of_0_22_0(connection: &mut PgConnection, paid: i64) {
-    let merchant: i64 =
-        sqlx::query_scalar("SELECT franchise_id FROM payment WHERE payment_id = $1")
-            .bind(paid)
-            .fetch_one(&mut *connection)
-            .await
-            .unwrap();
-    quoted_by_0_22_0(connection, paid).await;
-    let first = attempt_of_0_22_0(connection, paid, 1).await;
-    answered_by_0_22_0(connection, &first, &["UNCONFIRMED"], "PROCESSING").await;
-    answered_by_0_22_0(connection, &first, &["PROCESSING"], "NEEDS_REVIEW").await;
-    let first_id: i64 = sqlx::query_scalar("SELECT payout_id FROM payout WHERE request_id = $1")
-        .bind(&first)
-        .fetch_one(&mut *connection)
-        .await
-        .unwrap();
-    let closed: i64 = sqlx::query_scalar(CLOSE_OF_0_22_0)
-        .bind(first_id)
-        .bind("CLOSED_AS_NOT_PAID")
-        .bind(true)
-        .fetch_one(&mut *connection)
-        .await
-        .unwrap();
-    assert_eq!(closed, paid);
-    let answered = sqlx::query(ANSWER_AFTER_CLOSE_OF_0_22_0)
-        .bind(&first)
-        .bind("CLOSED_BUT_PAID")
-        .bind(None::<&str>)
-        .bind(None::<&str>)
-        .execute(&mut *connection)
-        .await
-        .unwrap();
-    assert_eq!(answered.rows_affected(), 1);
-    let acknowledged = sqlx::query(ACKNOWLEDGE_OF_0_22_0)
-        .bind(first_id)
-        .bind("OTHER")
-        .bind("Seen in the statement of the bank")
-        .bind(None::<&str>)
-        .bind("operator-lee")
-        .bind("CLOSED_BUT_PAID")
-        .bind("ACKNOWLEDGE_CLOSED_BUT_PAID")
-        .execute(&mut *connection)
-        .await
-        .unwrap();
-    assert_eq!(acknowledged.rows_affected(), 1);
-    let booked = sqlx::query(CLAIM_BOOKED_OF_0_22_0)
-        .bind(first_id)
-        .execute(&mut *connection)
-        .await
-        .unwrap();
-    assert_eq!(booked.rows_affected(), 1);
-    let second: i64 = sqlx::query_scalar(NEW_ATTEMPT_OF_0_22_0)
-        .bind(format!("settlement-{paid}-2"))
-        .bind(merchant)
-        .bind(PAYOUT)
-        .bind("Mizuho Bank")
-        .bind("100-1")
-        .bind(Uuid::now_v7())
-        .fetch_one(&mut *connection)
-        .await
-        .unwrap();
-    let linked = sqlx::query(LINK_OF_0_22_0)
-        .bind(second)
-        .bind(paid)
-        .bind(2_i32)
-        .execute(&mut *connection)
-        .await
-        .unwrap();
-    assert_eq!(linked.rows_affected(), 1);
-    answered_by_0_22_0(
-        connection,
-        &format!("settlement-{paid}-2"),
-        &["UNCONFIRMED"],
-        "PAID",
-    )
-    .await;
-    let settled = sqlx::query(SETTLE_OF_0_22_0)
-        .bind(paid)
-        .bind(&MOVED_MONEY[..])
-        .execute(&mut *connection)
-        .await
-        .unwrap();
-    assert_eq!(settled.rows_affected(), 1);
-
-    let prepared = payment(connection, merchant, "PAID", Payout::NotStarted).await;
-    let quote = quoted_by_0_22_0(connection, prepared).await;
-    let started = sqlx::query(PREPARE_OF_0_22_0)
-        .bind(prepared)
-        .execute(&mut *connection)
-        .await
-        .unwrap();
-    assert_eq!(started.rows_affected(), 1);
-    let claimed = sqlx::query(CLAIM_OF_0_22_0)
-        .bind(prepared)
-        .bind(7_i64)
-        .bind(Uuid::now_v7())
-        .bind(1_i64)
-        .bind(quote)
-        .bind(merchant)
-        .bind(PAYOUT)
-        .execute(connection)
-        .await
-        .unwrap();
-    assert_eq!(claimed.rows_affected(), 1);
 }

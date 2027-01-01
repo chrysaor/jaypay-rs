@@ -1,4 +1,4 @@
-# 0328. Membership reads one named key at startup
+# 0330. Membership reads one named key at startup
 
 ## Release
 

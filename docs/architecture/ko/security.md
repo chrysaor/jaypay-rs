@@ -24,7 +24,7 @@ flowchart LR
 - 데이터베이스 소유자 함수 `request_payout_batch_limit`과 `approve_payout_batch_limit`을 사용하는 요청자와 승인자는 서로 다른 개인 데이터베이스 로그인으로 접속해야 합니다. 마이그레이션은 이 함수의 실행 권한을 새로 부여하지 않습니다.
 - **사람이 하는 돈 관련 조치**: 사람, 사유, 증거와 함께 저장되고, 금액이 일정 이상이면 두 번째 사람을 기다립니다.
 - **데이터**: 현재 배포 설정은 Vault의 키로 회원의 이메일을 봉인합니다. AWS 전환을 위한 오프라인 검증에서는 별도로 주입한 키를 기존 서비스가 만든 독립 검증 자료와 대조한 뒤 데이터베이스에 연결합니다. 클러스터 밖의 데이터베이스에는 인증서를 확인하는 TLS로 연결합니다.
-- **비밀 값**: 배포 설정은 환경 변수로 비밀 값을 공급하며 Git에는 값을 넣지 않습니다. AWS에서는 External Secrets Operator가 Secrets Manager에서 채웁니다. 선택적으로 활성화하는 회원 키 공급원은 Kubernetes API로 지정된 불변 Secret 하나를 읽고 데이터베이스에 연결하기 전에 승인된 UID와 기존 작성자의 검증 자료를 확인합니다. [0328](../../decisions/0328-membership-reads-one-named-key-at-startup.md)을 참고하세요.
+- **비밀 값**: 배포 설정은 환경 변수로 비밀 값을 공급하며 Git에는 값을 넣지 않습니다. AWS에서는 External Secrets Operator가 Secrets Manager에서 채웁니다. 선택적으로 활성화하는 회원 키 공급원은 Kubernetes API로 지정된 불변 Secret 하나를 읽고 데이터베이스에 연결하기 전에 승인된 UID와 기존 작성자의 검증 자료를 확인합니다. [0330](../../decisions/0330-membership-reads-one-named-key-at-startup.md)을 참고하세요.
 - **Pod**: root가 아닌 숫자 사용자, 권한 상승 없음, digest로 고정한 이미지, 메모리 한도. API 서버가 세 규칙을 확인합니다. 규칙을 어긴 pod를 AWS의 환경에서는 거절하고, 로컬 클러스터에서는 경고합니다.
 - **이미지**: 이 저장소의 이미지가 `release.yml`이 서명한 출처 증명을 가졌는지 Kyverno가 확인합니다. AWS의 환경에서는 증명 없는 pod를 거절하고, 로컬 클러스터에서는 경고합니다.
 - **공급망**: CodeQL, 파일과 이미지에 대한 Trivy, gitleaks, 의존성 검토, cargo-deny, npm 패키지 규칙, workflow에 대한 zizmor. Dependabot은 새 릴리스를 5일 기다립니다. 릴리스된 이미지는 매일 다시 스캔합니다.

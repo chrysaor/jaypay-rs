@@ -1,5 +1,5 @@
 use jaypay_common::database::Database;
-use jaypay_id::{PaymentPublicId, PayoutPublicId, RefundPublicId};
+use jaypay_id::{PaymentPublicId, RefundPublicId};
 use uuid::Uuid;
 
 use crate::adapter::metrics::PublicIdGauges;
@@ -49,12 +49,10 @@ macro_rules! table {
     };
 }
 
-const TABLES: [Table; 3] = [
+const TABLES: [Table; 2] = [
     table!("payment", "payment_id", || PaymentPublicId::generate()
         .as_uuid()),
     table!("refund", "refund_id", || RefundPublicId::generate()
-        .as_uuid()),
-    table!("payout", "payout_id", || PayoutPublicId::generate()
         .as_uuid()),
 ];
 
@@ -68,7 +66,7 @@ pub struct PublicIdFill {
     database: Database,
     gauges: PublicIdGauges,
     batch: i64,
-    passes: [Pass; 3],
+    passes: [Pass; 2],
 }
 
 impl PublicIdFill {
@@ -77,7 +75,7 @@ impl PublicIdFill {
             database,
             gauges,
             batch: batch.max(1),
-            passes: [Pass::default(); 3],
+            passes: [Pass::default(); 2],
         }
     }
 

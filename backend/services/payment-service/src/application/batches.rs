@@ -132,6 +132,8 @@ pub trait PayoutBatches {
         &self,
         merchants: &[MerchantDue],
     ) -> impl Future<Output = Result<(), StoreFailed>> + Send;
+
+    fn a_merchant_is_held(&self) -> impl Future<Output = Result<bool, StoreFailed>> + Send;
 }
 
 struct PayoutDay<'a, R> {
@@ -234,7 +236,9 @@ where
         if control.stops_every_merchant() {
             return Ok(SettlementRun::PayoutsStopped);
         }
-        if self.store.merchants_due(day, zone).await?.is_empty() {
+        if self.store.merchants_due(day, zone).await?.is_empty()
+            && !self.store.a_merchant_is_held().await?
+        {
             self.store.only_these_wait(&[]).await?;
             return Ok(SettlementRun::NothingToPay);
         }
@@ -243,6 +247,9 @@ where
         }
         let due = self.store.merchants_due(day, zone).await?;
         self.store.only_these_wait(&due).await?;
+        if due.is_empty() {
+            return Ok(SettlementRun::NothingToPay);
+        }
         let today = PayoutDay {
             day,
             zone,

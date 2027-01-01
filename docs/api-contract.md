@@ -75,14 +75,12 @@ The two endpoints under `/banking/firmbanking/recharge` are the charge and the r
 | event-flow-service | GET | `/flows/{flowType}/{flowId}` |
 | membership-service | GET | `/memberships` |
 | membership-service | GET | `/memberships/address/{addressName}` |
-| membership-service | GET | `/memberships/members-of-before/bank-account-checks` |
 | membership-service | GET | `/memberships/merchants` |
 | membership-service | GET | `/memberships/pending-accounts` |
 | membership-service | GET | `/memberships/{membershipId}` |
 | membership-service | GET | `/memberships/{membershipId}/changes` |
 | membership-service | GET | `/memberships/{membershipId}/name` |
 | membership-service | POST | `/memberships` |
-| membership-service | POST | `/memberships/members-of-before/bank-account-checks` |
 | membership-service | POST | `/memberships/pending-accounts/{membershipId}/check-again` |
 | membership-service | PUT | `/memberships/{membershipId}` |
 | membership-service | PUT | `/memberships/{membershipId}/confirmed-bank-account` |
@@ -1290,36 +1288,6 @@ Response body: `list of object`
 | `[].name` | `string` |
 | `[].valid` | `boolean` |
 
-### GET `/memberships/members-of-before/bank-account-checks`
-
-`GET /memberships/members-of-before/bank-account-checks` counts what [the check of the members of before](runbooks/members-of-before.md) would turn off, and writes nothing. Only a staff member of `X-JayPay-Staff` may send it, and anyone else gets 403 `STAFF_NOT_NAMED`. The gateway routes it and the `POST` for an admin only. It reads the valid members after the id `after` in the order of their id, `size` of them, 50 unless sent and 200 at most, and 400 `INVALID_QUEUE_PAGE` refuses another `after` or `size`. For each it asks banking-service for the current account, [`GET /banking/account/{membershipId}`](#get-bankingaccountmembershipid), and the bank about that account, [`POST /banking/info`](#post-bankinginfo). `confirmed` counts the members whose account the bank confirms, `withoutABankAccount` the ones with no current account, which is 404 `BANK_ACCOUNT_NOT_FOUND` or an account whose `linkedStatusIsValid` is false, `refusedByTheBank` the ones whose account the bank refuses, and `notAnswered` the ones banking-service or the bank did not answer about, with an answer of another status, with a 200 that does not say `linkedStatusIsValid` or says true without an account number, or with a refusal code this release does not know. `members` names every member that is not confirmed with its `finding`, and `valid` true. `turnedOff` and `validAgain` are 0. `nextAfter` is the id to send as `after` for the next page, and null after the last one. Decision [0287](decisions/archive/0.23.0/0287-staff-check-the-members-of-before-against-the-bank-page-by-page.md).
-
-Query parameters:
-
-| Name | Type | Required |
-| --- | --- | --- |
-| `after` | `int64` | no |
-| `size` | `int32` | no |
-
-Request body: none
-
-Response body: `object`
-
-| Field | Type |
-| --- | --- |
-| `checked` | `integer` |
-| `confirmed` | `integer` |
-| `withoutABankAccount` | `integer` |
-| `refusedByTheBank` | `integer` |
-| `notAnswered` | `integer` |
-| `turnedOff` | `integer` |
-| `validAgain` | `integer` |
-| `members` | `array of object` |
-| `members[].membershipId` | `string` |
-| `members[].finding` | `one of NO_BANK_ACCOUNT, NO_SUCH_ACCOUNT, ACCOUNT_SUSPENDED, HOLDER_MISMATCH, COMPANY_ACCOUNT, NOT_ANSWERED` |
-| `members[].valid` | `boolean` |
-| `nextAfter` | `string or null` |
-
 ### GET `/memberships/merchants`
 
 `GET /memberships/merchants` returns the id, the name and the corporate flag of the valid corporate members, a page at a time.
@@ -1468,42 +1436,6 @@ Response body: `object`
 | `membershipId` | `string` |
 | `name` | `string` |
 | `valid` | `boolean` |
-
-### POST `/memberships/members-of-before/bank-account-checks`
-
-`POST /memberships/members-of-before/bank-account-checks` checks a page as [the `GET`](#get-membershipsmembers-of-beforebank-account-checks) does, with `after` and `size` in the query, and turns off every member it finds without a current account or with an account the bank refuses. It needs the staff member of `X-JayPay-Staff`, `reasonCode`, `reason` and an optional `reference`: 403 `STAFF_NOT_NAMED`, 400 `REVIEW_REASON_REQUIRED` and 400 `REVIEW_REASON_CODE_UNKNOWN` refuse it before anything is asked. One transaction sets `is_valid` false for a member that is valid and writes its `VALID` row of `membership_change` by `STAFF`, whose reason is the finding, a colon and the reason of the request. A member that is not valid any more, because another request turned it off, gets no row. A member that was not answered about stays valid. After it turned a member off, the request asks about that member once more, and when the bank confirms its account now, because the member registered one meanwhile, it turns the member on again with a second row whose reason begins with `BANK_ACCOUNT_CONFIRMED_ON_THE_SECOND_CHECK`. `turnedOff` counts the members the request turned off, `validAgain` the ones of them it turned on again, and `valid` of a member is the flag after the request. The same request again, or from the start, changes nothing more. It touches no wallet, see [the runbook](runbooks/members-of-before.md) for when to run it.
-
-Query parameters:
-
-| Name | Type | Required |
-| --- | --- | --- |
-| `after` | `int64` | no |
-| `size` | `int32` | no |
-
-Request body: `object`
-
-| Field | Type |
-| --- | --- |
-| `reason` | `string` |
-| `reasonCode` | `one of SYSTEM_FAULT, CONFIRMED_WITH_THE_OTHER_SIDE, CUSTOMER_REQUEST, OTHER` |
-| `reference` | `string` |
-
-Response body: `object`
-
-| Field | Type |
-| --- | --- |
-| `checked` | `integer` |
-| `confirmed` | `integer` |
-| `withoutABankAccount` | `integer` |
-| `refusedByTheBank` | `integer` |
-| `notAnswered` | `integer` |
-| `turnedOff` | `integer` |
-| `validAgain` | `integer` |
-| `members` | `array of object` |
-| `members[].membershipId` | `string` |
-| `members[].finding` | `one of NO_BANK_ACCOUNT, NO_SUCH_ACCOUNT, ACCOUNT_SUSPENDED, HOLDER_MISMATCH, COMPANY_ACCOUNT, NOT_ANSWERED` |
-| `members[].valid` | `boolean` |
-| `nextAfter` | `string or null` |
 
 ### POST `/memberships/pending-accounts/{membershipId}/check-again`
 
@@ -4975,7 +4907,7 @@ A merchant asks for the payment of one order from its own server, sends the memb
 - `DELETE /merchants/{merchantId}/api-keys/{keyId}` revokes a key and answers it with `revokedAt`. Sent again, it answers the same time. A key of another merchant or an unknown `keyId` answers 404 `API_KEY_NOT_FOUND`. The next request with a revoked key is refused, because each request reads the key.
 - Creating and revoking a key write a row to `merchant_api_key_change` in the same transaction, with the key id and `ISSUED` or `REVOKED`, never the key or its hash, and a trigger refuses every update and delete of the rows. A request of the customer site is recorded as `MEMBER`. Every other request sends `reasonCode`, `reason` and an optional `reference` as JSON and the staff member in `X-JayPay-Staff`, and is refused with 400 `REVIEW_REASON_REQUIRED` or `REVIEW_REASON_CODE_UNKNOWN` or 403 `STAFF_NOT_NAMED` without them. A key revoked again writes no row. `GET /merchants/{merchantId}/api-key-changes` lists the rows newest first, a page at a time, and reads the request as the reads below do, naming the staff member only to the admin console. Decision [0069](decisions/archive/0.14.0/0069-who-changed-a-member-an-api-key-or-a-bank-account-is-recorded.md).
 - The three answer 403 `NOT_YOUR_MEMBERSHIP` when a request of the customer site names another member than the one signed in, and a request without the mark of the site passes, the rule of `GET /payment/history/{membershipId}`.
-- `POST /checkout/sessions` and `GET /checkout/sessions/{sessionId}` take the key as `Authorization: Bearer <key>`, which needs the scope `CHECKOUT`. A request without one, with one that is malformed, unknown or revoked, or with more than one `Authorization` header answers 401 `INVALID_API_KEY`, the same for each. The key and its hash are in no log line, span or error body: the log names a key by its `keyId`.
+- `POST /checkout/sessions` and `GET /checkout/sessions/{sessionId}` take the key as `Authorization: Bearer <key>`, which needs the scope `CHECKOUT`. A request without one, with one that is malformed, unknown or revoked, or with more than one `Authorization` header answers 401 `INVALID_API_KEY`, the same for each. `POST` checks the key again in the transaction that stores the session and holds its row until the end, so a key whose revocation is committed opens no session and is answered none, also for an order sent again. A session stored before the revocation stays. The key and its hash are in no log line, span or error body: the log names a key by its `keyId`.
 - `POST /checkout/sessions` takes `orderId`, 1 to 64 letters, digits, `-` or `_`, `amount`, a whole number of won from 1 to 10000000 as in `POST /payment/request`, `orderName`, 1 to 100 characters, and `returnUrl`, and stores a row of `checkout_session` that expires 15 minutes later. Its `sessionId` is `cs_` and 32 hex digits from 16 random bytes. `returnUrl` is at most 2048 printable ASCII characters and starts with `https://` and a host, or with `http://localhost` or `http://127.0.0.1`, each with or without a port, for development. Anything else, and a URL with a user name before the host or a backslash, answers 400 `INVALID_RETURN_URL`. The other fields answer 400 `INVALID_ORDER_ID`, `INVALID_AMOUNT` and `INVALID_ORDER_NAME`.
 - A merchant has one session for an `orderId`, through `INSERT ... ON CONFLICT (merchant_id, order_id) DO NOTHING`. The same `orderId` with the same `amount`, `orderName` and `returnUrl` answers the first session as it is now, whatever its status, and with any of them different 409 `ORDER_ID_REUSED`. A session that expired is answered as it is, with the status `EXPIRED`, or `PAID` when a payment took it before it expired, so the same order never opens a second session, and the merchant opens a new one under another `orderId`. Two merchants may use the same `orderId`.
 - A merchant that is switched off answers 400 `MERCHANT_SUSPENDED` and gets no session, as it gets no payment. A member that was not [admitted](#put-merchantsmerchantidadmission) answers 400 `INVALID_MERCHANT` and gets no session, as it gets no payment, also with a key it still holds.

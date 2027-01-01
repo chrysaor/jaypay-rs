@@ -24,7 +24,7 @@ flowchart LR
 - データベース所有者の関数 `request_payout_batch_limit` と `approve_payout_batch_limit` を使う申請者と承認者は、それぞれ異なる個人用データベースログインを使います。マイグレーションはこれらの関数の実行権限を新たに付与しません。
 - **人が行うお金の操作**: 人、理由、証拠とともに保存され、金額が一定以上なら二人目を待ちます。
 - **データ**: 現在のデプロイ設定では Vault の鍵で会員のメールアドレスを封印します。AWS 移行のオフライン検証では、別途注入した鍵を既存のサービスが作成した独立した検証データで確認してから、データベースに接続します。クラスター外のデータベースには、証明書を検証する TLS で接続します。
-- **秘密の値**: デプロイ設定では環境変数で受け取り、値を Git に保存しません。AWS では External Secrets Operator が Secrets Manager から埋めます。明示的に有効化する会員鍵の供給元は Kubernetes API で指定された不変の Secret 一つを読み、データベースに接続する前に承認済みの UID と元の書き込み処理が作成した検証データを確認します。[0328](../../decisions/0328-membership-reads-one-named-key-at-startup.md) を参照してください。
+- **秘密の値**: デプロイ設定では環境変数で受け取り、値を Git に保存しません。AWS では External Secrets Operator が Secrets Manager から埋めます。明示的に有効化する会員鍵の供給元は Kubernetes API で指定された不変の Secret 一つを読み、データベースに接続する前に承認済みの UID と元の書き込み処理が作成した検証データを確認します。[0330](../../decisions/0330-membership-reads-one-named-key-at-startup.md) を参照してください。
 - **Pod**: root でない数値のユーザー、権限昇格なし、digest で固定したイメージ、メモリの上限。API サーバーが三つの規則を確認します。規則に反した pod を AWS の環境では拒否し、ローカルクラスターでは警告します。
 - **イメージ**: このリポジトリのイメージが `release.yml` の署名した出所の証明を持つかを Kyverno が確認します。AWS の環境では証明のない pod を拒否し、ローカルクラスターでは警告します。
 - **サプライチェーン**: CodeQL、ファイルとイメージに対する Trivy、gitleaks、依存のレビュー、cargo-deny、npm パッケージの規則、workflow に対する zizmor。Dependabot は新しいリリースを 5 日待ちます。リリース済みのイメージは毎日スキャンし直します。

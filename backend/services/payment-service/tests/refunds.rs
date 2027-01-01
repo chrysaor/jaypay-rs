@@ -1917,9 +1917,6 @@ async fn a_refunded_amount_the_ledger_does_not_hold_holds_the_payouts_of_that_me
         .await
         .unwrap();
     service.settle().await;
-    assert_eq!(service.status_of(paid.payment_id).await, "PAID");
-    assert_eq!(mismatches(&service).await, json!([]));
-    service.settle().await;
 
     assert_eq!(service.status_of(paid.payment_id).await, "SETTLED");
     assert_eq!(succeeded_transfers(&service), ["5850 SUCCEEDED"]);
