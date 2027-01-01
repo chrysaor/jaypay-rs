@@ -23,7 +23,7 @@ Current.
 - Only a direct, verified banking-service request to money-service can ask for the grant of a batch or present what the bank did with it. The guard strips the credential and keeps the verified identities inside the request. Gateway and declared identities have no such proof.
 - The database owner functions `request_payout_limit` and `approve_payout_limit`, and `request_payout_batch_limit` and `approve_payout_batch_limit` for the batches, require distinct individual database logins for the request and its approval. The migration grants no new execute permissions.
 - **Actions on money by a person**: stored with the person, the reason and the proof, and above an amount they wait for a second person.
-- **Data**: the email of a member is sealed with a key from Vault. A database outside the cluster is reached over TLS with a checked certificate.
+- **Data**: the email of a member is sealed with a key from Vault in the deployment configurations. The offline AWS rehearsal verifies a separately injected key against an independent fixture from the original writer before opening the database. A database outside the cluster is reached over TLS with a checked certificate.
 - **Secrets**: from environment variables only, never from git. On AWS, External Secrets Operator fills them from Secrets Manager.
 - **Pods**: a numeric user that is not root, no privilege escalation, an image pinned by digest and a memory limit. The API server checks the three rules. It refuses a pod that breaks one in the environments on AWS and warns on the local cluster.
 - **Images**: Kyverno checks that an image of this repository carries the provenance that `release.yml` signed. It refuses a pod without it in the environments on AWS and warns on the local cluster.

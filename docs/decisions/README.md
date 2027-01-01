@@ -8,6 +8,7 @@ Unreleased decisions stay here until their release ships. The release column nam
 
 | # | Decision | Release | Status | Evidence |
 | --- | --- | --- | --- | --- |
+| [0326](0326-membership-verifies-the-injected-key-before-starting.md) | Membership verifies the injected key before starting | 0.24.0 (unreleased) | proposed | [#1232](https://github.com/chrysaor/jaypay-rs/issues/1232) |
 | [0325](0325-a-merchant-is-paid-by-batch-and-in-no-other-way.md) | A merchant is paid by batch and in no other way | 0.23.0 (unreleased) | accepted | [#1073](https://github.com/chrysaor/jaypay-rs/issues/1073) |
 | [0324](0324-the-value-files-switch-the-payouts-by-batch-on.md) | The value files switch the payouts by batch on | 0.23.0 (unreleased) | accepted | [#1073](https://github.com/chrysaor/jaypay-rs/issues/1073) |
 | [0323](0323-the-sender-of-one-payout-for-each-payment-is-deleted.md) | The sender of one payout for each payment is deleted | 0.23.0 (unreleased) | accepted | [#1073](https://github.com/chrysaor/jaypay-rs/issues/1073) |

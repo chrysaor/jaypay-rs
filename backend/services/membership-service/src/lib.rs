@@ -2,7 +2,7 @@ pub mod adapter;
 pub mod application;
 pub mod domain;
 
-use std::{error::Error, sync::Arc, time::Duration};
+use std::{env, error::Error, sync::Arc, time::Duration};
 
 use axum::Router;
 use jaypay_common::{
@@ -59,19 +59,52 @@ impl VaultSettings {
     }
 }
 
+async fn membership_cipher(metrics: &Metrics) -> Result<Aes, Box<dyn Error>> {
+    const KEY: &str = "MEMBERSHIP_ENCRYPTION_KEY";
+    const ENVIRONMENT: &str = "MEMBERSHIP_KEY_ENVIRONMENT";
+    const FIXTURE: &str = "MEMBERSHIP_KEY_FIXTURE";
+    let present = |name| env::var_os(name).is_some();
+    match env::var("MEMBERSHIP_KEY_SOURCE").as_deref() {
+        Ok("aws") if !present("VAULT_ADDR") && !present("VAULT_TOKEN") => Ok(Aes::verified(
+            &config::required(KEY)?,
+            &config::required(ENVIRONMENT)?,
+            &config::required(FIXTURE)?,
+        )?),
+        Ok("vault") | Err(env::VarError::NotPresent)
+            if ![KEY, ENVIRONMENT, FIXTURE].into_iter().any(present) =>
+        {
+            let vault = VaultSettings::from_env()?;
+            vault_cipher(&vault, metrics.clone(), REQUEST_TIMEOUT).await
+        }
+        _ => Err("invalid or conflicting membership key sources".into()),
+    }
+}
+
+async fn vault_cipher(
+    vault: &VaultSettings,
+    metrics: Metrics,
+    request_timeout: Duration,
+) -> Result<Aes, Box<dyn Error>> {
+    if vault.token.trim().is_empty() {
+        return Err("VAULT_TOKEN must not be empty".into());
+    }
+    let client = HttpClient::new(NAME, metrics, request_timeout)?;
+    let key = read_key_within(&client, vault, START_WAIT).await?;
+    Ok(Aes::new(&key)?)
+}
+
 pub async fn app(metrics: Metrics) -> Result<App, Box<dyn Error>> {
     let accounts = AccountSettings::from_env()?;
-    let vault = VaultSettings::from_env()?;
+    let cipher = membership_cipher(&metrics).await?;
     let database = Database::from_env(&metrics).await?;
     database.migrate(migrations()).await?;
-    let memberships = memberships(
+    let memberships = memberships_with_cipher(
         database.clone(),
         accounts,
-        vault,
+        cipher,
         metrics.clone(),
         REQUEST_TIMEOUT,
-    )
-    .await?;
+    )?;
     let memberships = Arc::new(memberships);
     let members_of_before = members_of_before(
         database.clone(),
@@ -97,11 +130,21 @@ pub async fn memberships(
     metrics: Metrics,
     request_timeout: Duration,
 ) -> Result<Memberships, Box<dyn Error>> {
+    let cipher = vault_cipher(&vault, metrics.clone(), request_timeout).await?;
+    memberships_with_cipher(database, accounts, cipher, metrics, request_timeout)
+}
+
+pub fn memberships_with_cipher(
+    database: Database,
+    accounts: AccountSettings,
+    cipher: Aes,
+    metrics: Metrics,
+    request_timeout: Duration,
+) -> Result<Memberships, Box<dyn Error>> {
     let client = HttpClient::new(NAME, metrics, request_timeout)?;
-    let key = read_key_within(&client, &vault, START_WAIT).await?;
     Ok(MembershipService::new(
         PgMembers::new(database),
-        Aes::new(&key)?,
+        cipher,
         Keycloak::new(client, accounts),
     ))
 }
