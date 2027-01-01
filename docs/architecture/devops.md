@@ -78,9 +78,9 @@ An opt-in experiment can reuse verified dependency layers for native amd64 Smoke
 | 0.20.0 | Kyverno checks the provenance of an image when a pod is created, and the environment repository refuses a pod that breaks a pod rule | [0154](../decisions/archive/0.20.0/0154-kyverno-checks-the-provenance-of-the-images-of-this-repository-at-admission.md), [0165](../decisions/archive/0.20.0/0165-the-environment-repository-refuses-a-pod-that-breaks-a-pod-rule-and-this-repository-warns.md) |
 | 0.24.0 (unreleased) | The candidate reuses the gate of its push and the scanned amd64 images for smoke | [0188](../decisions/0188-release-candidates-use-the-gate-of-the-same-push.md) |
 | 0.21.0 | The migrations of money-service run in Jobs before its Deployment | [0196](../decisions/archive/0.21.0/0196-money-service-migrates-in-a-job-before-it-starts-and-refuses-to-start-with-too-much.md) |
-| 0.23.0 (unreleased) | One long-lived branch, `main`, and a release is tagged on the tip of its own branch | [0246](../decisions/0246-release-flow-with-one-main-branch.md) |
-| 0.23.0 (unreleased) | A release holds the list of its digests, and `prod` takes only a locked release | [0247](../decisions/0247-a-release-is-the-list-of-digests-its-tag-names.md) |
-| 0.23.0 (unreleased) | A pull request tests the crates it affects, and `main` tests all | [0294](../decisions/0294-a-pull-request-tests-the-services-it-affects-and-main-tests-all.md) |
+| 0.23.0 | One long-lived branch, `main`, and a release is tagged on the tip of its own branch | [0246](../decisions/0246-release-flow-with-one-main-branch.md) |
+| 0.23.0 | A release holds the list of its digests, and `prod` takes only a locked release | [0247](../decisions/0247-a-release-is-the-list-of-digests-its-tag-names.md) |
+| 0.23.0 | A pull request tests the crates it affects, and `main` tests all | [0294](../decisions/0294-a-pull-request-tests-the-services-it-affects-and-main-tests-all.md) |
 
 ## Next Steps
 

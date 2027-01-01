@@ -78,9 +78,9 @@ flowchart LR
 | 0.20.0 | pod를 만들 때 Kyverno가 이미지의 출처 증명을 확인하고, 환경 저장소가 규칙을 어긴 pod를 거절 | [0154](../../decisions/archive/0.20.0/0154-kyverno-checks-the-provenance-of-the-images-of-this-repository-at-admission.md), [0165](../../decisions/archive/0.20.0/0165-the-environment-repository-refuses-a-pod-that-breaks-a-pod-rule-and-this-repository-warns.md) |
 | 0.24.0 (unreleased) | 같은 푸시의 검증 결과를 사용하고 스캔한 amd64 이미지로 smoke 시험을 실행합니다 | [0188](../../decisions/0188-release-candidates-use-the-gate-of-the-same-push.md) |
 | 0.21.0 | money-service의 마이그레이션이 Deployment보다 먼저 Job에서 실행됨 | [0196](../../decisions/archive/0.21.0/0196-money-service-migrates-in-a-job-before-it-starts-and-refuses-to-start-with-too-much.md) |
-| 0.23.0 (unreleased) | 장기 브랜치는 `main` 하나이고, 릴리스는 자기 브랜치의 끝에 태그를 붙임 | [0246](../../decisions/0246-release-flow-with-one-main-branch.md) |
-| 0.23.0 (unreleased) | 릴리스에 digest 목록을 붙이고, `prod`는 잠긴 릴리스만 받음 | [0247](../../decisions/0247-a-release-is-the-list-of-digests-its-tag-names.md) |
-| 0.23.0 (unreleased) | pull request는 영향받는 crate를 테스트하고 `main`은 모두 테스트 | [0294](../../decisions/0294-a-pull-request-tests-the-services-it-affects-and-main-tests-all.md) |
+| 0.23.0 | 장기 브랜치는 `main` 하나이고, 릴리스는 자기 브랜치의 끝에 태그를 붙임 | [0246](../../decisions/0246-release-flow-with-one-main-branch.md) |
+| 0.23.0 | 릴리스에 digest 목록을 붙이고, `prod`는 잠긴 릴리스만 받음 | [0247](../../decisions/0247-a-release-is-the-list-of-digests-its-tag-names.md) |
+| 0.23.0 | pull request는 영향받는 crate를 테스트하고 `main`은 모두 테스트 | [0294](../../decisions/0294-a-pull-request-tests-the-services-it-affects-and-main-tests-all.md) |
 
 ## 다음 단계
 
