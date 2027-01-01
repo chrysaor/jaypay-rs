@@ -467,6 +467,9 @@ On the listener `settlement`, port 8097:
 | `GET /api/payment/settlement/payout-stop/merchants` | payout-stop | settlement-viewer |
 | `POST /api/payment/settlement/payout-stop` | payout-stop | settlement-manager |
 | `POST /api/payment/settlement/payout-stop/lift` | payout-stop | settlement-manager |
+| `GET /api/payment/settlement/payout-limits` | payout-limits | settlement-viewer |
+| `GET /api/payment/settlement/payout-limits/changes` | payout-limits | settlement-viewer |
+| `POST /api/payment/settlement/payout-limits` | payout-limits | settlement-manager |
 | `GET /api/payment/settlement/payout-authority` | payout-stop | settlement-admin |
 | `POST /api/payment/settlement/payout-authority/adoption` | payout-stop | settlement-admin |
 | `GET /api/payment/settlement/payouts/export`, `unpaid-payments/export`, `merchant-reconciliation/export`, `approvals/export`, `refunds/export`, `negative-balances/export`, `webhook-deliveries/export` | the view of the list | settlement-operator |
@@ -491,6 +494,7 @@ On the listener `developers`, port 8099:
 | merchant-reconciliation | finance, merchant-operations, risk |
 | reconciliation-schedule | finance |
 | payout-stop | finance, risk |
+| payout-limits | finance, risk |
 | approvals | finance, merchant-operations, risk |
 | refunds | finance, merchant-operations, risk |
 | webhook-deliveries | merchant-operations |

@@ -1,16 +1,19 @@
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeSet, VecDeque},
+    io,
     ops::Deref,
+    pin::Pin,
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, Ordering},
     },
+    task::{Context, Poll},
     time::Duration,
 };
 
 use axum::{
     Json,
-    body::{Body, to_bytes},
+    body::{Body, Bytes, to_bytes},
     extract::{Request, State},
     http::StatusCode,
     middleware::Next,
@@ -22,6 +25,7 @@ use tokio::{sync::Semaphore, time::sleep};
 const RECORDS: &str = "/ledger/payment-records";
 const REFUNDS: &str = "/ledger/refund-records";
 const ENTRIES: &str = "/ledger/payment-entries";
+const LIMITS: &str = "/ledger/payout-limits/";
 
 pub type AnswerRule = Arc<dyn Fn(&mut Value) + Send + Sync>;
 pub type PageRule = Arc<dyn Fn(&str, &mut Value) -> Option<StatusCode> + Send + Sync>;
@@ -79,8 +83,62 @@ pub struct Questions {
     rule: Arc<Mutex<Option<AnswerRule>>>,
 }
 
+pub enum LimitFault {
+    AnswersInstead(StatusCode, Value),
+    LosesItsAnswer,
+}
+
+#[derive(Clone, Default)]
+pub struct LimitCalls {
+    called: Arc<Mutex<Vec<(String, Value)>>>,
+    faults: Arc<Mutex<VecDeque<LimitFault>>>,
+}
+
+struct CutOff;
+
+impl hyper::body::Body for CutOff {
+    type Data = Bytes;
+    type Error = io::Error;
+
+    fn poll_frame(
+        self: Pin<&mut Self>,
+        _: &mut Context<'_>,
+    ) -> Poll<Option<Result<hyper::body::Frame<Bytes>, io::Error>>> {
+        Poll::Ready(Some(Err(io::ErrorKind::ConnectionReset.into())))
+    }
+}
+
+impl LimitCalls {
+    pub fn called(&self) -> Vec<(String, Value)> {
+        std::mem::take(&mut self.called.lock().unwrap())
+    }
+
+    pub fn the_next(&self, fault: LimitFault) {
+        self.faults.lock().unwrap().push_back(fault);
+    }
+
+    async fn answer(&self, request: Request, next: Next) -> Response {
+        let (parts, body) = request.into_parts();
+        let sent = to_bytes(body, usize::MAX).await.unwrap();
+        self.called.lock().unwrap().push((
+            format!("{} {}", parts.method, parts.uri),
+            serde_json::from_slice(&sent).unwrap_or(Value::Null),
+        ));
+        let fault = self.faults.lock().unwrap().pop_front();
+        if let Some(LimitFault::AnswersInstead(status, answer)) = fault {
+            return (status, Json(answer)).into_response();
+        }
+        let answer = next.run(Request::from_parts(parts, Body::from(sent))).await;
+        match fault {
+            Some(_) => Response::new(Body::new(CutOff)),
+            None => answer,
+        }
+    }
+}
+
 #[derive(Clone, Default)]
 pub struct Faults {
+    pub limits: LimitCalls,
     payments: Questions,
     pub refunds: Questions,
     pub page_answered: Gate,
@@ -227,6 +285,9 @@ pub async fn with_faults(State(faults): State<Faults>, request: Request, next: N
     }
     if request.uri().path() == REFUNDS {
         return faults.refunds.answer(request, next, refunds_named).await;
+    }
+    if request.uri().path().starts_with(LIMITS) {
+        return faults.limits.answer(request, next).await;
     }
     if request.uri().path() == ENTRIES {
         return faults.entries(request, next).await;

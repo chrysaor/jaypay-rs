@@ -22,6 +22,7 @@ mod payment_method;
 pub mod payout_batch;
 pub mod payout_check;
 pub mod payout_day;
+pub mod payout_limit;
 pub mod payout_progress;
 pub mod refund_check;
 pub mod report;
