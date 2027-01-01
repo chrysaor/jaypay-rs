@@ -1236,7 +1236,7 @@ async fn each_run_of_the_job_counts_its_outcome_and_a_run_the_store_stops_counts
         &service.settlement,
         &service.database,
         support::batches::tokyo(),
-        &service.gauges,
+        service.payout_runs.clone(),
         Pace::default(),
     );
     let turn = || async {

@@ -133,6 +133,59 @@ fn the_use_cases_of_settlement_name_no_port_of_the_members_the_webhooks_and_the_
     }
 }
 
+const SETTLEMENT_WEB: [(&str, &[&str]); 4] = [
+    ("adapter/web/payout_authority.rs", &["routes"]),
+    ("adapter/web/payout_limits.rs", &["routes"]),
+    ("adapter/web/payout_progress.rs", &[]),
+    (
+        "adapter/web/settlement.rs",
+        &["payable", "payouts_of", "reconciliation_of", "settle_again"],
+    ),
+];
+
+const THE_PAYMENTS_IN_THE_WEB: [&str; 3] = ["PaymentUseCases", "Served", "Web"];
+
+fn items(source: &str) -> Vec<String> {
+    let mut items: Vec<String> = Vec::new();
+    for line in source.lines() {
+        let starts = line.starts_with(|letter: char| letter.is_ascii_lowercase())
+            && !line.starts_with("where");
+        match items.last_mut() {
+            Some(item) if !starts => {
+                item.push('\n');
+                item.push_str(line);
+            }
+            _ => items.push(line.to_owned()),
+        }
+    }
+    items
+}
+
+fn named(item: &str) -> &str {
+    let first = item.lines().next().unwrap();
+    first
+        .split_once("fn ")
+        .map_or(first, |(_, after)| after.split(['<', '(']).next().unwrap())
+}
+
+#[test]
+fn the_web_of_settlement_calls_the_payments_only_where_it_is_listed() {
+    for (file, listed) in SETTLEMENT_WEB {
+        let text = source(file);
+        let mut reaching: Vec<String> = items(&text)
+            .iter()
+            .filter(|item| !item.starts_with("use "))
+            .filter(|item| {
+                item.split(|letter: char| !letter.is_alphanumeric() && letter != '_')
+                    .any(|word| THE_PAYMENTS_IN_THE_WEB.contains(&word))
+            })
+            .map(|item| named(item).to_owned())
+            .collect();
+        reaching.sort();
+        assert_eq!(reaching, listed, "{file}");
+    }
+}
+
 #[test]
 fn the_reason_of_an_action_of_staff_is_read_by_the_one_reader_of_jaypay_common() {
     for file in ["adapter/web.rs", "adapter/approvals.rs"] {
@@ -236,6 +289,7 @@ const BOUNDARIES: [Boundary; 4] = [
             &[
                 A_ROW,
                 "approved_at",
+                "close_acknowledged_at",
                 "close_requested_at",
                 "currency",
                 "fee",
@@ -624,6 +678,18 @@ fn a_write_over_a_boundary_is_found_however_it_is_spelled() {
             "payment",
         ),
         (
+            "a line after a comment",
+            PAYMENTS,
+            r#"sqlx::query("-- the write\nUPDATE payment SET payout_owed = 1")"#,
+            "payment",
+        ),
+        (
+            "a comment that a carriage return ends",
+            PAYMENTS,
+            r#"sqlx::query("-- the write\rUPDATE payment SET payout_owed = 1")"#,
+            "payment",
+        ),
+        (
             "columns set together",
             REFUNDS,
             r#"sqlx::query("UPDATE payment SET (refund_count, payout_fee) = (1, 2)")"#,
@@ -914,6 +980,11 @@ fn a_write_that_cannot_be_read_whole_is_reported_and_not_passed_over() {
         r#""INSERT INTO payment SELECT * FROM payment""#,
         r#""INSERT INTO payment ({columns}) VALUES (1)""#,
         r#""TRUNCATE ""#,
+        r#""TRUNCATE payment CASCADE""#,
+        r#""TRUNCATE TABLE payment_sweep, payment RESTART IDENTITY CASCADE""#,
+        r#"sqlx::query(concat!(include_str!("one.sql")))"#,
+        r#"sqlx::query(concat!("SELECT 1; ", include_str!("one.sql")))"#,
+        r#"sqlx::query(concat!("SELECT 1; ", stringify!(more)))"#,
         r#""MERGE INTO ""#,
         r#""MERGE INTO payment USING given ON true WHEN MATCHED THEN UPDATE SET payout_owed = 1""#,
         r#""MERGE INTO payment USING given ON true WHEN MATCHED THEN DELETE""#,
@@ -942,14 +1013,15 @@ fn a_write_that_cannot_be_read_whole_is_reported_and_not_passed_over() {
         r#"sqlx::query(include_str!("one.sql"))"#,
     ] {
         let found = written_by(&[(PAYMENTS, source)]);
-        assert_eq!(
-            found.unread.len(),
-            1,
-            "{source}: {:?} {:?}",
-            found.unread,
-            found.writes
+        assert!(!found.unread.is_empty(), "{source}: {:?}", found.writes);
+        assert!(
+            found
+                .unread
+                .iter()
+                .all(|unread| unread.starts_with(PAYMENTS)),
+            "{:?}",
+            found.unread
         );
-        assert!(found.unread[0].starts_with(PAYMENTS), "{:?}", found.unread);
     }
 }
 

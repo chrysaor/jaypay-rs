@@ -1805,6 +1805,10 @@ spec:
         - method: POST
           path:
             type: RegularExpression
+            value: /api/payment/payment/reviews/[0-9]+/acknowledge-paid-despite-close
+        - method: POST
+          path:
+            type: RegularExpression
             value: /api/payment/payment/ledger-findings/[0-9]+/accept
         - method: POST
           path:
@@ -2390,6 +2394,10 @@ spec:
           path:
             type: RegularExpression
             value: /api/payment/payment/reviews
+        - method: GET
+          path:
+            type: RegularExpression
+            value: /api/payment/payment/reviews/paid-despite-close
         - method: GET
           path:
             type: RegularExpression

@@ -7,6 +7,7 @@ Start with the [alert catalog](../alerts.md) for severity and routing. Search th
 | Symptom | Runbook |
 | --- | --- |
 | A top-up stalls or needs review | [Wallet top-ups](wallet-top-ups.md) · `OutboxMessageWaits`, `DeadlineOverdue`, `DeadlineFailed` |
+| A payment waits for a staff member | [Payments in review](payments-in-review.md) · `PaymentWaitsForAPerson` |
 | A payment, payout or refund differs from the ledger | [Compare entries](payments-against-the-ledger.md) · `PaymentsDifferFromTheLedger`, `FailedPaymentWasDebited`, `RefundDiffersFromTheLedger` |
 | A remittance differs from the ledger or its check stalls | [Remittances against the ledger](remittances-against-the-ledger.md) · `RemittancesDifferFromTheLedger`, `RemittancesNotCheckedAgainstTheLedger` |
 | A check must rest during work on the ledger, or run now | [Pause, resume or run a check](scheduled-jobs.md) · `JOB_PAUSED`, `JOB_RUNNING`, `JOB_NOT_PAUSED`, `PAUSE_TOO_LONG` |

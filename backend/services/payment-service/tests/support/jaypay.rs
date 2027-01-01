@@ -37,6 +37,7 @@ pub struct Ledger {
     pub debits_not_postable: HashSet<String>,
     pub debits_applied_then_not_postable: HashSet<String>,
     pub lose_next_debit_answer: HashSet<String>,
+    pub lose_next_void_answer: HashSet<String>,
     pub money_results: HashMap<String, String>,
     pub money_calls: Vec<String>,
     pub void_calls: Vec<String>,
@@ -68,6 +69,7 @@ pub struct Ledger {
     pub batch: Option<Value>,
     pub batches: HashMap<String, Value>,
     pub batches_silent: bool,
+    pub batches_asked: Vec<String>,
     pub batches_made: Vec<String>,
     pub batches_not_made: HashSet<String>,
     pub readiness_asked: Vec<Value>,
@@ -812,6 +814,9 @@ async fn void_decrease(State(jaypay): State<JayPay>, body: Bytes) -> Response {
             ledger.money_results.insert(request_id.clone(), voided.clone());
             voided
         });
+        if ledger.lose_next_void_answer.remove(&member) {
+            return respond(503, "{}");
+        }
         let outcome = match read(&Bytes::from(stored))["moneyChangingResultStatus"].as_i64() {
             Some(1) => "APPLIED",
             Some(2) => "FAILED",
@@ -1125,6 +1130,7 @@ async fn make_batch(State(jaypay): State<JayPay>, body: Bytes) -> Response {
     let asked = read(&body);
     let merchant = text(&asked["merchantId"]);
     jaypay.with(|ledger| {
+        ledger.batches_asked.push(merchant.clone());
         if ledger.ledger_silent.contains(&merchant) || ledger.batches_not_made.contains(&merchant) {
             return respond(503, r#"{"status":503}"#);
         }

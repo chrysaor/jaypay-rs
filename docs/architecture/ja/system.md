@@ -38,7 +38,7 @@ flowchart LR
 - **サービスの内部**: `domain` ← `application` ← `adapter`。`domain` は他の二つを取り込まず、`application` は port を通してのみ外とつながります。
 - **payment-service の内部**: 決済、加盟店、精算、元帳との照合が、一つのデータベースを共有する四つの境界です。テーブルごとに書き込む境界は一つで、`payment` と `merchant` は列ごとに持ち主がいます。決定 [0334](../../decisions/0334-each-table-of-payment-service-has-one-boundary-that-writes-it-and-a-test-reads-the-sql.md)。
 - **すべてのサービスの上限**: 同時に 64 リクエスト、接続プール 10、ロック待ち 1 秒、文の実行 10 秒。上限を超えたリクエストには 503 と `Retry-After` で答えます。
-- **サービスのプロセス**: wallet-service、remittance-service、payment-service は元帳との照合を二つ目のプロセスで動かします。同じイメージを `jobs` コマンドで起動したもので、接続プールは 2、リクエストを受けるポートはありません。別のサービスではありません。サービスのデータベース、マイグレーション、身元を共有し、照合に関するリクエストはすべてサービスが答えます。決定 [0267](../../decisions/archive/0.23.0/0267-the-checks-against-the-ledger-run-in-a-process-of-their-own.md)。money-service にもこのプロセスがあり、一括送金の決済を元帳に記録します。[0291](../../decisions/archive/0.23.0/0291-a-merchant-is-paid-once-a-banking-day-by-one-transfer-for-many-payments.md)。ジョブの一つは CronJob が起動します。毎時、money-query-service のイメージの pod が `forget-handled-recharges` を接続 1 本で一度だけ実行して終了し、CronJob のない環境ではサービス自身がそのジョブを起動します。決定 [0268](../../decisions/archive/0.23.0/0268-one-scheduled-job-is-started-by-a-cronjob-and-a-service-without-one-starts-it-itself.md)。
+- **サービスのプロセス**: wallet-service、remittance-service、payment-service は元帳との照合を二つ目のプロセスで動かします。同じイメージを `jobs` コマンドで起動したもので、接続プールは 2、リクエストを受けるポートはありません。別のサービスではありません。サービスのデータベース、マイグレーション、身元を共有し、照合に関するリクエストはすべてサービスが答えます。決定 [0267](../../decisions/archive/0.23.0/0267-the-checks-against-the-ledger-run-in-a-process-of-their-own.md)。money-service にもこのプロセスがあり、一括送金の決済を元帳に記録します。[0291](../../decisions/archive/0.23.0/0291-a-merchant-is-paid-once-a-banking-day-by-one-transfer-for-many-payments.md)。加盟店に支払うジョブは payment-service の中で動き、場所を一つに決めるまでは設定で二つ目のプロセスに移せます。[0336](../../decisions/0336-one-setting-says-which-process-pays-the-merchants-until-it-was-measured.md)。ジョブの一つは CronJob が起動します。毎時、money-query-service のイメージの pod が `forget-handled-recharges` を接続 1 本で一度だけ実行して終了し、CronJob のない環境ではサービス自身がそのジョブを起動します。決定 [0268](../../decisions/archive/0.23.0/0268-one-scheduled-job-is-started-by-a-cronjob-and-a-service-without-one-starts-it-itself.md)。
 
 ## 評価
 
@@ -76,6 +76,7 @@ flowchart LR
 | 0.16.0 | money-service が元帳になり、仕訳帳が基準になった | [0087](../../decisions/archive/0.16.0/0087-money-service-becomes-the-ledger-and-the-journal-is-the-authority.md) |
 | 0.17.0 | サービスが同時に 64 リクエストだけを処理し、残りを断る | [0125](../../decisions/archive/0.17.0/0125-a-service-works-on-64-requests-at-once-and-refuses-the-rest.md) |
 | 0.24.0 (unreleased) | payment-service のテーブルごとに書き込む境界が一つに決まった | [0334](../../decisions/0334-each-table-of-payment-service-has-one-boundary-that-writes-it-and-a-test-reads-the-sql.md) |
+| 0.24.0 (unreleased) | 両方の場所を計測するまで、payment-service のどのプロセスが加盟店に支払うかを設定で決める | [0336](../../decisions/0336-one-setting-says-which-process-pays-the-merchants-until-it-was-measured.md) |
 
 ## 次のステップ
 
