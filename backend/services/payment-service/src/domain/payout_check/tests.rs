@@ -1,10 +1,11 @@
 use super::*;
 use crate::domain::{
-    PaymentStatus, Price,
-    ledger_check::{CURRENCY, Debit},
+    Currency, PaymentStatus, Price,
+    ledger_check::Debit,
     payout_progress::{LatestBatch, PayoutRecords},
 };
 
+const CURRENCY: &str = Currency::Krw.as_str();
 const MERCHANT: &str = "8";
 const OWED: i64 = 9_700;
 const FEE: i64 = 300;

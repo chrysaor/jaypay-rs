@@ -8,13 +8,15 @@ use payment_service::{
         persistence::migrations,
     },
     domain::{
-        CustomerPayment, PaymentStatus, Price,
-        ledger_check::{CURRENCY, Debit, PaymentSeen},
+        Currency, CustomerPayment, PaymentStatus, Price,
+        ledger_check::{Debit, PaymentSeen},
         payout_progress::{MissingProof, NothingToPay, PayoutAmounts, PayoutProgress},
     },
 };
 use sqlx::{AssertSqlSafe, PgPool};
 use support::Postgres;
+
+const CURRENCY: &str = Currency::Krw.as_str();
 
 async fn migrated(postgres: &Postgres) -> PgPool {
     let database = postgres.database().await;

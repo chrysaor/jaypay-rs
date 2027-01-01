@@ -309,6 +309,10 @@ def gitops_boundaries(root, rendered_dir):
         if project.get("destinations") != [destination] or namespace in ("argocd", "*"):
             problems.append(f"{group}: AppProject {env} must allow only the configured workload namespace")
         spec = sets[0]["spec"]
+        if external and spec.get("syncPolicy") != {"applicationsSync": "create-update"}:
+            problems.append(f"{group}: ApplicationSet {env} must retain Applications when generator inputs disappear")
+        if not external and "syncPolicy" in spec:
+            problems.append(f"{group}: the local mirror must still remove Applications")
         generators = spec["generators"]
         if external:
             matrix = generators[0].get("matrix", {}) if len(generators) == 1 else {}
@@ -441,11 +445,15 @@ def platform_scope(root, rendered_dir):
         problems.append("gateway-metrics must select only the local gateway namespace before installation")
     for env, variant in [*PLATFORMS.items(), ("dev", "platform-external")]:
         manifests = network_policy.load(os.path.join(rendered_dir, variant + ".json"))
-        sets = [m["spec"]["template"]["spec"] for m in manifests if m["kind"] == "ApplicationSet"]
+        sets = [m["spec"] for m in manifests if m["kind"] == "ApplicationSet"]
         if len(sets) != 1:
             problems.append(f"{variant}: expected one platform ApplicationSet")
             continue
-        source = sets[0].get("sources", [{}])[0] if variant == "platform-external" else sets[0].get("source", {})
+        expected = {"applicationsSync": "create-update"} if variant == "platform-external" else None
+        if sets[0].get("syncPolicy") != expected:
+            problems.append(f"{variant}: unexpected platform ApplicationSet deletion policy")
+        template = sets[0]["template"]["spec"]
+        source = template.get("sources", [{}])[0] if variant == "platform-external" else template.get("source", {})
         if source.get("helm", {}).get("parameters") != [{"name": "clusterEnvironment", "value": env, "forceString": True}]:
             problems.append(f"{variant}: the platform ApplicationSet must pin clusterEnvironment to {env}")
         if variant == "platform-external":

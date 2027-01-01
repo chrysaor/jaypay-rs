@@ -1,5 +1,7 @@
 use super::*;
-use crate::domain::{FeeRate, payout_progress::PayoutProgress};
+use crate::domain::{Currency, FeeRate, payout_progress::PayoutProgress};
+
+const CURRENCY: &str = Currency::Krw.as_str();
 
 fn price(amount: i64) -> Price {
     Price::new(amount).unwrap()

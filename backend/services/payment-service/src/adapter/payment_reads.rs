@@ -3,8 +3,8 @@ use std::{collections::BTreeMap, fmt};
 use sqlx::{FromRow, PgPool};
 
 use crate::domain::{
-    PaymentStatus, PayoutStatus, Price,
-    ledger_check::{CURRENCY, Debit, PaymentSeen},
+    Currency, PaymentMethod, PaymentStatus, PayoutStatus, Price,
+    ledger_check::{Debit, PaymentSeen},
     payout_progress::{LatestBatch, PayoutAmounts, PayoutProgress, PayoutRecords},
 };
 
@@ -13,6 +13,7 @@ macro_rules! payments_where {
         concat!(
             "SELECT payment.payment_id, payment.payment_status, payment.request_membership_id::text AS payer, \
              payment.franchise_id::text AS merchant, payment.request_price, payment.fee, \
+             payment.payment_method, payment.currency, \
              (payment.payout_started_at IS NOT NULL OR payment.payment_status = 'SETTLED' OR attempts.made) AS payout_started, \
              payment.payout_posted_at IS NOT NULL AS payout_in_the_ledger, \
              coalesce(payment.payout_owed, payment.payout - payment.refunded_amount + payment.refunded_fee)::bigint AS payout_owed, \
@@ -75,6 +76,8 @@ struct Row {
     merchant: String,
     request_price: i64,
     fee: i64,
+    payment_method: String,
+    currency: String,
     payout_started: bool,
     payout_owed: i64,
     payout_offset: i64,
@@ -123,14 +126,23 @@ impl Row {
     }
 
     fn look(self) -> (i64, Look) {
+        (self.payment_id, self.seen())
+    }
+
+    fn seen(self) -> Look {
         let id = self.payment_id;
         let payout_records = self.payout_records();
-        let status = PaymentStatus::parse(&self.payment_status).ok_or_else(|| {
+        let not_known = |what: &str, value: &str| {
             Unreadable(format!(
-                "the payment {id} has the status {:?}, which this build does not know",
-                self.payment_status
+                "the payment {id} has the {what} {value:?}, which this build does not know"
             ))
-        });
+        };
+        let status = PaymentStatus::parse(&self.payment_status)
+            .ok_or_else(|| not_known("status", &self.payment_status))?;
+        PaymentMethod::parse(&self.payment_method)
+            .ok_or_else(|| not_known("method", &self.payment_method))?;
+        let currency =
+            Currency::parse(&self.currency).ok_or_else(|| not_known("currency", &self.currency))?;
         let debit = Price::new(self.request_price)
             .and_then(|price| {
                 Debit::new(
@@ -138,7 +150,7 @@ impl Row {
                     self.merchant,
                     price,
                     self.fee,
-                    CURRENCY.to_owned(),
+                    currency.as_str().to_owned(),
                 )
             })
             .ok_or_else(|| {
@@ -146,16 +158,13 @@ impl Row {
                     "the payment {id} has the price {} and the fee {}, which cannot be",
                     self.request_price, self.fee
                 ))
-            });
-        let look = status.and_then(|status| {
-            debit.map(|debit| PaymentSeen {
-                id,
-                status,
-                debit,
-                payout: PayoutProgress::read(status, &payout_records),
-            })
-        });
-        (id, look)
+            })?;
+        Ok(PaymentSeen {
+            id,
+            status,
+            debit,
+            payout: PayoutProgress::read(status, &payout_records),
+        })
     }
 }
 

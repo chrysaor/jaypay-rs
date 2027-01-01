@@ -15,15 +15,15 @@ use crate::{
     },
     domain::{
         Admission, AdmissionRequest, BankAccount, BankRefusal, BatchPayout, Bucket, BusinessNumber,
-        ChangedBy, Charge, CheckoutSession, CloseOutcome, CoveredPayment, ENROLLED,
+        ChangedBy, Charge, CheckoutSession, CloseOutcome, CoveredPayment, Currency, ENROLLED,
         ENROLLED_REASON, Equation, FeeRate, FirstPayoutAccount, IssuedKey, KeyAction, KeyChange,
         KeyDigest, MembershipId, Merchant, MerchantPayments, MerchantPayout, MerchantPayouts,
         MerchantReconciliation, MerchantStanding, MerchantStatus, Mismatch, NewPayment,
-        NewPayoutAccountNeeded, NewSession, OrderId, Payment, PaymentBooks, PaymentStatus, Payout,
-        PayoutAccountId, PayoutAttempt, PayoutStatus, Period, Price, QuoteDiscard, Reason,
-        ReceivedFilter, ReceivedPayment, ReconcileEvery, ReconcileSchedule, RecordedChange,
-        RepresentativeName, RequestId, ReturnUrl, ReturnWalkPlace, ReturnsTold, Sales,
-        ScheduleChange, SessionId, SettlementHold, StatisticsUnit, StoredMismatch, Term,
+        NewPayoutAccountNeeded, NewSession, OrderId, Payment, PaymentBooks, PaymentMethod,
+        PaymentStatus, Payout, PayoutAccountId, PayoutAttempt, PayoutStatus, Period, Price,
+        QuoteDiscard, Reason, ReceivedFilter, ReceivedPayment, ReconcileEvery, ReconcileSchedule,
+        RecordedChange, RepresentativeName, RequestId, ReturnUrl, ReturnWalkPlace, ReturnsTold,
+        Sales, ScheduleChange, SessionId, SettlementHold, StatisticsUnit, StoredMismatch, Term,
         TermChange, TimeZoneName, UnpaidOfReason, UnpaidPayment, UnpaidReason, WaitingAlike,
         ledger_check::cut, payout_batch::BatchOutcome, unpaid_by_reason,
     },
@@ -113,7 +113,8 @@ macro_rules! columns {
     () => {
         "payment_id, public_id, request_id, request_membership_id, franchise_id, request_price, fee_rate_basis_points, \
          fee, payout, payment_status, requested_at, approved_at, sweep_attempts, refunded_amount, \
-         refunded_fee, refund_count, payout_owed, payout_offset, payout_quote, payout_fee, order_id"
+         refunded_fee, refund_count, payout_owed, payout_offset, payout_quote, payout_fee, order_id, \
+         payment_method, currency"
     };
 }
 
@@ -320,7 +321,8 @@ macro_rules! refund_columns {
          requester, refund_status, refusal_reason, ledger_entry_key, requested_at, concluded_at, \
          sweep_attempts, after_payout, reference, approval_reason, ledger_defect_at, \
          (SELECT payment.order_id FROM payment WHERE payment.payment_id = refund.payment_id) AS order_id, \
-         (SELECT payment.public_id FROM payment WHERE payment.payment_id = refund.payment_id) AS payment_public_id"
+         (SELECT payment.public_id FROM payment WHERE payment.payment_id = refund.payment_id) AS payment_public_id, \
+         (SELECT payment.currency FROM payment WHERE payment.payment_id = refund.payment_id) AS currency"
     };
 }
 
@@ -772,6 +774,11 @@ fn swept(rows: &[PgRow]) -> Result<Vec<Swept>, StoreFailed> {
         .collect()
 }
 
+fn currency(row: &PgRow) -> Result<Currency, StoreFailed> {
+    let named: String = row.try_get("currency").map_err(failed)?;
+    Currency::parse(&named).ok_or_else(|| unreadable("currency"))
+}
+
 fn payment(row: &PgRow) -> Result<Payment, StoreFailed> {
     let text = |column: &str| row.try_get::<String, _>(column).map_err(failed);
     let whole = |column: &str| row.try_get::<i64, _>(column).map_err(failed);
@@ -785,6 +792,9 @@ fn payment(row: &PgRow) -> Result<Payment, StoreFailed> {
             merchant: member(row, "franchise_id")?,
             price: Price::new(whole("request_price")?)
                 .ok_or_else(|| unreadable("request_price"))?,
+            currency: currency(row)?,
+            method: PaymentMethod::parse(&text("payment_method")?)
+                .ok_or_else(|| unreadable("payment_method"))?,
         },
         fee_rate: fee_rate(row)?,
         charge: Charge {
@@ -843,6 +853,7 @@ fn refund(row: &PgRow) -> Result<Refund, StoreFailed> {
             fee_back: whole("fee_back")?,
             merchant_share: whole("merchant_share")?,
         },
+        currency: currency(row)?,
         reason: RefundReason::parse(&text("reason")?).ok_or_else(|| unreadable("reason"))?,
         memo: row.try_get("memo").map_err(failed)?,
         requester: Requester::of(&text("requester_kind")?, text("requester")?)
@@ -1792,8 +1803,9 @@ impl Payments for PgStore {
         let stored_by_this_claim = self.changed(
             sqlx::query(
                 "INSERT INTO payment (request_id, request_membership_id, franchise_id, request_price, \
-                 fee_rate_basis_points, fee, payout, payment_status, requested_at, public_id, order_id) \
-                 VALUES ($1, $2, $3, $4, $5, $6, $7, 'REQUESTED', now(), $8, \
+                 fee_rate_basis_points, fee, payout, payment_status, requested_at, public_id, \
+                 payment_method, currency, order_id) \
+                 VALUES ($1, $2, $3, $4, $5, $6, $7, 'REQUESTED', now(), $8, $9, $10, \
                  (SELECT checkout_session.order_id FROM checkout_session \
                  WHERE checkout_session.session_id = $1 AND checkout_session.merchant_id = $3 \
                  AND checkout_session.amount = $4)) \
@@ -1806,7 +1818,9 @@ impl Payments for PgStore {
             .bind(fee_rate.basis_points())
             .bind(charge.fee)
             .bind(charge.payout)
-            .bind(PaymentPublicId::generate()),
+            .bind(PaymentPublicId::generate())
+            .bind(request.method.as_str())
+            .bind(request.currency.as_str()),
         )
         .await?;
         let payment = self
