@@ -53,7 +53,7 @@ flowchart LR
 | 실패하는 서비스를 호출자가 그만 부른다 | Planned | [#220](https://github.com/chrysaor/jaypay-rs/issues/220) |
 | 지급 정지가 지급을 기록하는 곳과 보내는 곳에서 지켜진다 | Verified | money-service가 판단합니다. 정지 중에는 새 지급을 기록하지 않고 [`recording.rs`](../../../backend/services/money-service/tests/payout_batches/recording.rs), 묶음의 송금도 허가하지 않습니다 [`grants.rs`](../../../backend/services/money-service/tests/payout_batches/grants.rs). 정지 전에 허가가 커밋된 묶음은 나갈 수 있습니다 |
 | payment-service가 결제, 가맹점, 정산을 한 서비스에 담고 있다 | Partial | 동작하지만 큽니다. 무엇을 떼어낼지는 [#483](https://github.com/chrysaor/jaypay-rs/issues/483)에서 정합니다 |
-| payment-service의 경계는 자기 테이블과 열에만 쓴다 | Partial | [`architecture.rs`](../../../backend/services/payment-service/tests/architecture.rs)가 소스에서 쓰기 문장을 모두 읽고, 경계를 넘는 쓰기가 새로 생기거나, 주인 없는 테이블이 있거나, 읽지 못하는 문장이 있으면 실패합니다. 아직 경계를 넘는 문장 아홉 개는 거기에 적혀 있습니다. 읽기는 나누지 않았습니다 |
+| payment-service의 경계는 자기 테이블과 열에만 쓴다 | Partial | [`architecture.rs`](../../../backend/services/payment-service/tests/architecture.rs)가 소스에서 쓰기 문장을 모두 읽고, 경계를 넘는 쓰기가 새로 생기거나, 주인 없는 테이블이 있거나, 읽지 못하는 문장이 있으면 실패합니다. 아직 경계를 넘는 문장은 거기에 적혀 있습니다. 읽기는 나누지 않았습니다 |
 
 ## 목표 구조
 

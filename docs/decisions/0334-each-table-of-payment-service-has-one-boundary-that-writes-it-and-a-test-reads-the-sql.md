@@ -65,7 +65,10 @@ The test reads text and not what runs. It does not see:
 - a status that is bound as a parameter, such as `payment_status = $2`,
 - who calls a function or runs a constant of another boundary. `discard_the_quote` in the file of the refunds also takes back `refund.after_payout`, which becomes a crossing when the function moves to settlement,
 - reads and locks. Settlement still joins the tables of the others, and a refund and a payout still take turns on the row of the payment,
+- a piece without a word that writes, such as `", b = 2"`, added at run time. sqlx asks for `AssertSqlSafe` there, and the test refuses one it cannot follow,
 - the SQL of the migrations and of the shared libraries, and a person at the database.
+
+The reader of the SQL is some 900 lines of test code that this service keeps. It fails on what it does not know, so a new way of writing SQL can need a change there first.
 
 `payment` keeps two owners in one row, so a service that leaves has to divide the table then.
 

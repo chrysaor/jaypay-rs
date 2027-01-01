@@ -53,7 +53,7 @@ flowchart LR
 | 失敗しているサービスを呼び出し側が呼ぶのをやめる | Planned | [#220](https://github.com/chrysaor/jaypay-rs/issues/220) |
 | 支払い停止が、支払いを記録する場所と送る場所で守られる | Verified | money-service が判断します。停止中は新しい支払いを記録せず [`recording.rs`](../../../backend/services/money-service/tests/payout_batches/recording.rs)、一括送金の許可も与えません [`grants.rs`](../../../backend/services/money-service/tests/payout_batches/grants.rs)。停止の前に許可がコミットされた一括送金は出ていくことがあります |
 | payment-service が決済、加盟店、精算を一つのサービスに持つ | Partial | 動いていますが大きいです。何を切り出すかは [#483](https://github.com/chrysaor/jaypay-rs/issues/483) で決めます |
-| payment-service の境界は自分のテーブルと列にだけ書き込む | Partial | [`architecture.rs`](../../../backend/services/payment-service/tests/architecture.rs) がソースの書き込み文をすべて読み、境界を越える書き込みが新しくできたとき、持ち主のいないテーブルがあるとき、読めない文があるときに失敗します。まだ境界を越える九つの文はそこに挙げてあります。読み取りは分けていません |
+| payment-service の境界は自分のテーブルと列にだけ書き込む | Partial | [`architecture.rs`](../../../backend/services/payment-service/tests/architecture.rs) がソースの書き込み文をすべて読み、境界を越える書き込みが新しくできたとき、持ち主のいないテーブルがあるとき、読めない文があるときに失敗します。まだ境界を越える文はそこに挙げてあります。読み取りは分けていません |
 
 ## 目標アーキテクチャ
 

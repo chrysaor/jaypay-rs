@@ -53,7 +53,7 @@ Current. The generated pictures of every call, topic and store are in the [syste
 | A caller stops calling a service that fails | Planned | [#220](https://github.com/chrysaor/jaypay-rs/issues/220) |
 | A stop of the payouts holds where the payout is written and where it is sent | Verified | money-service decides. Under a stop it records no new payout, [`recording.rs`](../../backend/services/money-service/tests/payout_batches/recording.rs), and grants no batch, [`grants.rs`](../../backend/services/money-service/tests/payout_batches/grants.rs). A batch whose grant committed before the stop can still leave |
 | payment-service holds payments, merchants and settlement in one service | Partial | It works and is large. [#483](https://github.com/chrysaor/jaypay-rs/issues/483) decides what leaves it |
-| A boundary of payment-service writes only its own tables and columns | Partial | [`architecture.rs`](../../backend/services/payment-service/tests/architecture.rs) reads every statement of the source that writes, and fails on a new crossing, on a table without an owner and on a statement it cannot read. Nine statements still cross and are listed there. Reads are not separated |
+| A boundary of payment-service writes only its own tables and columns | Partial | [`architecture.rs`](../../backend/services/payment-service/tests/architecture.rs) reads every statement of the source that writes, and fails on a new crossing, on a table without an owner and on a statement it cannot read. The statements that still cross are listed there. Reads are not separated |
 
 ## Target Architecture
 
