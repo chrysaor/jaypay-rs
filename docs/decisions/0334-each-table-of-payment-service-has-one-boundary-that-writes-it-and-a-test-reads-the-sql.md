@@ -10,7 +10,7 @@ accepted
 
 ## Context
 
-payment-service holds payments, merchants and settlement in one service, on one database and often in one transaction. [#483](https://github.com/chrysaor/jaypay-rs/issues/483) keeps it one service and separates the three inside it. Any file could write any table: the SQL is text, and the visibility of Rust does not see it. The source has 125 statements that write, and nine of them write what another boundary owns or belong to no boundary.
+payment-service holds payments, merchants and settlement in one service, on one database and often in one transaction. [#483](https://github.com/chrysaor/jaypay-rs/issues/483) keeps it one service and separates the three inside it. Any file could write any table: the SQL is text, and the visibility of Rust does not see it. The source has 125 statements that write, and nine of them wrote what another boundary owns or belonged to no boundary when the owners were listed.
 
 The table `payment` holds facts of two boundaries. `payment_status`, the amounts and the refunds say what the customer did. Ten columns, such as `payout_owed` and `settlement_hold`, say how far the payout is. Both change at different times and by different code, see [0331](0331-the-payment-of-the-customer-and-the-payout-of-the-merchant-are-read-apart.md).
 
@@ -52,11 +52,12 @@ The test expands the macros and `concat!`, reads every string, and takes each `I
 
 ### The statements left to cross
 
-Nine are listed with their file and their text. A tenth fails the test, and so does one that is listed and gone.
+Five are listed with their file and their text. A sixth fails the test, and so does one that is listed and gone.
+
+Four more were in the file of the refunds. Three wrote the progress of a payout in `payment`, and they are functions of settlement now, which a refund calls with its own transaction. The fourth marked `merchant.negative_balance_since` when the negative balances are read, and that read belongs to settlement now. The mark `refund.after_payout` stays a write of the refunds, in the same transaction and after the quote is dropped.
 
 | Statement | Why it stays |
 | --- | --- |
-| Three of the refunds on the progress of a payout in `payment`, and one on `merchant.negative_balance_since` | For now. The next changes of [#483](https://github.com/chrysaor/jaypay-rs/issues/483) move them to settlement, in the same transaction |
 | Two of settlement that set `payment_status` to `SETTLED` | The word marks a payout and the customer reads `PAID` and `SETTLED` alike. A function of the payments would have to know when a payout is complete, and 0.23.0 reads the word. No other statement may write it out |
 | One of settlement that adds to `payment_ledger_late_payout` | It is one statement with the quote, so no payout starts that the check does not know |
 | Two that fill `public_id` of `payment` and `refund` | One job fills both and belongs to neither boundary |
@@ -66,7 +67,7 @@ Nine are listed with their file and their text. A tenth fails the test, and so d
 The test is there for a mistake, not for a person who hides a write. It reads text and not what runs. Where it cannot follow a form it refuses the form, and it is not taught to follow more of them than the source uses. It does not see:
 
 - a status that is bound as a parameter, such as `payment_status = $2`,
-- who calls a function or runs a constant of another boundary. `discard_the_quote` in the file of the refunds also takes back `refund.after_payout`, which becomes a crossing when the function moves to settlement,
+- who calls a function or runs a constant of another boundary. The refunds call three functions of settlement that write the progress of a payout. Another test holds that the stores of the payouts, the batches and the exports name nothing of the store of the refunds,
 - reads and locks. Settlement still joins the tables of the others, and a refund and a payout still take turns on the row of the payment,
 - a piece without a word that writes, such as `", b = 2"`, added at run time. sqlx asks for `AssertSqlSafe` there, and the test refuses one it cannot follow,
 - the SQL of the migrations and of the shared libraries, and a person at the database.
