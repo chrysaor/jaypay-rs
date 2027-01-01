@@ -1048,6 +1048,13 @@ impl Payment {
     }
 
     pub fn refundable(&self) -> i64 {
+        match self.status.customer_payment() {
+            CustomerPayment::Received => self.left_of_the_price(),
+            CustomerPayment::Requested | CustomerPayment::Failed => 0,
+        }
+    }
+
+    pub fn left_of_the_price(&self) -> i64 {
         self.request.price.amount() - self.refunded.amount
     }
 

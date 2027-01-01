@@ -2560,3 +2560,82 @@ async fn a_quote_dropped_for_a_refund_takes_the_hold_of_a_refusal_of_its_entry_w
     assert_eq!(service.status_of(paid.payment_id).await, "SETTLED");
     assert_eq!(succeeded_transfers(&service), ["7800 SUCCEEDED"]);
 }
+
+#[tokio::test]
+async fn the_list_shows_what_a_refund_request_can_take_before_during_and_after_the_payout() {
+    let service = Payment::start().await;
+    let mut seen = Vec::new();
+    for state in [
+        "before the payout",
+        "in a batch",
+        "paid out",
+        "returned by the bank",
+    ] {
+        let paid = paid(&service).await;
+        let (status, part) = refunded(
+            &paid,
+            &service,
+            json!({"amount": 4000, "reason": "REQUESTED_BY_CUSTOMER"}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED, "{part}");
+        match state {
+            "in a batch" => {
+                service.in_a_batch(paid.payment_id, None).await;
+            }
+            "paid out" => {
+                service.in_a_batch(paid.payment_id, Some(1247)).await;
+            }
+            "returned by the bank" => {
+                let batch = service.in_a_batch(paid.payment_id, Some(2247)).await;
+                sqlx::query("UPDATE payout_batch SET return_number = 2248 WHERE batch_id = $1")
+                    .bind(batch)
+                    .execute(service.database.pool())
+                    .await
+                    .unwrap();
+            }
+            _ => {}
+        }
+
+        let listed = received(&service, &paid).await;
+        let shown = listed["refundableAmount"].as_i64().unwrap();
+        let (over_status, over) = refunded(
+            &paid,
+            &service,
+            json!({"amount": shown + 1, "reason": "DUPLICATE"}),
+        )
+        .await;
+        let (status, taken) = refunded(
+            &paid,
+            &service,
+            json!({"amount": shown, "expectedRefundableAmount": shown, "reason": "DUPLICATE"}),
+        )
+        .await;
+        seen.push((
+            state,
+            listed["paymentStatus"].as_str().unwrap().to_owned(),
+            shown,
+            (over_status.as_u16(), over["error"].clone()),
+            (status.as_u16(), taken["error"].clone()),
+        ));
+    }
+
+    let as_shown = |state, status: &str| {
+        (
+            state,
+            status.to_owned(),
+            PRICE - 4000,
+            (409, json!("REFUND_OVER_THE_PAYMENT")),
+            (201, Value::Null),
+        )
+    };
+    assert_eq!(
+        seen,
+        [
+            as_shown("before the payout", "PAID"),
+            as_shown("in a batch", "PAID"),
+            as_shown("paid out", "SETTLED"),
+            as_shown("returned by the bank", "SETTLED"),
+        ]
+    );
+}
