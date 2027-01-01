@@ -21,6 +21,9 @@ case "$*" in
   *"get namespace platform "*) echo "$FAKE_PLATFORM" ;;
   *"get namespace "*) echo "$FAKE_OTHER" ;;
   *"get pvc "*) echo "$FAKE_PVC"; exit "${FAKE_PVC_STATUS:-0}" ;;
+  *"get applications.argoproj.io dev-jaypay "*) echo "$FAKE_RETAINED" ;;
+  *"get externalsecrets.external-secrets.io jaypay "*) echo "$FAKE_EXTERNAL" ;;
+  *"get secret jaypay "*) echo "$FAKE_OWNER"; exit "${FAKE_READ:-0}" ;;
   *"get crd "*) echo "$FAKE_CRD" ;;
   *"get applications.argoproj.io "*) echo "$FAKE_APP" ;;
   *"get applicationsets.argoproj.io "*) echo "$FAKE_SET" ;;
@@ -119,10 +122,28 @@ class AClusterThatExists(unittest.TestCase):
             sync, health = state.split()
             env, release = name.split("-", 1)
             helm = {"releaseName": release, "valueFiles": [f"$values/{env}/{group}.yaml", f"$values/{env}/{group}/{release}.yaml"]}
-            sources = [{"path": f"deploy/charts/{group}", "helm": helm}, {"ref": "values"}]
-            applications.append({"metadata": {"name": name}, "spec": {"project": env, "sources": sources},
-                                 "status": {"sync": {"revisions": [self.revision, head], "status": sync}, "health": {"status": health}}})
+            sources = [{"repoURL": "https://github.com/chrysaor/jaypay-rs.git", "targetRevision": self.revision,
+                        "path": f"deploy/charts/{group}", "helm": helm},
+                       {"repoURL": f"file://{self.environments}", "targetRevision": "main", "ref": "values"}]
+            applications.append({"metadata": {"name": name},
+                                 "status": {"sync": {"revisions": [self.revision, head], "status": sync}, "health": {"status": health}},
+                                 "spec": {"project": env, "sources": sources}})
         (self.work / "applications").write_text(json.dumps({"items": applications}))
+
+    def test_the_same_commits_from_another_repository_or_branch_do_not_count(self):
+        listing = self.work / "applications"
+        current = listing.read_text()
+        for index in (0, 1):
+            for field, other in (("repoURL", "https://example.invalid/other.git"), ("targetRevision", "other")):
+                with self.subTest(source=index, field=field):
+                    apps = json.loads(current)
+                    apps["items"][0]["spec"]["sources"][index][field] = other
+                    listing.write_text(json.dumps(apps))
+
+                    result, _ = self.handed_over(K8S_TIMEOUT="0")
+
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn("1 of 2", result.stderr)
 
     def stored_secrets(self, *envs):
         for env in envs:
@@ -144,6 +165,15 @@ class AClusterThatExists(unittest.TestCase):
                      K8S_SECRETS=str(self.secrets))
         given.update(variables)
         return self.run_command(**{key: value for key, value in given.items() if value is not None})
+
+    def test_file_never_replaces_a_secret_under_operator_control(self):
+        for values in (dict(FAKE_RETAINED="dev-jaypay"), dict(FAKE_EXTERNAL="jaypay"),
+                       dict(FAKE_OWNER="ExternalSecret"), dict(FAKE_READ="1")):
+            with self.subTest(state=values):
+                result, calls = self.handed_over(FAKE_CRD="found", **values)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertNotIn("create secret generic jaypay", calls)
+                self.assertNotIn("apply", calls)
 
     def test_without_a_context_nothing_is_touched(self):
         result, calls = self.handed_over(K8S_CONTEXT=None)

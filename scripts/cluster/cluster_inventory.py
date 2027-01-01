@@ -5,13 +5,15 @@ import sys
 from gitops_parity import application_paths, snapshot
 
 
-def expected(clone, env, charts):
+def expected(clone, env, charts, chart_repo, values_repo, branch):
     revision, files = snapshot(clone, "HEAD", [env])
-    return {name: [path, charts, revision] for name, path in application_paths(files, env).items()}
+    sources = [[chart_repo, charts], [values_repo, branch]]
+    return {name: {"chart": path, "sources": sources, "revisions": [charts, revision]}
+            for name, path in application_paths(files, env).items()}
 
 
 def matches(app, name, expected):
-    chart, charts_revision, values_revision = expected
+    chart = expected["chart"]
     env, release = name.split("-", 1)
     group = chart.rsplit("/", 1)[1]
     values = [f"$values/{env}/{group}.yaml", f"$values/{env}/{group}/{release}.yaml"]
@@ -19,11 +21,13 @@ def matches(app, name, expected):
     sources = spec.get("sources") or []
     if len(sources) != 2 or sources[0].get("path") != chart or sources[1].get("ref") != "values":
         return False
+    if [[source.get("repoURL"), source.get("targetRevision")] for source in sources] != expected["sources"]:
+        return False
     helm = sources[0].get("helm") or {}
     status = app.get("status") or {}
     sync = status.get("sync") or {}
     return (spec.get("project") == env and helm.get("releaseName") == release and
-            helm.get("valueFiles") == values and sync.get("revisions") == [charts_revision, values_revision] and
+            helm.get("valueFiles") == values and sync.get("revisions") == expected["revisions"] and
             sync.get("status") == "Synced" and (status.get("health") or {}).get("status") == "Healthy" and
             not app["metadata"].get("deletionTimestamp"))
 
