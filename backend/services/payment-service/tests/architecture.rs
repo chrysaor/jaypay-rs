@@ -37,6 +37,7 @@ fn the_domain_depends_on_neither_the_application_nor_an_adapter_nor_a_framework(
         "domain/ledger_check.rs",
         "domain/payment_method.rs",
         "domain/payout_day.rs",
+        "domain/payout_limit.rs",
         "domain/refund_check.rs",
         "domain/report.rs",
         "domain/webhook.rs",
@@ -79,11 +80,12 @@ fn the_application_depends_on_no_adapter_and_no_framework() {
     }
 }
 
-const SETTLEMENT_USE_CASES: [&str; 6] = [
+const SETTLEMENT_USE_CASES: [&str; 7] = [
     "application/adoption.rs",
     "application/batches.rs",
     "application/ledger_answers.rs",
     "application/payout_control.rs",
+    "application/payout_limits.rs",
     "application/reconciliation.rs",
     "application/settlement.rs",
 ];

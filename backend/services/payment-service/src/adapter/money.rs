@@ -5,6 +5,7 @@ use tracing::{error, warn};
 use uuid::Uuid;
 
 mod batches;
+mod limits;
 
 use super::ledger::{ENTRIES_READ_AT_ONCE, EntriesRead, Ledger, NotWalked, Walk};
 use crate::{

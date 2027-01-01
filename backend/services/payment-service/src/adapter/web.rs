@@ -59,6 +59,7 @@ pub mod ledger_findings;
 pub mod payout_account_preview;
 pub mod payout_account_seed;
 mod payout_authority;
+mod payout_limits;
 pub mod payout_progress;
 mod webhooks;
 
@@ -236,6 +237,7 @@ pub fn routes<S: PaymentUseCases, P: SettlementUseCases>(
         )
         .merge(settlement_routes::<S, P>())
         .merge(payout_authority::routes::<S, P>())
+        .merge(payout_limits::routes::<S, P>())
         .with_state(Served {
             web: Arc::new(Web {
                 payments,

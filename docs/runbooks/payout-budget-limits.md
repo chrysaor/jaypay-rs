@@ -48,12 +48,13 @@ Approval writes the limit and one receipt together. It leaves reservations, unre
 
 ## One person changes the limit of a merchant
 
-money-service takes [a change of the largest batch of one merchant](../api-contract.md#post-ledgerpayout-limitsmerchantsmerchantid) from payment-service, for one staff member and without a stop. No page sends it yet.
+money-service takes [a change of the largest batch of one merchant](../api-contract.md#post-ledgerpayout-limitsmerchantsmerchantid) from payment-service, for one staff member and without a stop. payment-service takes it from a settlement manager in the group `finance` or `risk` on [`POST /settlement/payout-limits`](../api-contract.md#post-settlementpayout-limits). No page sends it yet.
 
 - The new limit is at most `ONE_PERSON` and at most the smaller total. Back to the default is always taken. A limit above `ONE_PERSON` takes the two logins and the scope `MERCHANT`.
 - Each change is a row of `payout_merchant_limit_change` with the staff member, the reason and the limit before and after. [The list of the changes](../api-contract.md#get-ledgerpayout-limitschanges) shows them together with the approvals of the two logins for a merchant, the newest first.
 - A request of the two logins for a merchant is stale once one person changed that limit, because `previous` no longer fits. Make a new request.
 - A lower total is refused while a merchant has a limit above it, whoever set that limit. Lower the limit of the merchant first.
+- After 503 `PAYOUT_LIMIT_NOT_CONFIRMED` the limit may have changed. Send the same request again under the same `commandKey`, or look for that key in the list of the changes.
 - To stop what one person may do, have the two logins set `ONE_PERSON` to zero. The limits that are stored stay.
 
 ## The limits of payouts that were sent one by one

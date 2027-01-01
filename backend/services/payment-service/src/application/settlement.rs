@@ -5,8 +5,9 @@ use tracing::{info, warn};
 
 use super::{
     AdoptionUseCases, Adoptions, LiftCommand, LiftRefused, MerchantReconciliations, MoneyLedger,
-    MoneyRefusal, PaymentById, PayoutAuthority, PayoutControl, PayoutPolicy, Payouts,
-    ReconcileRefused, ScheduleRefused, SettleAgainRefused, StopRefused, StoreFailed, UnpaidPage,
+    MoneyRefusal, PaymentById, PayoutAuthority, PayoutControl, PayoutLimitUseCases, PayoutLimits,
+    PayoutPolicy, PayoutStandings, Payouts, ReconcileRefused, ScheduleRefused, SettleAgainRefused,
+    StopRefused, StoreFailed, UnpaidPage,
 };
 use crate::domain::{
     Asked, ControlReceipt, MembershipId, MerchantPayout, MerchantReconciliation, MoneyControl,
@@ -17,7 +18,7 @@ use crate::domain::{
 
 const LEDGER_NOT_READ: &str = "LEDGER_NOT_READ";
 
-pub trait SettlementUseCases: AdoptionUseCases {
+pub trait SettlementUseCases: AdoptionUseCases + PayoutLimitUseCases {
     fn stop_payouts(
         &self,
         merchant: Option<MembershipId>,
@@ -162,10 +163,11 @@ where
         + PayoutAuthority
         + MerchantReconciliations
         + Adoptions
+        + PayoutStandings
         + Send
         + Sync
         + 'static,
-    L: MoneyLedger + PayoutControl + Send + Sync + 'static,
+    L: MoneyLedger + PayoutControl + PayoutLimits + Send + Sync + 'static,
     B: Send + Sync + 'static,
     F: Send + Sync + 'static,
 {
