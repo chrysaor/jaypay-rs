@@ -24,6 +24,7 @@ const AN_ENTRY_THAT_DOES_NOT_ADD_UP: &str = "\
     VALUES ('lopsided', 'BANK', '', 1, 'KRW')";
 const OLD_BY_EVERY_CLOCK: &str = "60 days";
 const OLD_BY_THE_CLOCK_OF_THE_LEDGER_ALONE: &str = "10 minutes";
+const TOO_OLD_TO_SHARE_AND_YOUNG_ENOUGH_TO_PROVE: &str = "2 minutes";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ToMove {
@@ -96,6 +97,9 @@ impl Paying {
             assert!(paying.dies_at(BATCH_AFTER_LINK).await);
             assert_eq!(paying.bank.asked(PREPARE), 0);
         }
+        paying
+            .every_reading_is_older_by(TOO_OLD_TO_SHARE_AND_YOUNG_ENOUGH_TO_PROVE)
+            .await;
         (paying, merchant, ids)
     }
 }
@@ -201,6 +205,29 @@ async fn a_run_without_a_reading_moves_no_money_and_the_next_one_pays_with_nobod
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_run_soon_after_a_reading_that_passed_sends_on_that_reading_and_makes_no_other() {
+    let (paying, _, ids) = Paying::with_something(ToMove::TheBatchOfTheRunBefore).await;
+    let instance = paying.instance().await;
+    let (answered, _) = paying
+        .batches()
+        .money
+        .get("/ledger/reconciliation?freshness=strict")
+        .await;
+    assert_eq!(answered, StatusCode::OK);
+    let readings = paying.readings().await;
+    let asked = paying.ledger.asked(READING);
+
+    paying.run_of(&instance).await;
+
+    assert_eq!(paying.ledger.asked(READING), asked + 1);
+    assert_eq!(paying.readings().await, readings);
+    paying.sent_once_to(&[("1001", NET)]).await;
+    paying.pays_out(&instance).await;
+    assert_eq!(paying.statuses().await, all(&ids, "SETTLED"));
+    paying.sent_once_to(&[("1001", NET)]).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_run_reads_the_ledger_by_itself_when_every_reading_before_it_is_too_old() {
     for (to_move, age) in [
         (ToMove::TheBatchOfTheRunBefore, OLD_BY_EVERY_CLOCK),
@@ -240,9 +267,12 @@ async fn a_run_with_nothing_it_can_send_does_not_read_the_ledger() {
     let merchant = paying.merchant("1042", "1001").await;
     let instance = paying.instance().await;
     let reads_nothing = async |named: &str, run: SettlementRun| {
-        let (readings, before) = (paying.readings().await, paying.requests_that_move_money());
+        let (asked, before) = (
+            paying.ledger.asked(READING),
+            paying.requests_that_move_money(),
+        );
         assert_eq!(paying.run_of(&instance).await, run, "{named}");
-        assert_eq!(paying.readings().await, readings, "{named}");
+        assert_eq!(paying.ledger.asked(READING), asked, "{named}");
         assert_eq!(paying.requests_that_move_money(), before, "{named}");
     };
     paying.shows(FRIDAY, TEN).await;
@@ -310,10 +340,10 @@ async fn a_batch_dropped_while_it_was_made_for_a_reading_too_old_is_made_again_w
         waits(&merchant, "BATCH_BEING_MADE", NET)
     );
     paying.every_reading_is_older_by(OLD_BY_EVERY_CLOCK).await;
-    let readings = paying.readings().await;
+    let (readings, asked) = (paying.readings().await, paying.ledger.asked(READING));
 
     paying.run_of(&instance).await;
-    assert_eq!(paying.readings().await, readings);
+    assert_eq!(paying.ledger.asked(READING), asked);
 
     paying.batches().post_the_payments().await;
     assert_eq!(
@@ -361,9 +391,9 @@ async fn a_batch_that_a_stop_holds_is_asked_about_without_a_reading_and_leaves_a
         } else {
             paying.stops_only(&merchant).await;
         }
-        let (readings, inquired) = (paying.readings().await, paying.bank.asked(INQUIRE));
+        let (asked, inquired) = (paying.ledger.asked(READING), paying.bank.asked(INQUIRE));
         paying.run_of(&instance).await;
-        assert_eq!(paying.readings().await, readings);
+        assert_eq!(paying.ledger.asked(READING), asked);
         assert_eq!(paying.bank.asked(PREPARE), 0);
         assert_eq!(paying.bank.asked(INQUIRE), inquired + 1);
         paying.batches().lift().await;
@@ -394,8 +424,8 @@ async fn a_batch_and_a_merchant_that_wait_for_a_person_are_followed_without_a_re
     paying.delivered().await;
     paying.pays(&merchant, PRICE).await;
     paying.shows(MONDAY, TEN).await;
-    let (readings, before, inquired) = (
-        paying.readings().await,
+    let (asked, before, inquired) = (
+        paying.ledger.asked(READING),
         paying.requests_that_move_money(),
         paying.bank.asked(INQUIRE),
     );
@@ -403,7 +433,7 @@ async fn a_batch_and_a_merchant_that_wait_for_a_person_are_followed_without_a_re
     assert_eq!(paying.run_of(&instance).await, SettlementRun::PaidOut);
 
     assert_eq!(paying.waits().await, waits(&merchant, "OPEN_BATCH", NET));
-    assert_eq!(paying.readings().await, readings);
+    assert_eq!(paying.ledger.asked(READING), asked);
     assert_eq!(paying.requests_that_move_money(), before);
     assert_eq!(paying.bank.asked(INQUIRE), inquired + 1);
 }
@@ -418,6 +448,9 @@ async fn a_run_reads_the_ledger_once_and_then_the_control_before_anything_that_m
     }
     paying.shows(FRIDAY, TEN).await;
     let instance = paying.instance().await;
+    paying
+        .every_reading_is_older_by(TOO_OLD_TO_SHARE_AND_YOUNG_ENOUGH_TO_PROVE)
+        .await;
     let readings = paying.readings().await;
     paying.ledger.answers_since_the_last_look();
     paying.bank.answers_since_the_last_look();
