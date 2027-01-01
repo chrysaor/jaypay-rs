@@ -14,7 +14,7 @@ Before it counts, the rehearsal looks for an instance that decided no round. If 
 
 ## Why the checks missed it
 
-The check passed in most runs, so the first failure on `be724e14` was not followed up. The second came right after a change of how a round is numbered and looked like its doing. It was the older failure that showed it was not.
+The check passed in most runs, and nothing was written down about the first failure on `be724e14`. The second came right after a change of how a round is numbered and looked like its doing. It was the older failure that showed it was not.
 
 ## What changed so it is caught next time
 
