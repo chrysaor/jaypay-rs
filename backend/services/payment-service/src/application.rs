@@ -597,6 +597,11 @@ pub trait Payouts {
         before: Option<i64>,
         limit: i64,
     ) -> impl Future<Output = Result<Vec<MerchantPayout>, StoreFailed>> + Send;
+
+    fn negative_balances(
+        &self,
+        overdue_after: Duration,
+    ) -> impl Future<Output = Result<Vec<NegativeBalance>, StoreFailed>> + Send;
 }
 
 pub trait MerchantReconciliations {
@@ -726,11 +731,6 @@ pub trait Refunds {
         before: Option<i64>,
         limit: i64,
     ) -> impl Future<Output = Result<Vec<RefundControlChange>, StoreFailed>> + Send;
-
-    fn negative_balances(
-        &self,
-        overdue_after: Duration,
-    ) -> impl Future<Output = Result<Vec<NegativeBalance>, StoreFailed>> + Send;
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

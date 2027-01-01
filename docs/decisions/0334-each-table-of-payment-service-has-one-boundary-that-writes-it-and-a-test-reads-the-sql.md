@@ -49,13 +49,12 @@ The test expands the macros and `concat!`, reads every string, and takes each `I
 
 ### The statements left to cross
 
-Six are listed with their file and their text. A seventh fails the test, and so does one that is listed and gone.
+Five are listed with their file and their text. A sixth fails the test, and so does one that is listed and gone.
 
-Three more were those of the refunds on the progress of a payout in `payment`. They are functions of settlement now, which a refund calls with its own transaction. The mark `refund.after_payout` stays a write of the refunds, in the same transaction and after the quote is dropped.
+Four more were in the file of the refunds. Three wrote the progress of a payout in `payment`, and they are functions of settlement now, which a refund calls with its own transaction. The fourth marked `merchant.negative_balance_since` when the negative balances are read, and that read belongs to settlement now. The mark `refund.after_payout` stays a write of the refunds, in the same transaction and after the quote is dropped.
 
 | Statement | Why it stays |
 | --- | --- |
-| One of the refunds on `merchant.negative_balance_since` | For now. A next change of [#483](https://github.com/chrysaor/jaypay-rs/issues/483) moves it to settlement |
 | Two of settlement that set `payment_status` to `SETTLED` | The word marks a payout and the customer reads `PAID` and `SETTLED` alike. A function of the payments would have to know when a payout is complete, and 0.23.0 reads the word. No other statement may write it out |
 | One of settlement that adds to `payment_ledger_late_payout` | It is one statement with the quote, so no payout starts that the check does not know |
 | Two that fill `public_id` of `payment` and `refund` | One job fills both and belongs to neither boundary |
@@ -65,7 +64,7 @@ Three more were those of the refunds on the progress of a payout in `payment`. T
 The test reads text and not what runs. It does not see:
 
 - a status that is bound as a parameter, such as `payment_status = $2`,
-- who calls a function or runs a constant of another boundary. The refunds call three functions of settlement that write the progress of a payout. Another test holds that the stores of the payouts and the batches name nothing of the store of the refunds,
+- who calls a function or runs a constant of another boundary. The refunds call three functions of settlement that write the progress of a payout. Another test holds that the stores of the payouts, the batches and the exports name nothing of the store of the refunds,
 - reads and locks. Settlement still joins the tables of the others, and a refund and a payout still take turns on the row of the payment,
 - a piece without a word that writes, such as `", b = 2"`, added at run time. sqlx asks for `AssertSqlSafe` there, and the test refuses one it cannot follow,
 - the SQL of the migrations and of the shared libraries, and a person at the database.

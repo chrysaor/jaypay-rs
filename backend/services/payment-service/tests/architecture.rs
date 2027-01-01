@@ -143,8 +143,9 @@ fn nothing_but_the_check_and_its_list_reads_what_the_check_of_the_payments_or_it
 }
 
 #[test]
-fn the_stores_of_the_payouts_and_the_batches_name_nothing_of_the_store_of_the_refunds() {
-    for file in [PAYOUTS, BATCHES] {
+fn the_stores_of_the_payouts_the_batches_and_the_exports_name_nothing_of_the_store_of_the_refunds()
+{
+    for file in [PAYOUTS, BATCHES, EXPORTS] {
         assert!(!source(file).contains("refunds::"), "{file}");
     }
 }
@@ -161,6 +162,7 @@ const REFUNDS: &str = "adapter/persistence/refunds.rs";
 const MERCHANTS: &str = "adapter/persistence/merchants.rs";
 const PAYOUTS: &str = "adapter/persistence/payouts.rs";
 const BATCHES: &str = "adapter/persistence/batches.rs";
+const EXPORTS: &str = "adapter/persistence/exports.rs";
 const PUBLIC_IDS: &str = "adapter/persistence/public_ids.rs";
 
 const BOUNDARIES: [Boundary; 4] = [
@@ -238,7 +240,7 @@ const BOUNDARIES: [Boundary; 4] = [
             PAYOUTS,
             BATCHES,
             "adapter/persistence/authority.rs",
-            "adapter/persistence/exports.rs",
+            EXPORTS,
             "adapter/persistence/reconciliations.rs",
         ],
         tables: &[
@@ -321,7 +323,7 @@ const WRITTEN_BY_NOBODY: [&str; 6] = [
 
 type Crossing = (String, String, BTreeSet<String>);
 
-const LEFT_TO_CROSS: [(&str, &str, &[&str]); 6] = [
+const LEFT_TO_CROSS: [(&str, &str, &[&str]); 5] = [
     (
         BATCHES,
         "payment",
@@ -364,15 +366,6 @@ const LEFT_TO_CROSS: [(&str, &str, &[&str]); 6] = [
             "UPDATE refund SET public_id = made.public_id FROM unnest($1::bigint[], $2::uuid[]) \
          AS made (id, public_id) WHERE refund.refund_id = made.id AND refund.public_id IS \
          NULL",
-        ],
-    ),
-    (
-        REFUNDS,
-        "merchant",
-        &[
-            "UPDATE merchant SET negative_balance_since = CASE WHEN owing.negative THEN now() END \
-         FROM owing WHERE owing.merchant_id = merchant.merchant_id AND owing.negative <> \
-         (merchant.negative_balance_since IS NOT NULL)",
         ],
     ),
 ];

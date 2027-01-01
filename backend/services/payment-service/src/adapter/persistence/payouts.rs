@@ -1,3 +1,5 @@
+use std::time::Duration;
+
 use jaypay_id::PaymentPublicId;
 use sqlx::{Row, postgres::PgRow};
 use time::OffsetDateTime;
@@ -7,10 +9,10 @@ use crate::{
     application::{Payouts, StoreFailed, UnpaidPage},
     domain::{
         BankAccount, BankRefusal, BatchPayout, CloseOutcome, CoveredPayment, MembershipId,
-        MerchantPayout, Payment, PaymentStatus, Payout, PayoutAttempt, PayoutStatus, Period,
-        QuoteDiscard, Reason, ReturnWalkPlace, ReturnsTold, SettlementHold, UnpaidOfReason,
-        UnpaidPayment, UnpaidReason, WaitingAlike, ledger_check::cut, payout_batch::BatchOutcome,
-        unpaid_by_reason,
+        MerchantPayout, NegativeBalance, Payment, PaymentStatus, Payout, PayoutAttempt,
+        PayoutStatus, Period, QuoteDiscard, Reason, ReturnWalkPlace, ReturnsTold, SettlementHold,
+        UnpaidOfReason, UnpaidPayment, UnpaidReason, WaitingAlike, ledger_check::cut,
+        payout_batch::BatchOutcome, unpaid_by_reason,
     },
 };
 
@@ -156,6 +158,65 @@ impl PgStore {
         let by_reason = unpaid_by_reason(&waiting, &self.zone, OffsetDateTime::now_utc());
         self.unpaid.report(by_reason.clone());
         by_reason
+    }
+
+    pub(super) async fn negative_listed(
+        &self,
+        overdue_after: Duration,
+        limit: Option<i64>,
+    ) -> Result<Vec<NegativeBalance>, StoreFailed> {
+        let mut transaction = self.database.begin().await.map_err(failed)?;
+        sqlx::query(concat!(
+            "WITH owing AS (SELECT merchant.merchant_id, ",
+            owed_to_merchant!("merchant.merchant_id"),
+            " < ",
+            owed_by_merchant!(
+                "merchant.merchant_id",
+                "('REQUESTED', 'AWAITING_APPROVAL', 'SUCCEEDED')"
+            ),
+            " AS negative FROM merchant \
+             WHERE merchant.negative_balance_since IS NOT NULL \
+                OR EXISTS (SELECT 1 FROM refund WHERE refund.merchant_id = merchant.merchant_id \
+                           AND refund.after_payout)) \
+             UPDATE merchant SET negative_balance_since = CASE WHEN owing.negative THEN now() END \
+             FROM owing WHERE owing.merchant_id = merchant.merchant_id \
+               AND owing.negative <> (merchant.negative_balance_since IS NOT NULL)"
+        ))
+        .execute(&mut *transaction)
+        .await
+        .map_err(failed)?;
+        let rows = sqlx::query(concat!(
+            "SELECT merchant.merchant_id, merchant.negative_balance_since, ",
+            owed_to_merchant!("merchant.merchant_id"),
+            "::bigint AS owed, ",
+            owed_by_merchant!(
+                "merchant.merchant_id",
+                "('REQUESTED', 'AWAITING_APPROVAL', 'SUCCEEDED')"
+            ),
+            "::bigint AS receivable, \
+             merchant.negative_balance_since < now() - make_interval(secs => $1) AS overdue \
+             FROM merchant WHERE merchant.negative_balance_since IS NOT NULL \
+             ORDER BY merchant.negative_balance_since, merchant.merchant_id LIMIT $2"
+        ))
+        .bind(overdue_after.as_secs_f64())
+        .bind(limit)
+        .fetch_all(&mut *transaction)
+        .await
+        .map_err(failed)?;
+        transaction.commit().await.map_err(failed)?;
+        let negative = rows
+            .iter()
+            .map(|row| {
+                Ok(NegativeBalance {
+                    merchant: row.try_get("merchant_id").map_err(failed)?,
+                    owed: row.try_get("owed").map_err(failed)?,
+                    receivable: row.try_get("receivable").map_err(failed)?,
+                    since: row.try_get("negative_balance_since").map_err(failed)?,
+                    overdue: row.try_get("overdue").map_err(failed)?,
+                })
+            })
+            .collect::<Result<Vec<_>, StoreFailed>>()?;
+        Ok(negative)
     }
 }
 
@@ -722,5 +783,12 @@ impl Payouts for PgStore {
         .iter()
         .map(merchant_payout)
         .collect()
+    }
+
+    async fn negative_balances(
+        &self,
+        overdue_after: Duration,
+    ) -> Result<Vec<NegativeBalance>, StoreFailed> {
+        self.negative_listed(overdue_after, None).await
     }
 }

@@ -15,7 +15,7 @@ use super::{
 use crate::{
     application::{REFUND_ASK_AGAIN, RefundActed, Refunds, StoreFailed},
     domain::{
-        ApprovalDecision, ApprovalReason, AskedRefund, MembershipId, NegativeBalance, OpenRefunds,
+        ApprovalDecision, ApprovalReason, AskedRefund, MembershipId, OpenRefunds,
         REFUNDS_SENT_BEFORE_LISTED, Reason, ReasonCode, Refund, RefundAsked, RefundAttempt,
         RefundControlChange, RefundControls, RefundDispatch, RefundLedgerAnswer, RefundPolicy,
         RefundReason, RefundRefusal, RefundSplit, RefundStatus, RefundUsage, Requester,
@@ -51,67 +51,6 @@ pub const WHAT_PROVES_THE_QUOTE: &str = "SELECT payment_status, payout_owed IS N
                 OR EXISTS (SELECT 1 FROM refund WHERE refund.payment_id = payment.payment_id \
                              AND refund.after_payout AND refund.refund_status = 'SUCCEEDED') \
          FROM payment WHERE payment_id = $1";
-
-impl PgStore {
-    pub(super) async fn negative_listed(
-        &self,
-        overdue_after: Duration,
-        limit: Option<i64>,
-    ) -> Result<Vec<NegativeBalance>, StoreFailed> {
-        let mut transaction = self.database.begin().await.map_err(failed)?;
-        sqlx::query(concat!(
-            "WITH owing AS (SELECT merchant.merchant_id, ",
-            owed_to_merchant!("merchant.merchant_id"),
-            " < ",
-            owed_by_merchant!(
-                "merchant.merchant_id",
-                "('REQUESTED', 'AWAITING_APPROVAL', 'SUCCEEDED')"
-            ),
-            " AS negative FROM merchant \
-             WHERE merchant.negative_balance_since IS NOT NULL \
-                OR EXISTS (SELECT 1 FROM refund WHERE refund.merchant_id = merchant.merchant_id \
-                           AND refund.after_payout)) \
-             UPDATE merchant SET negative_balance_since = CASE WHEN owing.negative THEN now() END \
-             FROM owing WHERE owing.merchant_id = merchant.merchant_id \
-               AND owing.negative <> (merchant.negative_balance_since IS NOT NULL)"
-        ))
-        .execute(&mut *transaction)
-        .await
-        .map_err(failed)?;
-        let rows = sqlx::query(concat!(
-            "SELECT merchant.merchant_id, merchant.negative_balance_since, ",
-            owed_to_merchant!("merchant.merchant_id"),
-            "::bigint AS owed, ",
-            owed_by_merchant!(
-                "merchant.merchant_id",
-                "('REQUESTED', 'AWAITING_APPROVAL', 'SUCCEEDED')"
-            ),
-            "::bigint AS receivable, \
-             merchant.negative_balance_since < now() - make_interval(secs => $1) AS overdue \
-             FROM merchant WHERE merchant.negative_balance_since IS NOT NULL \
-             ORDER BY merchant.negative_balance_since, merchant.merchant_id LIMIT $2"
-        ))
-        .bind(overdue_after.as_secs_f64())
-        .bind(limit)
-        .fetch_all(&mut *transaction)
-        .await
-        .map_err(failed)?;
-        transaction.commit().await.map_err(failed)?;
-        let negative = rows
-            .iter()
-            .map(|row| {
-                Ok(NegativeBalance {
-                    merchant: row.try_get("merchant_id").map_err(failed)?,
-                    owed: row.try_get("owed").map_err(failed)?,
-                    receivable: row.try_get("receivable").map_err(failed)?,
-                    since: row.try_get("negative_balance_since").map_err(failed)?,
-                    overdue: row.try_get("overdue").map_err(failed)?,
-                })
-            })
-            .collect::<Result<Vec<_>, StoreFailed>>()?;
-        Ok(negative)
-    }
-}
 
 fn refund(row: &PgRow) -> Result<Refund, StoreFailed> {
     let text = |column: &str| row.try_get::<String, _>(column).map_err(failed);
@@ -1021,12 +960,5 @@ impl Refunds for PgStore {
         .iter()
         .map(refund_control_change)
         .collect()
-    }
-
-    async fn negative_balances(
-        &self,
-        overdue_after: Duration,
-    ) -> Result<Vec<NegativeBalance>, StoreFailed> {
-        self.negative_listed(overdue_after, None).await
     }
 }
