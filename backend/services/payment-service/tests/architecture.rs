@@ -61,8 +61,9 @@ fn the_domain_depends_on_neither_the_application_nor_an_adapter_nor_a_framework(
 
 #[test]
 fn the_application_depends_on_no_adapter_and_no_framework() {
-    for line in ["application.rs", "application/webhooks.rs"]
-        .iter()
+    for line in sources()
+        .keys()
+        .filter(|file| file.starts_with("application"))
         .flat_map(|file| uses_of(file))
     {
         for outside in [
@@ -75,6 +76,58 @@ fn the_application_depends_on_no_adapter_and_no_framework() {
         ] {
             assert!(!line.contains(outside), "{line}");
         }
+    }
+}
+
+const SETTLEMENT_USE_CASES: [&str; 6] = [
+    "application/adoption.rs",
+    "application/batches.rs",
+    "application/ledger_answers.rs",
+    "application/payout_control.rs",
+    "application/reconciliation.rs",
+    "application/settlement.rs",
+];
+
+const NOT_FOR_SETTLEMENT: [&str; 16] = [
+    "ApiKeys",
+    "Bank",
+    "Encryption",
+    "Members",
+    "Merchants",
+    "PaymentService",
+    "PaymentUseCases",
+    "Payments",
+    "RefundLedger",
+    "Refunds",
+    "Sessions",
+    "Store",
+    "Wallet",
+    "WebhookSender",
+    "WebhookStore",
+    "WebhookUseCases",
+];
+
+#[test]
+fn every_file_of_the_use_cases_of_settlement_is_listed() {
+    let naming: Vec<String> = sources()
+        .into_iter()
+        .filter(|(file, text)| {
+            file.starts_with("application/") && text.contains("SettlementService<")
+        })
+        .map(|(file, _)| file)
+        .collect();
+    assert_eq!(naming, SETTLEMENT_USE_CASES);
+}
+
+#[test]
+fn the_use_cases_of_settlement_name_no_port_of_the_members_the_webhooks_and_the_payments() {
+    for file in SETTLEMENT_USE_CASES {
+        let text = source(file);
+        let named: Vec<&str> = text
+            .split(|letter: char| !letter.is_alphanumeric() && letter != '_')
+            .filter(|word| NOT_FOR_SETTLEMENT.contains(word))
+            .collect();
+        assert!(named.is_empty(), "{file} names {named:?}");
     }
 }
 
@@ -181,6 +234,7 @@ const BOUNDARIES: [Boundary; 4] = [
             &[
                 A_ROW,
                 "approved_at",
+                "close_acknowledged_at",
                 "close_requested_at",
                 "currency",
                 "fee",

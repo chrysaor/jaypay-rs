@@ -4,7 +4,7 @@ use time::OffsetDateTime;
 use axum::{
     Json, Router,
     body::Bytes,
-    extract::{Path, Query, State},
+    extract::{FromRef, Path, Query, State},
     http::{HeaderMap, StatusCode, Uri, header::AUTHORIZATION},
     middleware,
     response::{IntoResponse, Response},
@@ -27,19 +27,19 @@ use crate::{
     application::{
         AdmissionRefused, ApprovalRefused, KeyRefused, LiftCommand, LiftRefused, MerchantRefused,
         MoneyRefusal, PaymentRefused, PaymentUseCases, ReconcileRefused, RefundRefused,
-        ReviewRefused, ScheduleRefused, SessionRefused, SettleAgainRefused, StatisticsRefused,
-        StopRefused, Swept,
+        ReviewRefused, ScheduleRefused, SessionRefused, SettleAgainRefused, SettlementUseCases,
+        StatisticsRefused, StopRefused, Swept,
     },
     domain::{
         AccountRefusal, AdmissionRequest, AdmittedBy, ApiKey, BatchPayout, BusinessNumber,
         BySender, CLOSE_NOT_FINISHED, ChangedBy, Checkout, CloseOutcome, Confirmation, Currency,
         DEBIT_NOT_CONFIRMED, FeeRate, IssuedKey, KeyChange, Listed, MembershipId, Merchant,
         MerchantPayout, MerchantReconciliation, MerchantStanding, MerchantStatus, NewPayment,
-        NewSession, OrderId, Page, Payment, PaymentMethod, PaymentStatus, Payout, PayoutMark,
-        PayoutPage, PayoutStatus, PayoutsListed, Period, Price, Reason, ReasonCode, ReceivedFilter,
-        ReceivedPayment, ReconcileEvery, ReconcileSchedule, RecordedChange, Refusal,
-        RepresentativeName, RequestId, ReturnUrl, Sales, ScheduleChange, SessionId, StoredMismatch,
-        UnpaidPayment, UnpaidReason,
+        NewSession, OrderId, Page, PaidDespiteClose, Payment, PaymentMethod, PaymentStatus, Payout,
+        PayoutMark, PayoutPage, PayoutStatus, PayoutsListed, Period, Price, Reason, ReasonCode,
+        ReceivedFilter, ReceivedPayment, ReconcileEvery, ReconcileSchedule, RecordedChange,
+        Refusal, RepresentativeName, RequestId, ReturnUrl, Sales, ScheduleChange, SessionId,
+        StoredMismatch, UnpaidPayment, UnpaidReason,
     },
     domain::{
         ApprovalDecision, KeyHolder, KeyScope, LONGEST_REFUND_REFERENCE, RefundControlChange,
@@ -104,8 +104,37 @@ struct Web<S> {
     approvals: Arc<PaymentApprovals>,
 }
 
-pub fn routes<S: PaymentUseCases>(
+struct Settling<P>(Arc<P>);
+
+struct Served<S, P> {
+    web: Arc<Web<S>>,
+    settlement: Arc<P>,
+}
+
+impl<S, P> Clone for Served<S, P> {
+    fn clone(&self) -> Self {
+        Self {
+            web: self.web.clone(),
+            settlement: self.settlement.clone(),
+        }
+    }
+}
+
+impl<S, P> FromRef<Served<S, P>> for Arc<Web<S>> {
+    fn from_ref(served: &Served<S, P>) -> Self {
+        served.web.clone()
+    }
+}
+
+impl<S, P> FromRef<Served<S, P>> for Settling<P> {
+    fn from_ref(served: &Served<S, P>) -> Self {
+        Self(served.settlement.clone())
+    }
+}
+
+pub fn routes<S: PaymentUseCases, P: SettlementUseCases>(
     payments: Arc<S>,
+    settlement: Arc<P>,
     amount_max: i64,
     approvals: Arc<PaymentApprovals>,
 ) -> Router {
@@ -139,8 +168,16 @@ pub fn routes<S: PaymentUseCases>(
             "/merchants/{merchantId}/statement",
             get(webhooks::statement::<S>),
         )
-        .route("/payment/normal-status", get(payable::<S>))
+        .route("/payment/normal-status", get(payable::<S, P>))
         .route("/payment/reviews", get(reviews::<S>))
+        .route(
+            "/payment/reviews/paid-despite-close",
+            get(paid_despite_close::<S>),
+        )
+        .route(
+            "/payment/reviews/{paymentId}/acknowledge-paid-despite-close",
+            post(acknowledge_paid_despite_close::<S>),
+        )
         .route(
             "/payment/reviews/{paymentId}/retry",
             post(retry_review::<S>),
@@ -158,10 +195,10 @@ pub fn routes<S: PaymentUseCases>(
         .route("/merchants/{merchantId}/payments", get(received::<S>))
         .route("/merchants/{merchantId}/payments/summary", get(sales::<S>))
         .route("/merchants/{merchantId}/statistics", get(statistics::<S>))
-        .route("/merchants/{merchantId}/payouts", get(payouts_of::<S>))
+        .route("/merchants/{merchantId}/payouts", get(payouts_of::<S, P>))
         .route(
             "/merchants/{merchantId}/reconciliation",
-            get(reconciliation_of::<S>),
+            get(reconciliation_of::<S, P>),
         )
         .route(
             "/merchants/{merchantId}/changes",
@@ -205,24 +242,27 @@ pub fn routes<S: PaymentUseCases>(
             "/merchants/{merchantId}/refund-controls/changes",
             get(refund_control_changes::<S>),
         )
-        .merge(settlement_routes::<S>())
-        .merge(payout_authority::routes::<S>())
-        .with_state(Arc::new(Web {
-            payments,
-            amount_max,
-            approvals,
-        }))
+        .merge(settlement_routes::<S, P>())
+        .merge(payout_authority::routes::<S, P>())
+        .with_state(Served {
+            web: Arc::new(Web {
+                payments,
+                amount_max,
+                approvals,
+            }),
+            settlement,
+        })
 }
 
-fn settlement_routes<S: PaymentUseCases>() -> Router<Arc<Web<S>>> {
+fn settlement_routes<S: PaymentUseCases, P: SettlementUseCases>() -> Router<Served<S, P>> {
     Router::new()
         .route(
             "/settlement/payout-stop",
-            get(payout_stop::<S>).post(stop_payouts::<S>),
+            get(payout_stop::<P>).post(stop_payouts::<P>),
         )
         .route(
             "/settlement/payout-stop/merchants",
-            get(merchant_payout_stops::<S>),
+            get(merchant_payout_stops::<P>),
         )
         .route("/settlement/refunds", get(refunds_in::<S>))
         .route(
@@ -237,29 +277,29 @@ fn settlement_routes<S: PaymentUseCases>() -> Router<Arc<Web<S>>> {
             "/settlement/refunds/{refundId}/refuse",
             post(refuse_refund::<S>),
         )
-        .route("/settlement/payout-stop/lift", post(lift::<S>))
-        .route("/settlement/unpaid-payments", get(unpaid::<S>))
+        .route("/settlement/payout-stop/lift", post(lift::<P>))
+        .route("/settlement/unpaid-payments", get(unpaid::<P>))
         .route(
             "/settlement/unpaid-payments/{paymentId}/settle-again",
-            post(settle_again::<S>),
+            post(settle_again::<S, P>),
         )
-        .route("/settlement/negative-balances", get(negative_balances::<S>))
-        .route("/settlement/payouts", get(payouts::<S>))
+        .route("/settlement/negative-balances", get(negative_balances::<P>))
+        .route("/settlement/payouts", get(payouts::<P>))
         .route(
             "/settlement/merchant-reconciliation",
-            get(merchant_mismatches::<S>),
+            get(merchant_mismatches::<P>),
         )
         .route(
             "/settlement/merchant-reconciliation/{merchantId}/reconcile-again",
-            post(reconcile_again::<S>),
+            post(reconcile_again::<P>),
         )
         .route(
             "/settlement/merchant-reconciliation/schedule",
-            get(reconcile_schedule::<S>).put(change_reconcile_schedule::<S>),
+            get(reconcile_schedule::<P>).put(change_reconcile_schedule::<P>),
         )
         .route(
             "/settlement/merchant-reconciliation/schedule/changes",
-            get(reconcile_schedule_changes::<S>),
+            get(reconcile_schedule_changes::<P>),
         )
         .route(
             "/settlement/webhook-deliveries",
@@ -284,7 +324,7 @@ fn settlement_routes<S: PaymentUseCases>() -> Router<Arc<Web<S>>> {
         )
         .route(
             "/settlement/payout-stop/merchants/export",
-            get(exports::merchant_payout_stops::<S>),
+            get(exports::merchant_payout_stops::<S, P>),
         )
         .route("/settlement/approvals/export", get(exports::approvals::<S>))
         .route("/settlement/refunds/export", get(exports::refunds::<S>))
@@ -1154,8 +1194,9 @@ fn payment_mark(payment: &Payment) -> Mark {
     }
 }
 
-async fn payable<S: PaymentUseCases>(
+async fn payable<S: PaymentUseCases, P: SettlementUseCases>(
     State(web): State<Arc<Web<S>>>,
+    State(Settling(settlement)): State<Settling<P>>,
     uri: Uri,
     Query(pairs): Query<Vec<(String, String)>>,
 ) -> Response {
@@ -1164,7 +1205,7 @@ async fn payable<S: PaymentUseCases>(
         Err(refused) => return *refused,
     };
     let after = page.after.map(|mark| (mark.since, mark.id));
-    match web.payments.payable_page(after, page.one_more()).await {
+    match settlement.payable_page(after, page.one_more()).await {
         Ok((found, total)) => {
             let queued = page.cut(found, payment_mark);
             Json(PayableQueue {
@@ -1337,6 +1378,132 @@ async fn close_review<S: PaymentUseCases>(
     }
 }
 
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct PaidDespiteCloseDetail<'a> {
+    payment_id: i64,
+    public_id: Option<String>,
+    request_id: &'a str,
+    request_membership_id: &'a str,
+    franchise_id: &'a str,
+    amount: i64,
+    state: &'static str,
+    close_requested_at: String,
+    paid_at: String,
+    refunded_amount: i64,
+    refund_open: bool,
+    closed_by: Option<&'a str>,
+    close_reason: Option<&'a str>,
+    close_reference: Option<&'a str>,
+}
+
+impl<'a> From<&'a PaidDespiteClose> for PaidDespiteCloseDetail<'a> {
+    fn from(listed: &'a PaidDespiteClose) -> Self {
+        let payment = &listed.payment;
+        Self {
+            payment_id: payment.id,
+            public_id: payment.public_id.map(|id| id.to_string()),
+            request_id: payment.request.request_id.as_str(),
+            request_membership_id: payment.request.payer.as_str(),
+            franchise_id: payment.request.merchant.as_str(),
+            amount: payment.request.price.amount(),
+            state: payment.status.as_str(),
+            close_requested_at: jaypay_common::instant::text(listed.close_requested_at),
+            paid_at: instant(&payment.paid_at()),
+            refunded_amount: listed.refunded,
+            refund_open: listed.refund_open,
+            closed_by: listed.closed_by.as_deref(),
+            close_reason: listed.close_reason.as_deref(),
+            close_reference: listed.close_reference.as_deref(),
+        }
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct PaidDespiteCloseQueue<'a> {
+    payments: Vec<PaidDespiteCloseDetail<'a>>,
+    next_after: Option<String>,
+    total: i64,
+}
+
+async fn paid_despite_close<S: PaymentUseCases>(
+    State(web): State<Arc<Web<S>>>,
+    uri: Uri,
+    Query(pairs): Query<Vec<(String, String)>>,
+) -> Response {
+    let page = match QueuePage::asked(&pairs) {
+        Ok(page) => page,
+        Err(refused) => return *refused,
+    };
+    let after = page.after.map(|mark| (mark.since, mark.id));
+    match web
+        .payments
+        .paid_despite_close_page(after, page.one_more())
+        .await
+    {
+        Ok((found, total)) => {
+            let queued = page.cut(found, |listed| Mark {
+                since: listed.close_requested_at,
+                id: listed.payment.id,
+            });
+            Json(PaidDespiteCloseQueue {
+                payments: queued
+                    .items
+                    .iter()
+                    .map(PaidDespiteCloseDetail::from)
+                    .collect(),
+                next_after: queued.next_after,
+                total,
+            })
+            .into_response()
+        }
+        Err(_) => default_error(StatusCode::INTERNAL_SERVER_ERROR, uri.path()),
+    }
+}
+
+async fn acknowledge_paid_despite_close<S: PaymentUseCases>(
+    State(web): State<Arc<Web<S>>>,
+    Path(payment_id): Path<String>,
+    uri: Uri,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let fields: ReasonSent = match read(&headers, &body) {
+        Ok(fields) => fields,
+        Err(refused) => return refused.answer(uri.path()),
+    };
+    let reason = match review_reason(&fields, &headers) {
+        Ok(reason) => reason,
+        Err(refused) => return *refused,
+    };
+    if reason.reference.is_none() {
+        return Answer {
+            error: "REVIEW_REFERENCE_REQUIRED",
+            message: "Send the reference of the evidence, 1 to 200 characters.",
+        }
+        .answer(StatusCode::BAD_REQUEST);
+    }
+    let not_in_review = Answer {
+        error: "NOT_IN_REVIEW",
+        message: "No payment with this id was paid despite a close and still waits for a staff member, so nothing changed.",
+    };
+    let Ok(id) = payment_id.parse::<i64>() else {
+        return not_in_review.answer(StatusCode::CONFLICT);
+    };
+    match web
+        .payments
+        .acknowledge_paid_despite_close(id, reason)
+        .await
+    {
+        Ok(payment) => Json(web.detail(&payment)).into_response(),
+        Err(ReviewRefused::NotInReview) => not_in_review.answer(StatusCode::CONFLICT),
+        Err(ReviewRefused::StoreFailed | ReviewRefused::VoidNotConfirmed) => {
+            default_error(StatusCode::INTERNAL_SERVER_ERROR, uri.path())
+        }
+    }
+}
+
 fn run_of_the_cutover(sent: Sent<String>) -> Option<uuid::Uuid> {
     let run = sent.read().ok().flatten()?;
     uuid::Uuid::parse_str(&run).ok().filter(|run| !run.is_nil())
@@ -1426,8 +1593,8 @@ fn unpaid_reason_asked(asked: &Asked) -> Result<Option<UnpaidReason>, Box<Respon
     }
 }
 
-async fn unpaid<S: PaymentUseCases>(
-    State(web): State<Arc<Web<S>>>,
+async fn unpaid<P: SettlementUseCases>(
+    State(Settling(settlement)): State<Settling<P>>,
     uri: Uri,
     Query(pairs): Query<Vec<(String, String)>>,
 ) -> Response {
@@ -1440,11 +1607,7 @@ async fn unpaid<S: PaymentUseCases>(
         Err(refused) => return *refused,
     };
     let after = page.after.map(|mark| (mark.since, mark.id));
-    match web
-        .payments
-        .unpaid_page(reason, after, page.one_more())
-        .await
-    {
+    match settlement.unpaid_page(reason, after, page.one_more()).await {
         Ok(found) => {
             let queued = page.cut(found.payments, |unpaid| payment_mark(&unpaid.payment));
             Json(UnpaidQueue {
@@ -1606,8 +1769,8 @@ struct PayoutList<'a> {
     next_before: Option<NextPayouts>,
 }
 
-async fn payouts<S: PaymentUseCases>(
-    State(web): State<Arc<Web<S>>>,
+async fn payouts<P: SettlementUseCases>(
+    State(Settling(settlement)): State<Settling<P>>,
     uri: Uri,
     Query(asked): Query<Vec<(String, String)>>,
 ) -> Response {
@@ -1624,7 +1787,7 @@ async fn payouts<S: PaymentUseCases>(
         Ok(page) => page,
         Err(rejection) => return rejection.into_response(),
     };
-    match web.payments.payouts(status, page).await {
+    match settlement.payouts(status, page).await {
         Ok(PayoutsListed { items, next_before }) => Json(PayoutList {
             payouts: items.iter().map(PayoutDetail::from).collect(),
             next_before: next_before.map(NextPayouts::from),
@@ -1639,8 +1802,9 @@ const NOT_HELD_BY_THE_LEDGER: Answer = Answer {
     message: "No paid payment with this id of a merchant that is switched on waits because the ledger refused its payout, so nothing changed.",
 };
 
-async fn settle_again<S: PaymentUseCases>(
+async fn settle_again<S: PaymentUseCases, P: SettlementUseCases>(
     State(web): State<Arc<Web<S>>>,
+    State(Settling(settlement)): State<Settling<P>>,
     Path(payment_id): Path<String>,
     uri: Uri,
     headers: HeaderMap,
@@ -1657,7 +1821,7 @@ async fn settle_again<S: PaymentUseCases>(
     let Ok(id) = payment_id.parse::<i64>() else {
         return NOT_HELD_BY_THE_LEDGER.answer(StatusCode::CONFLICT);
     };
-    match web.payments.settle_again(id, reason).await {
+    match settlement.settle_again(id, reason).await {
         Ok(payment) => Json(web.detail(&payment)).into_response(),
         Err(SettleAgainRefused::NotHeld) => NOT_HELD_BY_THE_LEDGER.answer(StatusCode::CONFLICT),
         Err(SettleAgainRefused::PayoutsStopped) => Answer {
@@ -1754,18 +1918,19 @@ impl ReconciliationDetail {
     }
 }
 
-async fn merchant_mismatches<S: PaymentUseCases>(
-    State(web): State<Arc<Web<S>>>,
+async fn merchant_mismatches<P: SettlementUseCases>(
+    State(Settling(settlement)): State<Settling<P>>,
     uri: Uri,
 ) -> Response {
-    match web.payments.merchant_mismatches().await {
+    match settlement.merchant_mismatches().await {
         Ok(reconciliation) => Json(MismatchList::from(&reconciliation)).into_response(),
         Err(_) => default_error(StatusCode::INTERNAL_SERVER_ERROR, uri.path()),
     }
 }
 
-async fn reconciliation_of<S: PaymentUseCases>(
+async fn reconciliation_of<S: PaymentUseCases, P: SettlementUseCases>(
     State(web): State<Arc<Web<S>>>,
+    State(Settling(settlement)): State<Settling<P>>,
     Path(merchant): Path<String>,
     uri: Uri,
     headers: HeaderMap,
@@ -1774,7 +1939,7 @@ async fn reconciliation_of<S: PaymentUseCases>(
         Ok(merchant) => merchant,
         Err(refused) => return *refused,
     };
-    match web.payments.merchant_reconciliation(&merchant).await {
+    match settlement.merchant_reconciliation(&merchant).await {
         Ok(reconciliation) => {
             Json(ReconciliationDetail::of(&merchant, &reconciliation)).into_response()
         }
@@ -1782,8 +1947,8 @@ async fn reconciliation_of<S: PaymentUseCases>(
     }
 }
 
-async fn reconcile_again<S: PaymentUseCases>(
-    State(web): State<Arc<Web<S>>>,
+async fn reconcile_again<P: SettlementUseCases>(
+    State(Settling(settlement)): State<Settling<P>>,
     Path(merchant): Path<String>,
     uri: Uri,
     headers: HeaderMap,
@@ -1801,7 +1966,7 @@ async fn reconcile_again<S: PaymentUseCases>(
         Ok(merchant) => merchant,
         Err(rejection) => return rejection.into_response(),
     };
-    match web.payments.reconcile_merchant_again(&merchant, reason).await {
+    match settlement.reconcile_merchant_again(&merchant, reason).await {
         Ok(reconciliation) => Json(MerchantReconciledAgain {
             reconciliation: ReconciliationDetail::of(&merchant, &reconciliation),
             mismatches: MismatchList::from(&reconciliation).mismatches,
@@ -1864,18 +2029,18 @@ impl<'a> From<&'a ScheduleChange> for ScheduleChangeDetail<'a> {
     }
 }
 
-async fn reconcile_schedule<S: PaymentUseCases>(
-    State(web): State<Arc<Web<S>>>,
+async fn reconcile_schedule<P: SettlementUseCases>(
+    State(Settling(settlement)): State<Settling<P>>,
     uri: Uri,
 ) -> Response {
-    match web.payments.reconcile_schedule().await {
+    match settlement.reconcile_schedule().await {
         Ok(schedule) => Json(ScheduleDetail::from(&schedule)).into_response(),
         Err(_) => default_error(StatusCode::INTERNAL_SERVER_ERROR, uri.path()),
     }
 }
 
-async fn change_reconcile_schedule<S: PaymentUseCases>(
-    State(web): State<Arc<Web<S>>>,
+async fn change_reconcile_schedule<P: SettlementUseCases>(
+    State(Settling(settlement)): State<Settling<P>>,
     uri: Uri,
     headers: HeaderMap,
     body: Bytes,
@@ -1911,7 +2076,7 @@ async fn change_reconcile_schedule<S: PaymentUseCases>(
         )
         .into_response();
     };
-    match web.payments.change_reconcile_schedule(every, reason).await {
+    match settlement.change_reconcile_schedule(every, reason).await {
         Ok(schedule) => Json(ScheduleDetail::from(&schedule)).into_response(),
         Err(ScheduleRefused::Unchanged) => Answer {
             error: "RECONCILE_EVERY_UNCHANGED",
@@ -1931,8 +2096,8 @@ struct ScheduleChangePage<'a> {
     next_before: Option<String>,
 }
 
-async fn reconcile_schedule_changes<S: PaymentUseCases>(
-    State(web): State<Arc<Web<S>>>,
+async fn reconcile_schedule_changes<P: SettlementUseCases>(
+    State(Settling(settlement)): State<Settling<P>>,
     uri: Uri,
     Query(pairs): Query<Vec<(String, String)>>,
 ) -> Response {
@@ -1941,8 +2106,7 @@ async fn reconcile_schedule_changes<S: PaymentUseCases>(
         Err(refused) => return *refused,
     };
     let before = page.before.map(|mark| (mark.since, mark.id));
-    match web
-        .payments
+    match settlement
         .reconcile_schedule_changes_page(before, page.one_more())
         .await
     {
@@ -2708,8 +2872,9 @@ async fn statistics<S: PaymentUseCases>(
     }
 }
 
-async fn payouts_of<S: PaymentUseCases>(
+async fn payouts_of<S: PaymentUseCases, P: SettlementUseCases>(
     State(web): State<Arc<Web<S>>>,
+    State(Settling(settlement)): State<Settling<P>>,
     Path(merchant): Path<String>,
     uri: Uri,
     headers: HeaderMap,
@@ -2724,7 +2889,7 @@ async fn payouts_of<S: PaymentUseCases>(
         (Ok(period), Ok(page)) => (period, page),
         (Err(rejection), _) | (_, Err(rejection)) => return rejection.into_response(),
     };
-    match web.payments.payouts_of(&merchant, period, page).await {
+    match settlement.payouts_of(&merchant, period, page).await {
         Ok(PayoutsListed { items, next_before }) => Json(PaidOutList {
             payouts: items.iter().map(PaidOutDetail::from).collect(),
             next_before: next_before.map(NextPayouts::from),
@@ -2888,8 +3053,11 @@ async fn merchant_changes<S: PaymentUseCases>(
     }
 }
 
-async fn payout_stop<S: PaymentUseCases>(State(web): State<Arc<Web<S>>>, uri: Uri) -> Response {
-    let Ok(control) = web.payments.payout_control_now().await else {
+async fn payout_stop<P: SettlementUseCases>(
+    State(Settling(settlement)): State<Settling<P>>,
+    uri: Uri,
+) -> Response {
+    let Ok(control) = settlement.payout_control_now().await else {
         return default_error(StatusCode::INTERNAL_SERVER_ERROR, uri.path());
     };
     let control = control.as_ref();
@@ -2910,8 +3078,8 @@ struct PayoutStopList<'a> {
     next_before: Option<i64>,
 }
 
-async fn merchant_payout_stops<S: PaymentUseCases>(
-    State(web): State<Arc<Web<S>>>,
+async fn merchant_payout_stops<P: SettlementUseCases>(
+    State(Settling(settlement)): State<Settling<P>>,
     uri: Uri,
     Query(asked): Query<Vec<(String, String)>>,
 ) -> Response {
@@ -2920,7 +3088,7 @@ async fn merchant_payout_stops<S: PaymentUseCases>(
         Ok(page) => page,
         Err(rejection) => return rejection.into_response(),
     };
-    let control = match web.payments.payout_control_now().await {
+    let control = match settlement.payout_control_now().await {
         Ok(Some(control)) => control,
         Ok(None) => return CONTROL_NOT_READ.answer(StatusCode::SERVICE_UNAVAILABLE),
         Err(_) => return default_error(StatusCode::INTERNAL_SERVER_ERROR, uri.path()),
@@ -2951,8 +3119,8 @@ fn stopped_merchant(sent: Sent<String>) -> Result<Option<MembershipId>, Box<Resp
     }
 }
 
-async fn stop_payouts<S: PaymentUseCases>(
-    State(web): State<Arc<Web<S>>>,
+async fn stop_payouts<P: SettlementUseCases>(
+    State(Settling(settlement)): State<Settling<P>>,
     uri: Uri,
     headers: HeaderMap,
     body: Bytes,
@@ -2970,8 +3138,7 @@ async fn stop_payouts<S: PaymentUseCases>(
         Err(refused) => return *refused,
     };
     let command_key = fields.command_key.read().ok().flatten();
-    match web
-        .payments
+    match settlement
         .stop_payouts(merchant, reason, command_key)
         .await
     {
@@ -2992,8 +3159,8 @@ async fn stop_payouts<S: PaymentUseCases>(
     }
 }
 
-async fn lift<S: PaymentUseCases>(
-    State(web): State<Arc<Web<S>>>,
+async fn lift<P: SettlementUseCases>(
+    State(Settling(settlement)): State<Settling<P>>,
     uri: Uri,
     headers: HeaderMap,
     body: Bytes,
@@ -3025,11 +3192,7 @@ async fn lift<S: PaymentUseCases>(
             _ => None,
         },
     };
-    match web
-        .payments
-        .lift_payout_stop(merchant, reason, command)
-        .await
-    {
+    match settlement.lift_payout_stop(merchant, reason, command).await {
         Ok(receipt) => commanded(&receipt),
         Err(LiftRefused::CommandNotNamed) => COMMAND_NOT_NAMED.answer(StatusCode::BAD_REQUEST),
         Err(LiftRefused::ControlNotRead) => {
@@ -3534,11 +3697,11 @@ struct NegativeBalanceList {
     merchants: Vec<NegativeBalanceDetail>,
 }
 
-async fn negative_balances<S: PaymentUseCases>(
-    State(web): State<Arc<Web<S>>>,
+async fn negative_balances<P: SettlementUseCases>(
+    State(Settling(settlement)): State<Settling<P>>,
     uri: Uri,
 ) -> Response {
-    match web.payments.negative_balances().await {
+    match settlement.negative_balances().await {
         Ok(negative) => Json(NegativeBalanceList {
             merchants: negative.iter().map(NegativeBalanceDetail::from).collect(),
         })

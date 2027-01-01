@@ -8,11 +8,13 @@ use time::{Date, OffsetDateTime};
 use tracing::{error, info, warn};
 
 use super::{
-    Bank, BankNotAnswered, Encryption, FlowSteps, LedgerTook, Members, MoneyLedger, PaymentService,
-    PayoutControl, RepeatedRequests, SettlementRun, Store, StoreFailed, Wallet, WebhookSender,
+    BankNotAnswered, FlowSteps, MerchantReconciliations, MoneyLedger, PayoutAuthority, PayoutBank,
+    PayoutControl, Payouts, SettlementRun, SettlementService, StoreFailed,
+    ledger_answers::LedgerTook,
 };
 use crate::domain::{
     LedgerAnswer, MembershipId, MoneyControl, Payment, PayoutAccountId, PayoutStatus,
+    RECONCILIATION_UNREAD,
     payout_batch::{
         ACCOUNT_NOT_ANSWERED, ACCOUNT_NOT_REGISTERED, BALANCE_NEGATIVE, BLOCKED, BatchAnswer,
         BatchAsked, BatchFollowed, BatchKept, BatchOutcome, BatchStage, BatchTold, BatchWait,
@@ -165,15 +167,12 @@ enum Followed {
     Stopped,
 }
 
-impl<S, M, W, B, F, H, E> PaymentService<S, M, W, B, F, H, E>
+impl<S, L, B, F> SettlementService<S, L, B, F>
 where
-    S: Store + Sync,
-    M: Members + Sync,
-    W: Wallet + MoneyLedger + PayoutControl + Sync,
-    B: Bank + Sync,
-    F: FlowSteps + RepeatedRequests + Sync,
-    H: WebhookSender + Sync,
-    E: Encryption + Sync,
+    S: Payouts + PayoutBatches + PayoutAuthority + MerchantReconciliations + Sync,
+    L: MoneyLedger + PayoutControl + Sync,
+    B: PayoutBank + Sync,
+    F: FlowSteps + Sync,
 {
     pub async fn pay_merchants_by_batch(
         &self,
@@ -277,6 +276,24 @@ where
         } else {
             SettlementRun::PaidOut
         })
+    }
+
+    async fn what_the_books_hold(&self) -> Result<Option<SettlementRun>, StoreFailed> {
+        match self.ledger_reconciles().await? {
+            Some(true) => {}
+            Some(false) => return Ok(Some(SettlementRun::LedgerNotReconciled)),
+            None => {
+                warn!("Settlement pays nothing out in this run, because {RECONCILIATION_UNREAD}");
+                return Ok(Some(SettlementRun::LedgerUnread));
+            }
+        }
+        if self.reconcile_merchants().await?.is_none() {
+            warn!(
+                "Settlement pays nothing out in this run, because the ledger of each merchant could not be read"
+            );
+            return Ok(Some(SettlementRun::MerchantLedgersUnread));
+        }
+        Ok(None)
     }
 
     async fn waits(&self, of: &MerchantDue, reason: &'static str) -> Result<(), StoreFailed> {
@@ -473,20 +490,6 @@ where
             self.flow.settlement_started(payment);
             self.flow.paid_out(payment, PayoutStatus::Paid);
             self.flow.settled(payment);
-        }
-        Ok(())
-    }
-
-    pub async fn tell_the_flow_of_a_payout_the_offset_took_whole(
-        &self,
-        payment_id: i64,
-    ) -> Result<(), StoreFailed> {
-        if let Some(payment) = self.store.find(payment_id).await?
-            && payment.offset_took_the_payout_whole()
-        {
-            self.flow.settlement_started(&payment);
-            self.flow.paid_out(&payment, PayoutStatus::Paid);
-            self.flow.settled(&payment);
         }
         Ok(())
     }

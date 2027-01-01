@@ -6,6 +6,7 @@ What each release adds and changes, newest first. Every PR into `main` that chan
 
 ### Added
 
+- The Reviews page lists the payments that were paid although a staff member had started to close them, with who asked for the close and why, until the whole price is refunded or a person keeps one as paid with a reason and a reference. payment-service serves `GET /payment/reviews/paid-despite-close`, `POST /payment/reviews/{paymentId}/acknowledge-paid-despite-close` and the gauge `jaypay_payment_paid_despite_close`. Payment migration `0090` adds `payment.close_acknowledged_at` and lists those of before too, and 0.23.0 runs on the schema. The alert `PaymentSweepGaveUp` is now `PaymentWaitsForAPerson` and fires for both lists of payments, so a silence or a route by the old name has to change ([#669](https://github.com/chrysaor/jaypay-rs/issues/669))
 - money-service lets one person change the largest payout batch of one merchant without a stop of the payouts, up to an amount that two people set with the new scope `ONE_PERSON` of the payout limits. Migration `0118` of the database `money` adds it at zero, so nothing changes until two people raise it, and only payment-service may send a change. No page sends one yet. Each change is kept with the staff member and the reason. See [change the limits of the payouts](docs/runbooks/payout-budget-limits.md#one-person-changes-the-limit-of-a-merchant) ([#1231](https://github.com/chrysaor/jaypay-rs/issues/1231))
 
 - The membership service can read its AWS encryption key from one named, immutable Kubernetes Secret at startup. It validates the approved Secret UID and the original writer fixture before opening the database. Deployed configurations still use Vault ([#1232](https://github.com/chrysaor/jaypay-rs/issues/1232))
@@ -23,9 +24,11 @@ What each release adds and changes, newest first. Every PR into `main` that chan
 
 ### Fixed
 
+- A late answer of a close no longer blocks a payment that a staff member tried again since. Whether a close is pending is read from `payment.close_requested_at` and no longer from the last action of `review_action`. Payment migration `0089` fills it for the closes that were asked before 0.20.0 and still wait, 0.23.0 runs on the schema, and the gauge `jaypay_payment_close_rules_disagree` is gone ([#666](https://github.com/chrysaor/jaypay-rs/issues/666))
 - A registry response that ends early now holds only the affected image in the release proof rehearsal. Other verified images can proceed ([#1021](https://github.com/chrysaor/jaypay-rs/issues/1021))
 
 - `make cluster-up` now requires native Pod policies in both environments. On a new cluster it verifies enforcement before synchronizing workloads ([#194](https://github.com/chrysaor/jaypay-rs/issues/194))
+- The chart check now catches a Service port that differs from the port on any selected Pod template, even when the NetworkPolicy agrees with the Service ([#202](https://github.com/chrysaor/jaypay-rs/issues/202))
 
 - Dev readiness now checks the environment commit requested with `PARITY_CANDIDATE`. Both readiness and GitOps comparison reject annotated tag objects in place of commits ([#194](https://github.com/chrysaor/jaypay-rs/issues/194))
 

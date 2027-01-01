@@ -387,7 +387,7 @@ async fn a_stop_of_one_merchant_holds_only_its_payouts_names_its_cause_and_outli
     assert_eq!(error(&again), "PAYOUTS_ALREADY_STOPPED");
 
     service.settle().await;
-    service.payments.reconcile_merchants().await.unwrap();
+    service.settlement.reconcile_merchants().await.unwrap();
     service.settle().await;
 
     assert_eq!(service.status_of(paid).await, "SETTLED");

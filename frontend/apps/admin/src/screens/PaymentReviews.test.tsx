@@ -1,5 +1,5 @@
 import { fakeRoutes, jsonBody } from '@jaypay/api/testing'
-import { screen, within } from '@testing-library/react'
+import { screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { describe, expect, test } from 'vitest'
 import { renderApp, signedInAs } from '../test/render'
@@ -13,6 +13,7 @@ const others = {
   'GET /api/money/ledger/clearing/direct-top-ups?size=50': { body: { directTopUps: [], nextAfter: null, total: 0 } },
   'GET /api/remittance/remittance/reviews?size=50': { body: queued([]) },
   'GET /api/membership/memberships/pending-accounts?size=50': { body: { pendingAccounts: [], nextAfter: null, total: 0 } },
+  'GET /api/payment/payment/reviews/paid-despite-close?size=50': { body: { payments: [], nextAfter: null, total: 0 } },
 }
 const listRoute = 'GET /api/payment/payment/reviews?size=50'
 const retryRoute = 'POST /api/payment/payment/reviews/41/retry'
@@ -104,8 +105,8 @@ describe('payment reviews', () => {
     expect(jsonBody(sent)).toEqual({ reasonCode: 'SYSTEM_FAULT', reason: 'The payer paid another way' })
   })
 
-  test('closing a payment whose debit was applied says that it finished as paid', async () => {
-    fakeRoutes({
+  test('closing a payment whose debit was applied says that it finished as paid and reads what was paid despite a close again', async () => {
+    const received = fakeRoutes({
       ...signedInAs('OPERATOR'),
       ...others,
       [listRoute]: { body: queued([review]) },
@@ -115,11 +116,20 @@ describe('payment reviews', () => {
     const user = userEvent.setup()
 
     await user.type(await screen.findByLabelText('Reason for pay-1'), 'Checked')
+    const reads = () =>
+      received.filter((request) => request.url.startsWith('/api/payment/payment/reviews/paid-despite-close')).length
+    await waitFor(() => {
+      expect(reads()).toBeGreaterThan(0)
+    })
+    const readBefore = reads()
     await user.click(screen.getByRole('button', { name: 'Void the debit and close' }))
 
     expect(await screen.findByRole('status')).toHaveTextContent(
       'The debit had been applied, so the payment is now PAID and the payer stays debited.',
     )
+    await waitFor(() => {
+      expect(reads()).toBeGreaterThan(readBefore)
+    })
   })
 
   test('pages the payments oldest first after the mark of the page before and back to the oldest', async () => {

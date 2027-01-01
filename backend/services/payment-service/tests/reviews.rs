@@ -1,13 +1,25 @@
 mod support;
 
-use jaypay_common::metrics::Metrics;
-use payment_service::{CLOSE_RULES_DISAGREE, CLOSE_RULES_DISAGREE_HELP, watch_close_rules};
+use payment_service::{
+    Policy,
+    application::{PaymentUseCases, SweepPolicy},
+    domain::{PaymentStatus, Reason, ReasonCode},
+};
 use reqwest::StatusCode;
 use serde_json::{Value, json};
-use support::{Payment, payment, request_id};
+use support::{Payment, payment, request_id, test_policy};
 use time::OffsetDateTime;
 
 const STAFF: &str = "operator-kim";
+
+fn looked_at() -> Reason {
+    Reason {
+        code: ReasonCode::SystemFault,
+        note: "Looked at it".to_owned(),
+        reference: None,
+        staff: STAFF.to_owned(),
+    }
+}
 
 struct Stuck {
     service: Payment,
@@ -774,36 +786,10 @@ impl Stuck {
             .await
             .unwrap()
     }
-
-    async fn close_rules_disagreeing(&self) -> String {
-        let metrics = Metrics::default();
-        let gauge = metrics.gauge(CLOSE_RULES_DISAGREE, CLOSE_RULES_DISAGREE_HELP);
-        watch_close_rules(&self.service.payments, &gauge).await;
-        metrics
-            .encode()
-            .lines()
-            .find(|line| line.starts_with(&format!("{CLOSE_RULES_DISAGREE} ")))
-            .unwrap()
-            .to_owned()
-    }
-
-    async fn a_late_answer_of_an_earlier_close_is_written(&self) {
-        sqlx::query(
-            "INSERT INTO review_action \
-             (payment_id, action, status_before, reason_code, reason, reference, staff, outcome) \
-             VALUES ($1, 'CLOSE', 'REQUESTED', 'SYSTEM_FAULT', 'late', 'CASE-9', $2, 'VOID_NOT_CONFIRMED')",
-        )
-        .bind(self.id)
-        .bind(STAFF)
-        .execute(self.service.database.pool())
-        .await
-        .unwrap();
-    }
 }
 
 #[tokio::test]
-async fn the_payment_keeps_when_a_close_was_asked_until_a_retry_or_the_end_of_the_close_and_a_disagreement_with_the_history_is_counted()
- {
+async fn the_payment_keeps_when_a_close_was_asked_until_a_retry_or_the_end_of_the_close() {
     let stuck = Stuck::before_the_debit().await;
     assert_eq!(stuck.close_requested_at().await, None);
 
@@ -811,44 +797,60 @@ async fn the_payment_keeps_when_a_close_was_asked_until_a_retry_or_the_end_of_th
     let asked = stuck.close_requested_at().await;
     let refused_again = stuck.close().await;
     let kept = stuck.close_requested_at().await;
-    let agreeing_while_closing = stuck.close_rules_disagreeing().await;
 
     assert_eq!(refused.1["error"], "VOID_NOT_CONFIRMED");
     assert_eq!(refused_again.1["error"], "VOID_NOT_CONFIRMED");
     assert!(asked.is_some());
     assert_eq!(kept, asked);
-    assert_eq!(agreeing_while_closing, format!("{CLOSE_RULES_DISAGREE} 0"));
 
     let tried = stuck
         .retry(json!({"reasonCode": "CUSTOMER_REQUEST", "reason": "The customer wants to pay"}))
         .await;
     assert_eq!(tried.0, StatusCode::OK, "{}", tried.1);
     assert_eq!(stuck.close_requested_at().await, None);
-    assert_eq!(
-        stuck.close_rules_disagreeing().await,
-        format!("{CLOSE_RULES_DISAGREE} 0")
-    );
-
-    stuck.a_late_answer_of_an_earlier_close_is_written().await;
-    assert_eq!(stuck.close_requested_at().await, None);
-    assert_eq!(
-        stuck.close_rules_disagreeing().await,
-        format!("{CLOSE_RULES_DISAGREE} 1")
-    );
 
     stuck.money_service_answers_again();
     let closed = stuck.close().await;
     assert_eq!(closed.0, StatusCode::OK, "{}", closed.1);
     assert_eq!(closed.1["paymentStatus"], "FAILED");
     assert_eq!(stuck.close_requested_at().await, None);
+}
+
+#[tokio::test]
+async fn closing_again_after_the_answer_of_a_committed_void_was_lost_ends_the_payment_failed_and_debits_nothing()
+ {
+    let stuck = Stuck::before_the_debit().await;
+    stuck.money_service_answers_again();
+    stuck
+        .service
+        .jaypay
+        .with(|ledger| ledger.lose_next_void_answer.insert(stuck.payer.clone()));
+
+    let lost = stuck.close().await;
+    let still_listed = stuck.reviews().await.len();
+    let closed = stuck.close().await;
+
+    assert_eq!(lost.0, StatusCode::SERVICE_UNAVAILABLE, "{}", lost.1);
+    assert_eq!(lost.1["error"], "VOID_NOT_CONFIRMED");
+    assert_eq!(still_listed, 1);
+    assert_eq!(closed.0, StatusCode::OK, "{}", closed.1);
+    assert_eq!(closed.1["paymentStatus"], "FAILED");
+    assert_eq!(closed.1["debit"], "VOIDED");
+    assert_eq!(stuck.service.jaypay.balance(&stuck.payer), 10000);
+    assert_eq!(stuck.voids_asked(), 2);
     assert_eq!(
-        stuck.close_rules_disagreeing().await,
-        format!("{CLOSE_RULES_DISAGREE} 0")
+        stuck.closings().await,
+        [
+            stuck.closing("STARTED", false),
+            stuck.closing("VOID_NOT_CONFIRMED", false),
+            stuck.closing("STARTED", false),
+            stuck.closing("DEBIT_VOIDED", true),
+        ]
     );
 }
 
 #[tokio::test]
-async fn a_payment_a_repeated_request_pays_while_a_close_is_starting_keeps_no_close() {
+async fn the_payment_row_alone_says_that_a_close_is_pending() {
     let stuck = Stuck::before_the_debit().await;
     let merchant = stuck.reviews().await[0]["franchiseId"]
         .as_str()
@@ -861,16 +863,48 @@ async fn a_payment_a_repeated_request_pays_while_a_close_is_starting_keeps_no_cl
         .unwrap();
     stuck.money_service_answers_again();
 
+    let listed = stuck.reviews().await;
     let repeated = stuck
         .service
         .post(&payment(&stuck.request_id, &stuck.payer, &merchant, "3000"))
         .await;
 
-    assert_eq!(repeated.0, StatusCode::OK, "{}", repeated.1);
-    assert_eq!(repeated.1["paymentStatus"], "PAID");
-    assert_eq!(stuck.close_requested_at().await, None);
     assert_eq!(
-        stuck.close_rules_disagreeing().await,
-        format!("{CLOSE_RULES_DISAGREE} 0")
+        listed[0]["lastError"],
+        "A staff member started to close the payment and the close did not finish"
     );
+    assert_eq!(repeated.0, StatusCode::CONFLICT, "{}", repeated.1);
+    assert_eq!(repeated.1["error"], "PAYMENT_BEING_CLOSED");
+    assert_eq!(stuck.service.jaypay.balance(&stuck.payer), 10000);
+}
+
+#[tokio::test]
+async fn a_sweep_that_would_try_more_often_leaves_a_payment_whose_close_is_pending_to_the_staff() {
+    let stuck = Stuck::before_the_debit().await;
+    stuck.close().await;
+    stuck.money_service_answers_again();
+    stuck.service.requests_grow_half_a_minute_older().await;
+    stuck.service.requests_grow_half_a_minute_older().await;
+    let policy = test_policy();
+    let patient = stuck.service.instance(Policy {
+        sweep: SweepPolicy {
+            attempts: policy.sweep.attempts + 2,
+            ..policy.sweep
+        },
+        ..policy
+    });
+
+    patient.sweep().await.unwrap();
+
+    assert_eq!(stuck.service.status_of(stuck.id).await, "REQUESTED");
+    assert_eq!(stuck.service.jaypay.balance(&stuck.payer), 10000);
+    assert_eq!(patient.given_up().await, Ok(1));
+    let (listed, total) = patient.review_page(None, 10).await.unwrap();
+    assert_eq!((listed.len(), total), (1, 1));
+
+    let closed = patient
+        .close_review(stuck.id, looked_at())
+        .await
+        .unwrap_or_else(|refused| panic!("{refused:?}"));
+    assert_eq!(closed.payment.status, PaymentStatus::Failed);
 }

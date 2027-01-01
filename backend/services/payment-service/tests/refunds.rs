@@ -147,7 +147,7 @@ async fn summary(service: &Payment, paid: &Paid) -> Value {
 }
 
 async fn mismatches(service: &Payment) -> Value {
-    service.payments.reconcile_merchants().await.unwrap();
+    service.settlement.reconcile_merchants().await.unwrap();
     let (status, found) = service.get("/settlement/merchant-reconciliation").await;
     assert_eq!(status, StatusCode::OK, "{found}");
     found["mismatches"].clone()
@@ -1575,9 +1575,9 @@ fn part_refunded(
 }
 
 fn a_run_of_the_batches(service: &Payment) -> impl Future<Output = ()> + Send + 'static {
-    let payments = service.payments.clone();
+    let settlement = service.settlement.clone();
     async move {
-        payments
+        settlement
             .pay_merchants_by_batch(&support::batches::tokyo(), &support::Unleased)
             .await
             .unwrap();

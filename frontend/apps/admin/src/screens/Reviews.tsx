@@ -1,6 +1,7 @@
 import { useIsFetching, useQueryClient } from '@tanstack/react-query'
 import { readServerAgain } from '../queryClient'
 import { DirectTopUps } from './DirectTopUps'
+import { PaidDespiteClose } from './PaidDespiteClose'
 import { PaymentReviews } from './PaymentReviews'
 import { PendingAccounts } from './PendingAccounts'
 import { RemittanceReviews } from './RemittanceReviews'
@@ -29,6 +30,7 @@ export function Reviews() {
       <DirectTopUps />
       <RemittanceReviews />
       <PaymentReviews />
+      <PaidDespiteClose />
       <PendingAccounts />
     </>
   )

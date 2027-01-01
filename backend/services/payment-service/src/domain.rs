@@ -1043,10 +1043,6 @@ impl Payment {
             && !self.status.marked_paid_out()
     }
 
-    pub fn offset_took_the_payout_whole(&self) -> bool {
-        self.status.marked_paid_out() && self.payout.is_some_and(|payout| payout.sent() == 0)
-    }
-
     pub fn refundable(&self) -> i64 {
         match self.status.customer_payment() {
             CustomerPayment::Received => self.left_of_the_price(),
@@ -1724,6 +1720,17 @@ impl DebitVoiding {
 pub struct ClosedReview {
     pub payment: Payment,
     pub debit: DebitVoiding,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PaidDespiteClose {
+    pub payment: Payment,
+    pub close_requested_at: OffsetDateTime,
+    pub refunded: i64,
+    pub refund_open: bool,
+    pub closed_by: Option<String>,
+    pub close_reason: Option<String>,
+    pub close_reference: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

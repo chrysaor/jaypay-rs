@@ -5,7 +5,7 @@ use tracing::warn;
 use uuid::Uuid;
 
 use crate::{
-    application::{Bank, BankNotAnswered},
+    application::{Bank, BankNotAnswered, PayoutBank},
     domain::{
         AccountCheck, AccountOnFile, AccountRefusal, BankAccount, BusinessNumber, Currency,
         MembershipId, MoneyControl, PayoutAccountId, payout_batch::PayoutBatch,
@@ -194,45 +194,6 @@ impl Bank for BankingService {
         Ok(AccountOnFile::Valid(account, registration))
     }
 
-    async fn payout_account(
-        &self,
-        merchant: &MembershipId,
-    ) -> Result<Option<PayoutAccountId>, BankNotAnswered> {
-        let reply = self
-            .client
-            .exchange(
-                Method::GET,
-                &self.base,
-                "/banking/payout-accounts/{merchantId}",
-                &[merchant.as_str()],
-                |request| request,
-            )
-            .await
-            .map_err(|unanswered| {
-                warn!(merchant_id = merchant.as_str(), error = %unanswered, "banking-service did not answer about the payout account of a merchant");
-                BankNotAnswered
-            })?;
-        let answered = match reply.status {
-            StatusCode::OK => serde_json::from_slice::<DesignatedAccount>(&reply.body)
-                .ok()
-                .and_then(|account| account.of(merchant))
-                .map(Some),
-            StatusCode::NOT_FOUND => serde_json::from_slice::<Refused>(&reply.body)
-                .ok()
-                .filter(|refused| refused.error == NOT_DESIGNATED)
-                .map(|_| None),
-            _ => None,
-        };
-        answered.ok_or_else(|| {
-            warn!(
-                merchant_id = merchant.as_str(),
-                status = reply.status.as_u16(),
-                "banking-service answered about the payout account of a merchant with nothing this version reads"
-            );
-            BankNotAnswered
-        })
-    }
-
     async fn check_account(
         &self,
         account: &BankAccount,
@@ -273,6 +234,47 @@ impl Bank for BankingService {
                 Err(BankNotAnswered)
             }
         }
+    }
+}
+
+impl PayoutBank for BankingService {
+    async fn payout_account(
+        &self,
+        merchant: &MembershipId,
+    ) -> Result<Option<PayoutAccountId>, BankNotAnswered> {
+        let reply = self
+            .client
+            .exchange(
+                Method::GET,
+                &self.base,
+                "/banking/payout-accounts/{merchantId}",
+                &[merchant.as_str()],
+                |request| request,
+            )
+            .await
+            .map_err(|unanswered| {
+                warn!(merchant_id = merchant.as_str(), error = %unanswered, "banking-service did not answer about the payout account of a merchant");
+                BankNotAnswered
+            })?;
+        let answered = match reply.status {
+            StatusCode::OK => serde_json::from_slice::<DesignatedAccount>(&reply.body)
+                .ok()
+                .and_then(|account| account.of(merchant))
+                .map(Some),
+            StatusCode::NOT_FOUND => serde_json::from_slice::<Refused>(&reply.body)
+                .ok()
+                .filter(|refused| refused.error == NOT_DESIGNATED)
+                .map(|_| None),
+            _ => None,
+        };
+        answered.ok_or_else(|| {
+            warn!(
+                merchant_id = merchant.as_str(),
+                status = reply.status.as_u16(),
+                "banking-service answered about the payout account of a merchant with nothing this version reads"
+            );
+            BankNotAnswered
+        })
     }
 
     async fn prepare_batch(&self, batch: &PayoutBatch, control: &MoneyControl) -> bool {

@@ -1572,23 +1572,63 @@ tests:
         alertname: RemittancesDifferFromTheLedger
         exp_alerts: []
 
-  - name: a payment the sweep gave up raises the alert
+  - name: a payment the sweep gave up raises the alert, also while no instance counts the ones paid despite a close
     interval: 1m
     input_series:
       - series: 'jaypay_payment_sweeps_given_up{instance="payment-service:9080", job="jaypay", service="payment-service"}'
         values: '0x5 3x10'
     alert_rule_test:
       - eval_time: 4m
-        alertname: PaymentSweepGaveUp
+        alertname: PaymentWaitsForAPerson
         exp_alerts: []
       - eval_time: 8m
-        alertname: PaymentSweepGaveUp
+        alertname: PaymentWaitsForAPerson
         exp_alerts:
           - exp_labels:
               severity: warning
               service: payment-service
             exp_annotations:
-              summary: 3 payments are unfinished and the sweep no longer tries them
+              summary: Payments wait for a staff member on the Reviews page, because the sweep no longer tries them or they were paid despite a close
+
+  - name: a payment paid despite a close raises the same alert
+    interval: 1m
+    input_series:
+      - series: 'jaypay_payment_sweeps_given_up{instance="payment-service:9080", job="jaypay", service="payment-service"}'
+        values: '0x15'
+      - series: 'jaypay_payment_paid_despite_close{instance="payment-service:9080", job="jaypay", service="payment-service"}'
+        values: '0x5 1x10'
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: PaymentWaitsForAPerson
+        exp_alerts: []
+      - eval_time: 8m
+        alertname: PaymentWaitsForAPerson
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              service: payment-service
+            exp_annotations:
+              summary: Payments wait for a staff member on the Reviews page, because the sweep no longer tries them or they were paid despite a close
+
+  - name: payments of both kinds raise one alert
+    interval: 1m
+    input_series:
+      - series: 'jaypay_payment_sweeps_given_up{instance="payment-service:9080", job="jaypay", service="payment-service"}'
+        values: '0x5 3x10'
+      - series: 'jaypay_payment_paid_despite_close{instance="payment-service:9080", job="jaypay", service="payment-service"}'
+        values: '0x5 1x10'
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: PaymentWaitsForAPerson
+        exp_alerts: []
+      - eval_time: 8m
+        alertname: PaymentWaitsForAPerson
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              service: payment-service
+            exp_annotations:
+              summary: Payments wait for a staff member on the Reviews page, because the sweep no longer tries them or they were paid despite a close
 
   - name: a member whose account the check gave up on raises the alert
     interval: 1m

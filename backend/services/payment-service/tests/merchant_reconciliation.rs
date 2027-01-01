@@ -49,7 +49,7 @@ impl Merchants {
 
     async fn reconciled(&self) -> Value {
         self.service
-            .payments
+            .settlement
             .reconcile_merchants()
             .await
             .unwrap()
@@ -463,7 +463,7 @@ async fn reads_the_ledger_only_up_to_the_last_payment_it_read() {
 
     merchants
         .service
-        .payments
+        .settlement
         .reconcile_merchants()
         .await
         .unwrap()

@@ -20,7 +20,7 @@ use time::OffsetDateTime;
 
 use super::{
     Asked, CONTROL_NOT_READ, MismatchDetail, NegativeBalanceDetail, PayoutDetail, PayoutStopDetail,
-    RefundDetail, STAFF_NOT_NAMED, ScheduleChangeDetail, UnpaidDetail, Web, instant,
+    RefundDetail, STAFF_NOT_NAMED, ScheduleChangeDetail, Settling, UnpaidDetail, Web, instant,
     payout_status_unknown, refund_status_unknown, rejected, staff_named, unpaid_reason_asked,
     webhooks::DeliveryDetail,
 };
@@ -29,7 +29,7 @@ use crate::{
         csv,
         settlement_site::{Reader, SettlementRole, groups_held, mask_member_ids},
     },
-    application::{PaymentUseCases, StoreFailed},
+    application::{PaymentUseCases, SettlementUseCases, StoreFailed},
     domain::{
         ControlBlock, Listed, PayoutStatus, RefundStatus,
         export::{
@@ -559,8 +559,9 @@ pub(super) async fn schedule_changes<S: PaymentUseCases>(
     .await
 }
 
-pub(super) async fn merchant_payout_stops<S: PaymentUseCases>(
+pub(super) async fn merchant_payout_stops<S: PaymentUseCases, P: SettlementUseCases>(
     State(web): Site<S>,
+    State(Settling(settlement)): State<Settling<P>>,
     Extension(reader): Extension<Reader>,
     uri: Uri,
     headers: HeaderMap,
@@ -569,7 +570,7 @@ pub(super) async fn merchant_payout_stops<S: PaymentUseCases>(
         Ok(asker) => asker,
         Err(refused) => return *refused,
     };
-    let control = match web.payments.payout_control_now().await {
+    let control = match settlement.payout_control_now().await {
         Ok(Some(control)) => control,
         Ok(None) => return CONTROL_NOT_READ.answer(StatusCode::SERVICE_UNAVAILABLE),
         Err(_) => return default_error(StatusCode::INTERNAL_SERVER_ERROR, uri.path()),
