@@ -24,6 +24,7 @@ What each release adds and changes, newest first. Every PR into `main` that chan
 ### Fixed
 
 - `make cluster-up` now requires native Pod policies in both environments. On a new cluster it verifies enforcement before synchronizing workloads ([#194](https://github.com/chrysaor/jaypay-rs/issues/194))
+- The chart check now catches a Service port that differs from the port on any selected Pod template, even when the NetworkPolicy agrees with the Service ([#202](https://github.com/chrysaor/jaypay-rs/issues/202))
 
 - Dev readiness now checks the environment commit requested with `PARITY_CANDIDATE`. Both readiness and GitOps comparison reject annotated tag objects in place of commits ([#194](https://github.com/chrysaor/jaypay-rs/issues/194))
 

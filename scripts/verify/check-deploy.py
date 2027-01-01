@@ -635,6 +635,7 @@ def network_policies(root, rendered_dir, write):
                 outputs.setdefault(env, set()).update(derived)
                 continue
             label = scope if env == scope else PLATFORMS[scope]
+            problems += [f"{label}: {problem}" for problem in network_policy.service_port_problems(manifests, namespace)]
             service_dir = os.path.join(root, "deploy", "envs", env, "service")
             guarded = {os.path.splitext(name)[0] for name in os.listdir(service_dir)} if os.path.isdir(service_dir) else set()
             problems += [f"{label}: {problem}" for problem in network_policy.caller_problems(callers, derived, guarded, network_policy.accounts(manifests))]
