@@ -12,8 +12,8 @@
       "rule": "10027",
       "name": "Information Disclosure - Suspicious Comments",
       "risk": "Informational",
-      "sites": ["web", "admin", "settlement", "shop"],
-      "reason": "The match is the word FROM in an error message of react-router inside the minified bundle, next to a link to github.com/ungap/url-search-params. It is code of a library, not a comment of ours, and names nothing of JayPay."
+      "sites": ["web", "admin", "settlement", "shop", "developers"],
+      "reason": "The match is the word FROM in an error message of react-router inside the minified bundle, next to a link to github.com/ungap/url-search-params. It is code of a library, not a comment of ours, and names nothing of JayPay. On the developer site the match is the word query in the guide of the checkout, which the scan takes for a comment because the address http://localhost:8099 stands before it. Every reader of the page sees that text."
     },
     {
       "rule": "10049",
