@@ -416,7 +416,7 @@ async fn the_read_answers_its_findings_and_the_currency_of_each_mismatch() {
         )
         .await;
 
-    let (status, read) = service.get("/ledger/reconciliation").await;
+    let (status, read) = service.get("/ledger/reconciliation?freshness=strict").await;
 
     assert_eq!(status, StatusCode::OK, "{read}");
     assert_eq!(read["result"], "MISMATCH");
@@ -447,7 +447,7 @@ async fn the_read_answers_its_findings_and_the_currency_of_each_mismatch() {
     assert_eq!(shown["algorithmVersion"], 3);
     assert_eq!(shown["findings"], read["findings"]);
     assert_eq!(read["contract"], 2);
-    assert_eq!(read["freshness"], "SHARED");
+    assert_eq!(read["freshness"], "STRICT");
     assert_eq!(read["scope"], "GLOBAL");
     assert_eq!(read["merchantOverflow"], false);
     assert_eq!(read["merchantsDiffering"], serde_json::json!([]));

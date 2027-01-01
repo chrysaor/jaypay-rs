@@ -318,7 +318,7 @@ class LocalClusterTest(unittest.TestCase):
         with mock.patch.object(local_cluster.urllib.request, "urlopen", opened):
             status, ledger = found.ledger(None)
         self.assertEqual((status, ledger), (200, {"difference": 0, "unbalancedEntries": 0, "mismatchedWalletCount": 0}))
-        self.assertEqual(asked[0].full_url, "http://127.0.0.1:40123/ledger/reconciliation")
+        self.assertEqual(asked[0].full_url, "http://127.0.0.1:40123/ledger/reconciliation?freshness=strict")
         self.assertEqual(asked[0].get_header("X-jaypay-service-token"), minted)
         self.assertEqual(asked[0].get_header("X-jaypay-service"), "gateway")
         self.assertEqual(kubectl.commands[-1][5:], ["--namespace", "envoy-gateway-system", "create", "token", "envoy-local-gateway-0a1b2c3d", "--audience", "money-service", "--duration", "10m"])

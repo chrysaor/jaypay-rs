@@ -101,6 +101,7 @@ use crate::{
 pub const NAME: &str = "money-service";
 pub const AMOUNT_MAX: i64 = 10_000_000;
 pub const RECONCILE_EVERY: Duration = Duration::from_secs(60);
+pub const RECOUNT_RECONCILIATIONS_EVERY: Duration = Duration::from_secs(60);
 pub const SCHEDULED_RECONCILIATION_BUDGET: Duration = Duration::from_secs(25);
 pub const ON_DEMAND_RECONCILIATION_BUDGET: Duration = Duration::from_secs(8);
 pub const RECONCILIATION_ABANDONED_AFTER: Duration = Duration::from_secs(5);
@@ -113,6 +114,7 @@ pub const RECONCILIATION_TIMING: ReconciliationTiming = ReconciliationTiming {
 };
 pub const ASKED_RECONCILIATIONS: AskedReads = AskedReads {
     spacing: Duration::from_secs(5),
+    shared_for: Duration::from_secs(60),
     callers: 64,
     callers_not_a_service: 32,
     caller_deadline: Duration::from_secs(15),
@@ -261,6 +263,10 @@ pub async fn app(metrics: Metrics) -> Result<App, Box<dyn Error>> {
     let reconciling = reconciliations.clone();
     workers.start("reconcile", RESTART_AFTER, move || {
         reconcile_every(reconciling.clone())
+    });
+    let recounting = reconciliations.clone();
+    workers.start("recount-reconciliations", RESTART_AFTER, move || {
+        recount_reconciliations_every(recounting.clone(), RECOUNT_RECONCILIATIONS_EVERY)
     });
     let bank_balance_gauges = BankBalanceGauges::new(&metrics);
     let balances = Arc::new(bank_balances(
@@ -643,13 +649,19 @@ pub async fn reconcile_every(reconciliations: Arc<Reconciliations>) {
         if reconciliations.run_slot().await.is_err() {
             tracing::warn!("Could not run the scheduled reconciliation of the ledger");
         }
-        if reconciliations.recount().await.is_err() {
-            tracing::warn!("Could not read the latest reconciliation of the ledger for its gauges");
-        }
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap_or_default();
         sleep(until_the_next_slot(every, now)).await;
+    }
+}
+
+pub async fn recount_reconciliations_every(reconciliations: Arc<Reconciliations>, every: Duration) {
+    loop {
+        if reconciliations.recount().await.is_err() {
+            tracing::warn!("Could not read the latest reconciliation of the ledger for its gauges");
+        }
+        sleep(every).await;
     }
 }
 
