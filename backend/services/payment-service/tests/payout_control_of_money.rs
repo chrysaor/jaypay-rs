@@ -26,7 +26,7 @@ impl Controlled {
         let postgres = Postgres::start().await;
         let money = Arc::new(Money::beside(&postgres, ledger).await);
         let service = Payment::as_its_database_is_beside(postgres, money.clone(), true).await;
-        money.is_adopted_by(&service.payments).await;
+        money.is_adopted_by(&service.settlement).await;
         Self {
             service: Arc::new(service),
             money,
@@ -66,7 +66,7 @@ impl Suspended {
         let reached = Arc::new(Barrier::new(2));
         let resumed = Arc::new(Barrier::new(2));
         let (reaches, waits) = (reached.clone(), resumed.clone());
-        fail_parallel::cfg_callback(service.payments.failpoints(), point, move || {
+        fail_parallel::cfg_callback(service.settlement.failpoints(), point, move || {
             tokio::task::block_in_place(|| {
                 reaches.wait();
                 waits.wait();
@@ -74,9 +74,9 @@ impl Suspended {
         })
         .unwrap();
         service.the_next_payout_day_begins().await;
-        let payments = service.payments.clone();
+        let settlement = service.settlement.clone();
         let run = tokio::spawn(async move {
-            payments
+            settlement
                 .pay_merchants_by_batch(&support::batches::tokyo(), &support::Unleased)
                 .await
                 .unwrap()
@@ -92,7 +92,7 @@ impl Suspended {
     }
 
     async fn resume(self, service: &Payment) -> SettlementRun {
-        fail_parallel::remove(service.payments.failpoints(), self.point);
+        fail_parallel::remove(service.settlement.failpoints(), self.point);
         tokio::task::spawn_blocking(move || self.resumed.wait())
             .await
             .unwrap();

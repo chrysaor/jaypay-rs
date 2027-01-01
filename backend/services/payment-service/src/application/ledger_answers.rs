@@ -2,10 +2,7 @@ use std::time::{Duration, Instant};
 
 use tracing::{error, info, warn};
 
-use super::{
-    Bank, Encryption, FlowSteps, Members, MoneyLedger, PaymentService, PayoutBank, PayoutControl,
-    RefundLedger, RepeatedRequests, Store, StoreFailed, Wallet, WebhookSender,
-};
+use super::{MoneyLedger, Payouts, SettlementService, StoreFailed};
 use crate::domain::{
     JournalRead, LedgerAnswer, Payment, Posted, QuoteDiscard, ReturnWalkPlace, SettlementHold,
 };
@@ -21,15 +18,12 @@ pub(super) enum LedgerTook {
     NoAnswer,
 }
 
-impl<S, M, W, B, F, H, E> PaymentService<S, M, W, B, F, H, E>
+impl<S, L, B, F> SettlementService<S, L, B, F>
 where
-    S: Store + Sync,
-    M: Members + Sync,
-    W: Wallet + MoneyLedger + RefundLedger + PayoutControl + Sync,
-    B: Bank + PayoutBank + Sync,
-    F: FlowSteps + RepeatedRequests + Sync,
-    H: WebhookSender + Sync,
-    E: Encryption + Sync,
+    S: Payouts + Sync,
+    L: MoneyLedger + Sync,
+    B: Sync,
+    F: Sync,
 {
     pub(super) async fn what_the_ledger_took(
         &self,

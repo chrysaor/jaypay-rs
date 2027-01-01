@@ -1,11 +1,12 @@
+use std::time::Duration;
+
 use time::OffsetDateTime;
 use tracing::{info, warn};
 
 use super::{
-    AdoptionUseCases, Bank, Encryption, FlowSteps, LiftCommand, LiftRefused, Members, MoneyLedger,
-    MoneyRefusal, PaymentService, PayoutBank, PayoutControl, ReconcileRefused, RefundLedger,
-    RepeatedRequests, ScheduleRefused, SettleAgainRefused, StopRefused, Store, StoreFailed,
-    UnpaidPage, Wallet, WebhookSender,
+    AdoptionUseCases, Adoptions, LiftCommand, LiftRefused, MerchantReconciliations, MoneyLedger,
+    MoneyRefusal, PaymentById, PayoutAuthority, PayoutControl, PayoutPolicy, Payouts,
+    ReconcileRefused, ScheduleRefused, SettleAgainRefused, StopRefused, StoreFailed, UnpaidPage,
 };
 use crate::domain::{
     Asked, ControlReceipt, MembershipId, MerchantPayout, MerchantReconciliation, MoneyControl,
@@ -111,15 +112,62 @@ pub trait SettlementUseCases: AdoptionUseCases {
     ) -> impl Future<Output = Result<Vec<ScheduleChange>, StoreFailed>> + Send;
 }
 
-impl<S, M, W, B, F, H, E> SettlementUseCases for PaymentService<S, M, W, B, F, H, E>
+#[derive(Clone, Copy, Debug)]
+pub struct SettlementRules {
+    pub given_up_after: i32,
+    pub reconcile_every: ReconcileEvery,
+    pub negative_balance_overdue_after: Duration,
+    pub payouts: PayoutPolicy,
+}
+
+pub struct SettlementService<S, L, B, F> {
+    pub(super) store: S,
+    pub(super) money: L,
+    pub(super) bank: B,
+    pub(super) flow: F,
+    pub(super) given_up_after: i32,
+    pub(super) reconcile_every: ReconcileEvery,
+    pub(super) payouts: PayoutPolicy,
+    negative_balance_overdue_after: Duration,
+    #[cfg(feature = "failpoints")]
+    pub(super) failpoints: std::sync::Arc<crate::failpoints::FailPointRegistry>,
+}
+
+impl<S, L, B, F> SettlementService<S, L, B, F> {
+    pub fn new(store: S, money: L, bank: B, flow: F, rules: SettlementRules) -> Self {
+        Self {
+            store,
+            money,
+            bank,
+            flow,
+            given_up_after: rules.given_up_after,
+            reconcile_every: rules.reconcile_every,
+            payouts: rules.payouts,
+            negative_balance_overdue_after: rules.negative_balance_overdue_after,
+            #[cfg(feature = "failpoints")]
+            failpoints: Default::default(),
+        }
+    }
+
+    #[cfg(feature = "failpoints")]
+    pub fn failpoints(&self) -> std::sync::Arc<crate::failpoints::FailPointRegistry> {
+        self.failpoints.clone()
+    }
+}
+
+impl<S, L, B, F> SettlementUseCases for SettlementService<S, L, B, F>
 where
-    S: Store + Send + Sync + 'static,
-    M: Members + Send + Sync + 'static,
-    W: Wallet + MoneyLedger + RefundLedger + PayoutControl + Send + Sync + 'static,
-    B: Bank + PayoutBank + Send + Sync + 'static,
-    F: FlowSteps + RepeatedRequests + Send + Sync + 'static,
-    H: WebhookSender + Send + Sync + 'static,
-    E: Encryption + Send + Sync + 'static,
+    S: PaymentById
+        + Payouts
+        + PayoutAuthority
+        + MerchantReconciliations
+        + Adoptions
+        + Send
+        + Sync
+        + 'static,
+    L: MoneyLedger + PayoutControl + Send + Sync + 'static,
+    B: Send + Sync + 'static,
+    F: Send + Sync + 'static,
 {
     async fn stop_payouts(
         &self,

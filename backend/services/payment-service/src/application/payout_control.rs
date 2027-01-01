@@ -1,10 +1,7 @@
 use time::OffsetDateTime;
 use tracing::{error, info, warn};
 
-use super::{
-    Adopted, Bank, Encryption, FlowSteps, Members, MoneyLedger, PaymentService, PayoutBank,
-    PayoutControl, RefundLedger, RepeatedRequests, Store, StoreFailed, Wallet, WebhookSender,
-};
+use super::{Adopted, PayoutAuthority, PayoutControl, SettlementService, StoreFailed};
 use crate::domain::{
     Asked, FirstControl, MembershipId, MoneyControl, NewPayoutsHeldBy, PayoutAuthorityNow,
 };
@@ -14,15 +11,12 @@ pub(super) struct SendHeld {
     pub(super) for_every_merchant: bool,
 }
 
-impl<S, M, W, B, F, H, E> PaymentService<S, M, W, B, F, H, E>
+impl<S, L, B, F> SettlementService<S, L, B, F>
 where
-    S: Store + Sync,
-    M: Members + Sync,
-    W: Wallet + MoneyLedger + RefundLedger + PayoutControl + Sync,
-    B: Bank + PayoutBank + Sync,
-    F: FlowSteps + RepeatedRequests + Sync,
-    H: WebhookSender + Sync,
-    E: Encryption + Sync,
+    S: PayoutAuthority + Sync,
+    L: PayoutControl + Sync,
+    B: Sync,
+    F: Sync,
 {
     pub async fn authority_after_its_first_control(
         &self,

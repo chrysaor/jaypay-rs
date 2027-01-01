@@ -1,21 +1,16 @@
 use tracing::{error, warn};
 
 use super::{
-    Bank, Encryption, FlowSteps, Members, MoneyLedger, PaymentService, PayoutBank, PayoutControl,
-    RefundLedger, RepeatedRequests, ScheduledReconciliation, Store, StoreFailed, Wallet,
-    WebhookSender,
+    MerchantReconciliations, MoneyLedger, ScheduledReconciliation, SettlementService, StoreFailed,
 };
 use crate::domain::{LedgerBooks, MerchantReconciliation, mismatches};
 
-impl<S, M, W, B, F, H, E> PaymentService<S, M, W, B, F, H, E>
+impl<S, L, B, F> SettlementService<S, L, B, F>
 where
-    S: Store + Sync,
-    M: Members + Sync,
-    W: Wallet + MoneyLedger + RefundLedger + PayoutControl + Sync,
-    B: Bank + PayoutBank + Sync,
-    F: FlowSteps + RepeatedRequests + Sync,
-    H: WebhookSender + Sync,
-    E: Encryption + Sync,
+    S: MerchantReconciliations + Sync,
+    L: MoneyLedger + Sync,
+    B: Sync,
+    F: Sync,
 {
     pub async fn reconcile_merchants_when_due(
         &self,
@@ -30,7 +25,7 @@ where
     }
 
     pub async fn reconcile_merchants(&self) -> Result<Option<MerchantReconciliation>, StoreFailed> {
-        let payments = self.store.payment_books(self.sweep.attempts).await?;
+        let payments = self.store.payment_books(self.given_up_after).await?;
         let mut ledger = LedgerBooks::default();
         let mut after: Option<String> = None;
         loop {

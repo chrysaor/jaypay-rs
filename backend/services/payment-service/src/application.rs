@@ -17,7 +17,7 @@ pub use adoption::{
 };
 pub use batches::{HeldRun, PayoutBatches};
 pub use exports::{ExportUseCases, Exports};
-pub use settlement::SettlementUseCases;
+pub use settlement::{SettlementRules, SettlementService, SettlementUseCases};
 pub use webhooks::{
     AttemptResult, ClaimedDelivery, Encryption, EndpointActed, OutgoingWebhook, ResendActed,
     SendOutcome, StatementRefused, WebhookBacklog, WebhookRefused, WebhookSender, WebhookStore,
@@ -994,9 +994,7 @@ impl UnpaidPage {
     }
 }
 
-pub trait PaymentUseCases:
-    WebhookUseCases + ExportUseCases + SettlementUseCases + Send + Sync + 'static
-{
+pub trait PaymentUseCases: WebhookUseCases + ExportUseCases + Send + Sync + 'static {
     fn review_after_attempts(&self) -> i32;
 
     fn request(
@@ -1212,7 +1210,6 @@ pub struct SweepPolicy {
 pub struct Rules {
     pub fee_rate: FeeRate,
     pub sweep: SweepPolicy,
-    pub reconcile_every: ReconcileEvery,
 }
 
 pub trait Store:
@@ -1220,15 +1217,12 @@ pub trait Store:
     + PaymentById
     + Merchants
     + Payouts
-    + PayoutBatches
-    + PayoutAuthority
     + MerchantReconciliations
     + ApiKeys
     + Sessions
     + Refunds
     + WebhookStore
     + Exports
-    + Adoptions
 {
 }
 
@@ -1237,15 +1231,12 @@ impl<
         + PaymentById
         + Merchants
         + Payouts
-        + PayoutBatches
-        + PayoutAuthority
         + MerchantReconciliations
         + ApiKeys
         + Sessions
         + Refunds
         + WebhookStore
-        + Exports
-        + Adoptions,
+        + Exports,
 > Store for T
 {
 }
@@ -1269,8 +1260,6 @@ pub struct PaymentService<S, M, W, B, F, H, E> {
     sweep: SweepPolicy,
     refund_policy: RefundPolicy,
     negative_balance_overdue_after: Duration,
-    payouts: PayoutPolicy,
-    reconcile_every: ReconcileEvery,
     #[cfg(feature = "failpoints")]
     failpoints: std::sync::Arc<crate::failpoints::FailPointRegistry>,
 }
@@ -1279,8 +1268,8 @@ impl<S, M, W, B, F, H, E> PaymentService<S, M, W, B, F, H, E>
 where
     S: Store + Sync,
     M: Members + Sync,
-    W: Wallet + MoneyLedger + RefundLedger + PayoutControl + Sync,
-    B: Bank + PayoutBank + Sync,
+    W: Wallet + RefundLedger + Sync,
+    B: Bank + Sync,
     F: FlowSteps + RepeatedRequests + Sync,
     H: WebhookSender + Sync,
     E: Encryption + Sync,
@@ -1307,10 +1296,8 @@ where
             webhooks: WebhookPolicy::default(),
             fee_rate: rules.fee_rate,
             sweep: rules.sweep,
-            reconcile_every: rules.reconcile_every,
             refund_policy: RefundPolicy::default(),
             negative_balance_overdue_after: NEGATIVE_BALANCE_OVERDUE_AFTER,
-            payouts: PayoutPolicy::default(),
             #[cfg(feature = "failpoints")]
             failpoints: Default::default(),
         }
@@ -1332,10 +1319,6 @@ where
             negative_balance_overdue_after: overdue_after,
             ..self
         }
-    }
-
-    pub fn with_payouts(self, payouts: PayoutPolicy) -> Self {
-        Self { payouts, ..self }
     }
 
     #[cfg(feature = "failpoints")]
@@ -1685,8 +1668,8 @@ impl<S, M, W, B, F, H, E> PaymentUseCases for PaymentService<S, M, W, B, F, H, E
 where
     S: Store + Send + Sync + 'static,
     M: Members + Send + Sync + 'static,
-    W: Wallet + MoneyLedger + RefundLedger + PayoutControl + Send + Sync + 'static,
-    B: Bank + PayoutBank + Send + Sync + 'static,
+    W: Wallet + RefundLedger + Send + Sync + 'static,
+    B: Bank + Send + Sync + 'static,
     F: FlowSteps + RepeatedRequests + Send + Sync + 'static,
     H: WebhookSender + Send + Sync + 'static,
     E: Encryption + Send + Sync + 'static,

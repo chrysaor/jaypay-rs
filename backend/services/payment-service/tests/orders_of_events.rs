@@ -25,7 +25,7 @@ use jaypay_common::{
     server::App,
 };
 use payment_service::{
-    Neighbours, Payments,
+    Neighbours, Payments, Settlement,
     failpoints::{
         FailPointRegistry, OF_A_BATCH, OF_A_REFUND, OF_A_REFUND_SWEEP, OF_A_REQUEST,
         OF_A_REVIEW_RETRY, OF_A_SWEEP,
@@ -1635,10 +1635,11 @@ struct Before {
 
 struct Stack {
     payments: Arc<Payments>,
+    settlement: Arc<Settlement>,
     service: String,
     database: Database,
     world: World,
-    failpoints: Arc<FailPointRegistry>,
+    failpoints: [Arc<FailPointRegistry>; 2],
     client: reqwest::Client,
     steps: Mutex<WaitingSteps>,
     _postgres: Postgres,
@@ -1716,28 +1717,47 @@ impl Stack {
             .await
             .unwrap();
         let (flow, steps) = FlowEvents::waiting();
+        let neighbours = Neighbours {
+            membership: neighbour.clone(),
+            banking: neighbour.clone(),
+            money: neighbour,
+        };
+        let policy = test_policy();
+        let store = payment_service::store(database.clone(), &metrics, policy.zone.clone());
+        let settlement = Arc::new(
+            payment_service::settlement(
+                store.clone(),
+                neighbours.of_the_payouts(),
+                flow.clone(),
+                metrics.clone(),
+                &policy,
+            )
+            .unwrap(),
+        );
         let payments = Arc::new(
             payment_service::payments(
-                database.clone(),
-                Neighbours {
-                    membership: neighbour.clone(),
-                    banking: neighbour.clone(),
-                    money: neighbour,
-                },
+                store,
+                neighbours,
                 flow,
                 metrics.clone(),
-                test_policy(),
+                policy,
                 support::test_encryption(),
             )
             .unwrap(),
         );
-        control.is_adopted_by(&payments).await;
-        let (router, _) =
-            support::staffed_router(payments.clone(), database.pool().clone(), money, &metrics);
+        control.is_adopted_by(&settlement).await;
+        let (router, _) = support::staffed_router(
+            payments.clone(),
+            settlement.clone(),
+            database.pool().clone(),
+            money,
+            &metrics,
+        );
         let app = App::with_database(router, metrics, database.clone());
         Self {
-            failpoints: payments.failpoints(),
+            failpoints: [payments.failpoints(), settlement.failpoints()],
             payments,
+            settlement,
             service: format!("http://{}", serve(app.service).await),
             database,
             world,
@@ -1812,11 +1832,15 @@ impl Stack {
             } else {
                 format!("{passes_first}*off->panic")
             };
-            fail_parallel::cfg(self.failpoints.clone(), point, &how).unwrap();
+            for failpoints in &self.failpoints {
+                fail_parallel::cfg(failpoints.clone(), point, &how).unwrap();
+            }
         }
         let done = work.await;
         if let Some((point, _)) = point {
-            fail_parallel::remove(self.failpoints.clone(), point);
+            for failpoints in &self.failpoints {
+                fail_parallel::remove(failpoints.clone(), point);
+            }
         }
         done
     }
@@ -1857,11 +1881,11 @@ impl Stack {
     }
 
     async fn settles(&self, runs: usize) -> Result<(), Broken> {
-        let payments = &self.payments;
+        let settlement = &self.settlement;
         for run in at_once(runs, || {
-            let payments = payments.clone();
+            let settlement = settlement.clone();
             async move {
-                payments
+                settlement
                     .pay_merchants_by_batch(&support::batches::tokyo(), &support::Unleased)
                     .await
                     .is_ok()
@@ -1875,12 +1899,12 @@ impl Stack {
     }
 
     async fn a_run_dies(&self, at: &'static str, passes_first: usize) {
-        let payments = self.payments.clone();
+        let settlement = self.settlement.clone();
         let _ = self
             .dying_at(
                 Some((at, passes_first)),
                 tokio::spawn(async move {
-                    payments
+                    settlement
                         .pay_merchants_by_batch(&support::batches::tokyo(), &support::Unleased)
                         .await
                         .is_ok()
@@ -1892,9 +1916,9 @@ impl Stack {
     async fn a_run_stalls(&self, held: Held, meanwhile: Meanwhile) -> Result<(), Broken> {
         self.the_next_payout_day_begins().await;
         self.world.holds_the_next_call(held);
-        let payments = self.payments.clone();
+        let settlement = self.settlement.clone();
         let mut stalled = tokio::spawn(async move {
-            payments
+            settlement
                 .pay_merchants_by_batch(&support::batches::tokyo(), &support::Unleased)
                 .await
                 .is_ok()
@@ -2399,7 +2423,9 @@ impl Stack {
             .await
             .unwrap_or_else(|_| broken(A_CASE_ENDS, format!("not within {A_CASE_ENDS_WITHIN:?}")));
         for point in every_point() {
-            fail_parallel::remove(self.failpoints.clone(), point);
+            for failpoints in &self.failpoints {
+                fail_parallel::remove(failpoints.clone(), point);
+            }
         }
         self.world.lets_go();
         match outcome {
@@ -3268,7 +3294,7 @@ impl Run<'_> {
                 )
             },
         )?;
-        let reconciled = stack.payments.reconcile_merchants().await;
+        let reconciled = stack.settlement.reconcile_merchants().await;
         holds(
             EVERY_MERCHANT_RECONCILES,
             matches!(&reconciled, Ok(Some(reconciliation)) if reconciliation.mismatches.is_empty()),

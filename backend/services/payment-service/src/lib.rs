@@ -171,8 +171,8 @@ use crate::{
         webhook::HttpWebhookSender,
     },
     application::{
-        PaymentService, PayoutPolicy, Rules, ScheduledReconciliation, SettlementUseCases,
-        StoreFailed, SweepPolicy,
+        PaymentService, PayoutPolicy, Rules, ScheduledReconciliation, SettlementRules,
+        SettlementService, SettlementUseCases, StoreFailed, SweepPolicy,
     },
     domain::{
         FeeRate, LeftBeforeTheHandover, NEGATIVE_BALANCE_OVERDUE_AFTER, PayoutAuthorityNow,
@@ -256,6 +256,14 @@ pub type Payments = PaymentService<
     Aes,
 >;
 
+pub type Settlement = SettlementService<PgStore, MoneyService, BankingService, Flow>;
+
+#[derive(Clone, Debug)]
+pub struct PayoutNeighbours {
+    pub banking: Url,
+    pub money: Url,
+}
+
 #[derive(Clone, Debug)]
 pub struct Neighbours {
     pub membership: Url,
@@ -264,6 +272,13 @@ pub struct Neighbours {
 }
 
 impl Neighbours {
+    pub fn of_the_payouts(&self) -> PayoutNeighbours {
+        PayoutNeighbours {
+            banking: self.banking.clone(),
+            money: self.money.clone(),
+        }
+    }
+
     pub fn from_env() -> Result<Self, config::ConfigError> {
         Ok(Self {
             membership: config::url("SERVICE_MEMBERSHIP_URL")?,
@@ -433,21 +448,30 @@ pub async fn app(metrics: Metrics) -> Result<App, Box<dyn Error>> {
     let database = Database::from_env(&metrics).await?;
     upgrade(&database).await?;
     business_zone::known_to(database.pool(), &zone).await?;
+    let policy = Policy {
+        refund,
+        negative_balance_overdue_after,
+        webhook: WebhookPolicy {
+            private_addresses_allowed,
+            ..WebhookPolicy::default()
+        },
+        merchant_reconcile_every: reconcile_every,
+        ..Policy::in_zone(zone.clone())
+    };
+    let store = store(database.clone(), &metrics, zone.clone());
+    let settlement = Arc::new(settlement(
+        store.clone(),
+        neighbours.of_the_payouts(),
+        flow.clone(),
+        metrics.clone(),
+        &policy,
+    )?);
     let payments = Arc::new(payments(
-        database.clone(),
+        store,
         neighbours,
         flow,
         metrics.clone(),
-        Policy {
-            refund,
-            negative_balance_overdue_after,
-            webhook: WebhookPolicy {
-                private_addresses_allowed,
-                ..WebhookPolicy::default()
-            },
-            merchant_reconcile_every: reconcile_every,
-            ..Policy::in_zone(zone.clone())
-        },
+        policy,
         encryption,
     )?);
     let sent_before = payments
@@ -455,15 +479,21 @@ pub async fn app(metrics: Metrics) -> Result<App, Box<dyn Error>> {
         .await
         .map_err(|StoreFailed| "the store failed while the refunds sent before were read")?;
     name_the_refunds_sent_before(&sent_before);
-    let authority = payments
+    let authority = settlement
         .authority_after_its_first_control()
         .await
         .map_err(|StoreFailed| "the store failed while the authority over the payouts was read")?;
     starts_under(&authority)?;
     let gauges = SettlementGauges::new(&metrics);
-    run_in_background(&payments, &metrics, &gauges, BACKGROUND);
+    run_in_background(&payments, &settlement, &metrics, &gauges, BACKGROUND);
     let workers = Workers::new(&metrics);
-    let payouts = batch_payouts(&payments, &database, zone.clone(), &gauges, Pace::default());
+    let payouts = batch_payouts(
+        &settlement,
+        &database,
+        zone.clone(),
+        &gauges,
+        Pace::default(),
+    );
     pay_by_batch_in_background(&workers, payouts.clone(), database.pool().clone());
     let first_accounts = first_payout_accounts(
         database.pool().clone(),
@@ -530,6 +560,7 @@ pub async fn app(metrics: Metrics) -> Result<App, Box<dyn Error>> {
     Ok(App::with_database(
         router(
             payments,
+            settlement,
             AMOUNT_MAX,
             approving,
             read_model,
@@ -547,27 +578,51 @@ pub async fn app(metrics: Metrics) -> Result<App, Box<dyn Error>> {
     ))
 }
 
+pub fn store(database: Database, metrics: &Metrics, zone: BusinessZone) -> PgStore {
+    PgStore::new(
+        database,
+        metrics.gauge(PAYOUTS_STOPPED, PAYOUTS_STOPPED_HELP),
+        UnpaidGauges::new(metrics),
+        MerchantReconciliationGauges::new(metrics),
+        zone,
+    )
+}
+
+pub fn settlement(
+    store: PgStore,
+    neighbours: PayoutNeighbours,
+    flow: FlowEvents,
+    metrics: Metrics,
+    policy: &Policy,
+) -> Result<Settlement, reqwest::Error> {
+    let client = HttpClient::new(NAME, metrics.clone(), policy.request_timeout)?;
+    let direct = HttpClient::direct(NAME, metrics, policy.request_timeout)?;
+    Ok(SettlementService::new(
+        store,
+        MoneyService::new(client, neighbours.money).with_direct_client(direct.clone()),
+        BankingService::new(direct, neighbours.banking),
+        Flow::new(flow, NAME),
+        SettlementRules {
+            given_up_after: policy.sweep.attempts,
+            reconcile_every: policy.merchant_reconcile_every,
+            negative_balance_overdue_after: policy.negative_balance_overdue_after,
+            payouts: policy.payouts,
+        },
+    ))
+}
+
 pub fn payments(
-    database: Database,
+    store: PgStore,
     neighbours: Neighbours,
     flow: FlowEvents,
     metrics: Metrics,
     policy: Policy,
     encryption: Aes,
 ) -> Result<Payments, reqwest::Error> {
-    let payouts_stopped = metrics.gauge(PAYOUTS_STOPPED, PAYOUTS_STOPPED_HELP);
-    let unpaid = UnpaidGauges::new(&metrics);
-    let reconciliation = MerchantReconciliationGauges::new(&metrics);
     let client = HttpClient::new(NAME, metrics.clone(), policy.request_timeout)?;
     let direct = HttpClient::direct(NAME, metrics, policy.request_timeout)?;
     Ok(PaymentService::new(
-        PgStore::new(
-            database,
-            payouts_stopped,
-            unpaid,
-            reconciliation,
-            policy.zone,
-        ),
+        store,
         MembershipService::new(client.clone(), neighbours.membership),
         MoneyService::new(client, neighbours.money).with_direct_client(direct.clone()),
         BankingService::new(direct, neighbours.banking),
@@ -577,13 +632,11 @@ pub fn payments(
         Rules {
             fee_rate: policy.fee_rate,
             sweep: policy.sweep,
-            reconcile_every: policy.merchant_reconcile_every,
         },
     )
     .with_webhook_policy(policy.webhook)
     .with_refund_policy(policy.refund)
-    .with_negative_balance_overdue_after(policy.negative_balance_overdue_after)
-    .with_payouts(policy.payouts))
+    .with_negative_balance_overdue_after(policy.negative_balance_overdue_after))
 }
 
 fn instance() -> String {
@@ -671,13 +724,14 @@ pub fn approvals(
 
 pub fn router(
     payments: Arc<Payments>,
+    settlement: Arc<Settlement>,
     amount_max: i64,
     approvals: Arc<PaymentApprovals>,
     read_model: ReadModel,
     pool: sqlx::PgPool,
     scheduled: Vec<Scheduled>,
 ) -> Router {
-    web::routes(payments, amount_max, approvals.clone())
+    web::routes(payments, settlement, amount_max, approvals.clone())
         .merge(web::ledger_findings::routes(LedgerFindings::new(
             pool.clone(),
         )))
@@ -757,14 +811,14 @@ pub const BACKGROUND: Background = Background {
 };
 
 pub fn batch_payouts(
-    payments: &Arc<Payments>,
+    settlement: &Arc<Settlement>,
     database: &Database,
     zone: BusinessZone,
     gauges: &SettlementGauges,
     pace: Pace,
 ) -> BatchPayouts {
     BatchPayouts::new(
-        payments.clone(),
+        settlement.clone(),
         database.pool().clone(),
         zone,
         instance(),
@@ -847,6 +901,7 @@ fn designate_in_background(workers: &Workers, accounts: FirstPayoutAccounts, poo
 
 pub fn run_in_background(
     payments: &Arc<Payments>,
+    settlement: &Arc<Settlement>,
     metrics: &Metrics,
     gauges: &SettlementGauges,
     background: Background,
@@ -863,7 +918,7 @@ pub fn run_in_background(
             background.sweep_every,
         )
     });
-    let settling = payments.clone();
+    let settling = settlement.clone();
     let gauges = gauges.clone();
     workers.start("unpaid", background.restart_after, move || {
         watch_what_is_unpaid_every(
@@ -882,7 +937,7 @@ pub fn run_in_background(
     workers.start("deliver-webhooks", background.restart_after, move || {
         deliver_webhooks_every(delivering.clone(), webhooks.clone(), WEBHOOK_DELIVER_EVERY)
     });
-    let reconciling = payments.clone();
+    let reconciling = settlement.clone();
     workers.start("reconcile-merchants", background.restart_after, move || {
         reconcile_merchants_on_schedule(
             reconciling.clone(),
@@ -1017,9 +1072,9 @@ impl SettlementGauges {
     }
 }
 
-pub async fn watch_what_is_unpaid_once(payments: &Payments, gauges: &SettlementGauges) {
-    let _ = payments.unpaid_by_reason().await;
-    if let Ok(negative) = payments.negative_balances().await {
+pub async fn watch_what_is_unpaid_once(settlement: &Settlement, gauges: &SettlementGauges) {
+    let _ = settlement.unpaid_by_reason().await;
+    if let Ok(negative) = settlement.negative_balances().await {
         let overdue = negative.iter().filter(|balance| balance.overdue).count();
         for balance in negative.iter().filter(|balance| balance.overdue) {
             error!(
@@ -1039,18 +1094,18 @@ pub async fn watch_what_is_unpaid_once(payments: &Payments, gauges: &SettlementG
 }
 
 async fn watch_what_is_unpaid_every(
-    payments: Arc<Payments>,
+    settlement: Arc<Settlement>,
     gauges: SettlementGauges,
     every: Duration,
 ) {
     loop {
-        watch_what_is_unpaid_once(&payments, &gauges).await;
+        watch_what_is_unpaid_once(&settlement, &gauges).await;
         sleep(every).await;
     }
 }
 
-pub async fn reconcile_merchants_once(payments: &Payments) {
-    match payments.reconcile_merchants_when_due().await {
+pub async fn reconcile_merchants_once(settlement: &Settlement) {
+    match settlement.reconcile_merchants_when_due().await {
         Ok(ScheduledReconciliation::NotDue | ScheduledReconciliation::Reconciled) => {}
         Ok(ScheduledReconciliation::LedgerNotRead) => warn!(
             "The payments of each merchant were not reconciled in this run, because money-service did not answer the ledger of each merchant"
@@ -1061,9 +1116,9 @@ pub async fn reconcile_merchants_once(payments: &Payments) {
     }
 }
 
-async fn reconcile_merchants_on_schedule(payments: Arc<Payments>, check_every: Duration) {
+async fn reconcile_merchants_on_schedule(settlement: Arc<Settlement>, check_every: Duration) {
     loop {
-        reconcile_merchants_once(&payments).await;
+        reconcile_merchants_once(&settlement).await;
         sleep(check_every).await;
     }
 }

@@ -8,9 +8,9 @@ use time::{Date, OffsetDateTime};
 use tracing::{error, info, warn};
 
 use super::{
-    Bank, BankNotAnswered, Encryption, FlowSteps, Members, MoneyLedger, PaymentService, PayoutBank,
-    PayoutControl, RefundLedger, RepeatedRequests, SettlementRun, Store, StoreFailed, Wallet,
-    WebhookSender, ledger_answers::LedgerTook,
+    BankNotAnswered, FlowSteps, MerchantReconciliations, MoneyLedger, PayoutAuthority, PayoutBank,
+    PayoutControl, Payouts, SettlementRun, SettlementService, StoreFailed,
+    ledger_answers::LedgerTook,
 };
 use crate::domain::{
     LedgerAnswer, MembershipId, MoneyControl, Payment, PayoutAccountId, PayoutStatus,
@@ -167,15 +167,12 @@ enum Followed {
     Stopped,
 }
 
-impl<S, M, W, B, F, H, E> PaymentService<S, M, W, B, F, H, E>
+impl<S, L, B, F> SettlementService<S, L, B, F>
 where
-    S: Store + Sync,
-    M: Members + Sync,
-    W: Wallet + MoneyLedger + RefundLedger + PayoutControl + Sync,
-    B: Bank + PayoutBank + Sync,
-    F: FlowSteps + RepeatedRequests + Sync,
-    H: WebhookSender + Sync,
-    E: Encryption + Sync,
+    S: Payouts + PayoutBatches + PayoutAuthority + MerchantReconciliations + Sync,
+    L: MoneyLedger + PayoutControl + Sync,
+    B: PayoutBank + Sync,
+    F: FlowSteps + Sync,
 {
     pub async fn pay_merchants_by_batch(
         &self,

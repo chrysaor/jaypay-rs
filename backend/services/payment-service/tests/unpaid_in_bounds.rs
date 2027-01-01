@@ -148,7 +148,7 @@ async fn the_watch_and_a_page_read_no_more_rows_however_many_payments_wait() {
         Some(UnpaidReason::NotTried),
         Some(UnpaidReason::EntryNotPostable),
     ] {
-        let (page, read) = rows_read(service.payments.unpaid_page(reason, None, 51)).await;
+        let (page, read) = rows_read(service.settlement.unpaid_page(reason, None, 51)).await;
         assert_eq!(page.unwrap().payments.len(), 51, "{reason:?}");
         assert!(
             read.iter().sum::<u64>() <= READ_AT_MOST,
@@ -181,7 +181,7 @@ async fn every_page_and_gauge_is_what_the_payments_read_one_by_one_give() {
         let mut after = None;
         loop {
             let page = service
-                .payments
+                .settlement
                 .unpaid_page(reason, after, 37)
                 .await
                 .unwrap();

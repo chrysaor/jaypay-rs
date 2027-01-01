@@ -36,7 +36,7 @@ use jaypay_common::{
     server::App,
 };
 use payment_service::{
-    AMOUNT_MAX, Neighbours, PaymentApprovals, Payments, Policy,
+    AMOUNT_MAX, Neighbours, PaymentApprovals, Payments, Policy, Settlement,
     adapter::{
         batch_payouts::{BatchPayouts, Pace},
         encryption::Aes,
@@ -232,6 +232,7 @@ pub const NO_READ_MODEL: &str = "http://127.0.0.1:9";
 
 pub fn staffed_router(
     payments: Arc<Payments>,
+    settlement: Arc<Settlement>,
     pool: sqlx::PgPool,
     money: Url,
     metrics: &Metrics,
@@ -242,11 +243,12 @@ pub fn staffed_router(
         &Uuid::new_v4().simple().to_string(),
     )
     .unwrap();
-    staffed_router_reading(payments, pool, money, metrics, read_model)
+    staffed_router_reading(payments, settlement, pool, money, metrics, read_model)
 }
 
 pub fn staffed_router_reading(
     payments: Arc<Payments>,
+    settlement: Arc<Settlement>,
     pool: sqlx::PgPool,
     money: Url,
     metrics: &Metrics,
@@ -263,7 +265,7 @@ pub fn staffed_router_reading(
     )
     .unwrap();
     let payouts = BatchPayouts::new(
-        payments.clone(),
+        settlement.clone(),
         pool.clone(),
         BusinessZone::named("Asia/Tokyo").unwrap(),
         "payment-service-under-test".to_owned(),
@@ -273,6 +275,7 @@ pub fn staffed_router_reading(
     (
         payment_service::router(
             payments,
+            settlement,
             AMOUNT_MAX,
             approvals.clone(),
             read_model,
@@ -304,6 +307,7 @@ pub struct Payment {
     pub service: String,
     pub management: String,
     pub payments: Arc<Payments>,
+    pub settlement: Arc<Settlement>,
     pub approvals: Arc<PaymentApprovals>,
     pub gauges: payment_service::SettlementGauges,
     pub database: Database,
@@ -417,9 +421,20 @@ impl Payment {
             jaypay.keeps_the_payout_control_in(money.clone());
         }
         let (flow, steps) = FlowEvents::waiting_on(&metrics);
+        let store = payment_service::store(database.clone(), &metrics, policy.zone.clone());
+        let settlement = Arc::new(
+            payment_service::settlement(
+                store.clone(),
+                neighbours.of_the_payouts(),
+                flow.clone(),
+                metrics.clone(),
+                &policy,
+            )
+            .unwrap(),
+        );
         let payments = Arc::new(
             payment_service::payments(
-                database.clone(),
+                store,
                 neighbours.clone(),
                 flow,
                 metrics.clone(),
@@ -430,7 +445,7 @@ impl Payment {
         );
         match begins {
             Begins::WithTheFirstControlAdopted => {
-                Self::money_of(&money).is_adopted_by(&payments).await
+                Self::money_of(&money).is_adopted_by(&settlement).await
             }
             Begins::AfterPayoutsOfBeforeTheHandover => {
                 decided_payouts_before_the_handover(&database).await
@@ -440,6 +455,7 @@ impl Payment {
         let gauges = payment_service::SettlementGauges::new(&metrics);
         let (router, approvals) = staffed_router(
             payments.clone(),
+            settlement.clone(),
             database.pool().clone(),
             neighbours.money.clone(),
             &metrics,
@@ -476,6 +492,7 @@ impl Payment {
             service: format!("http://{}", serve(app.service).await),
             management: format!("http://{}", serve(app.management).await),
             payments,
+            settlement,
             approvals,
             gauges,
             database,
@@ -488,10 +505,22 @@ impl Payment {
         }
     }
 
+    pub fn settlement_of_another_instance(&self, policy: Policy) -> Settlement {
+        let metrics = Metrics::default();
+        payment_service::settlement(
+            payment_service::store(self.database.clone(), &metrics, policy.zone.clone()),
+            self.neighbours.of_the_payouts(),
+            FlowEvents::waiting().0,
+            metrics,
+            &policy,
+        )
+        .unwrap()
+    }
+
     pub fn instance(&self, policy: Policy) -> Payments {
         let metrics = Metrics::default();
         payment_service::payments(
-            self.database.clone(),
+            payment_service::store(self.database.clone(), &metrics, policy.zone.clone()),
             self.neighbours.clone(),
             FlowEvents::waiting().0,
             metrics,

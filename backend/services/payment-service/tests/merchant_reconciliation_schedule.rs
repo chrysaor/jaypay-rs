@@ -180,7 +180,7 @@ async fn reconciled_seconds_ago(service: &Payment, seconds: i32) {
 
 async fn when_due(service: &Payment) -> ScheduledReconciliation {
     service
-        .payments
+        .settlement
         .reconcile_merchants_when_due()
         .await
         .unwrap()
@@ -225,7 +225,7 @@ async fn a_reconciliation_runs_once_the_stored_schedule_is_due_so_a_shorter_one_
 #[tokio::test]
 async fn every_instance_follows_the_stored_schedule_whatever_its_environment_says() {
     let service = Payment::start().await;
-    let other = service.instance(payment_service::Policy {
+    let other = service.settlement_of_another_instance(payment_service::Policy {
         merchant_reconcile_every: ReconcileEvery::of_seconds(86_400).unwrap(),
         ..test_policy()
     });

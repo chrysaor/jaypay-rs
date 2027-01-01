@@ -420,6 +420,8 @@ No test of payment-service prepares a payout with the sender of one payout for e
 
 `tests/settlement.rs` also brings about each way a run could leave a payment of a merchant with a bank account `PAID`, [#547](https://github.com/chrysaor/jaypay-rs/issues/547): banking-service answers 500, 502, 503, 401, 403 or 429 about the account, and the payment is neither held nor paid until it answers; 30 payments of a merchant whose account banking-service lost, a merchant whose lookup is not JSON and one answered 503 come before a merchant with an account, and the run pays the last and asks for each account once; another run holds the lock of a merchant's payouts, and the run leaves that payment to the next run and pays the one after it; a merchant whose batch the bank keeps processing does not hold back the merchants after it; and each turn of the job counts the outcome of its run in `jaypay_settlement_runs_total` and logs a run the store stopped.
 
+`tests/settlement_alone.rs` builds settlement without the address of membership-service, the key of the webhooks and their sender, pays a day with it and finds the payments settled and one transfer at the bank. `tests/architecture.rs` fails when a use case of settlement names a port of the members, the webhooks or the writes of a payment.
+
 `tests/answers.rs` takes two payments, sends one again, reads the history, the merchants and the payout stop, sends 38 malformed requests, and compares the status and the body of each of 49 answers with `tests/fixtures/answers.json`.
 
 `tests/failpoints.rs` stops a process at the fail points of `payment_service::failpoints`, one before and one after each change of state and each call to another service:

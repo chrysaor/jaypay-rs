@@ -52,7 +52,7 @@ impl Payment {
 
     pub async fn run_the_batches(&self) -> SettlementRun {
         let run = self
-            .payments
+            .settlement
             .pay_merchants_by_batch(&tokyo(), &Unleased)
             .await
             .unwrap();
@@ -76,7 +76,7 @@ impl Payment {
     }
 
     pub async fn watch(&self) {
-        payment_service::watch_what_is_unpaid_once(&self.payments, &self.gauges).await;
+        payment_service::watch_what_is_unpaid_once(&self.settlement, &self.gauges).await;
     }
 
     pub async fn settle_once(&self) {
