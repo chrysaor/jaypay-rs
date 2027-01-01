@@ -602,9 +602,11 @@ A ledger of one million entries with one granted batch, 458 MB, was dumped and l
 
 The limit held. What the second and third rows show has no limit and is what the runbook says: a restored ledger has the control of its backup, and it grants as before until a person replaces the incarnation. Nothing refuses in the time between the start of money-service on a restored database and that statement.
 
-### A proposal for the three limits
+### How the three limits follow
 
-None of these is a limit of real money, and none is decided here. The ledger has [three limits](runbooks/payout-budget-limits.md): the amount of all batches in one round, the unresolved amount, and the largest batch of a merchant. As a proposal, with the inputs someone has to choose:
+On 2027-01-01 the owner approved the delays above and how each limit follows, and no amount. The amounts in the table are a worked example, not what other payment companies use. Every limit stays at zero until the owner approves an amount for an environment from the volume expected there. The largest batch of a merchant is set for each merchant from the sales its admission expects, and looked at again once it has a history of payouts.
+
+The ledger has [three limits](runbooks/payout-budget-limits.md): the amount of all batches in one round, the unresolved amount, and the largest batch of a merchant. With the inputs someone has to choose:
 
 | Limit | What was measured | How it follows | With 500 merchants, KRW 1,000,000 a batch at most, 1 in 100 not answered and a person who looks the same day |
 | --- | --- | --- | ---: |
