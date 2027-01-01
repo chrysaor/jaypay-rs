@@ -16,9 +16,7 @@
     "remittance-service",
     "wallet-service"
   ],
-  "membership-service": [
-    "banking-service"
-  ],
+  "membership-service": [],
   "money-aggregation-service": [
     "membership-service",
     "money-service"

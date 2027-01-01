@@ -80,6 +80,23 @@ The same stack at 160 top-ups a second for a minute, with PostgreSQL stopped by 
 
 The 64 that were not taken are the requests the service worked on when the database stopped. Each waited 3 seconds for a connection and was answered with 500, because the pool was not full, 4 of its 10 connections were in use, and decision 0098 turns the failure into 503 `DATABASE_BUSY` only for a full pool, [#471](https://github.com/chrysaor/jaypay-rs/issues/471). The generator does not send a 500 again. Since #471 the same 64 requests are answered with 503 `DATABASE_UNAVAILABLE`, the generator sends them again, and all 9,600 top-ups of each of three runs were completed, 159.98 a second. None of the 64 left a record: in the run that was counted in the database, 9,536 of 9,600 top-ups were recorded and every one of them had ended as `SUCCEEDED`. Until this run the tool counted a request without a record as open, so the earlier reports show these 64 as unfinished. The memory of money-service was sampled once a second and stayed under 21 MiB with the limit. A sample a second does not see a peak, so the restarts are what the comparison rests on.
 
+## Payments and remittances, measured on 2027-01-01
+
+Measured on `main` at `d9a3de64` with 200 customers and 60 seconds a step, for [#449](https://github.com/chrysaor/jaypay-rs/issues/449). The machine was shared, with a load average of about 4 at the start. The memory is the highest `memory.peak` of the container since it started, and the four steps ran one after the other.
+
+| Flow | Started a second | Completed a second | p50 | p95 | p99 | Refused | payment-service | remittance-service | money-service |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| Payment | 80 | 80.0 | 0.006 s | 0.009 s | 0.012 s | 0 | 14.4 MiB | 7.2 MiB | 10.8 MiB |
+| Payment | 160 | 159.97 | 0.007 s | 0.010 s | 0.014 s | 0 | 29.6 MiB | 7.2 MiB | 12.1 MiB |
+| Remittance | 160 | 159.95 | 0.010 s | 0.019 s | 0.031 s | 0 | 30.4 MiB | 14.0 MiB | 19.7 MiB |
+| Remittance | 320 | 319.72 | 0.062 s | 0.322 s | 2.292 s | 10 | 31.7 MiB | 26.4 MiB | 32.9 MiB |
+
+No service started again and every request got an answer. What was different from 2026-12-09 is the limit of 64 requests at once: with the limit off, remittance-service and money-service started again at 320 remittances a second when the machine was busy.
+
+The limit counts requests and not connections. Each connection copied every route of its service, 73 KiB in remittance-service and about 208 KiB in payment-service and money-service, until it closed. 320 idle connections and no request at all made payment-service reach 64 MiB and start again. A connection now shares the routes and takes about 18 KiB: 320 idle connections held 8.1 MiB.
+
+The steps were not measured again with the change on a quiet machine, so nothing is said about its rate.
+
 ## Payments and remittances, measured on 2026-12-09
 
 Measured on `develop` at `7d68b8e`, with 40 customers and 60 seconds a step, and with `jit = off` set by hand in PostgreSQL, which is the configuration of the stack since [#448](https://github.com/chrysaor/jaypay-rs/issues/448). Neither was measured again since.
@@ -629,7 +646,7 @@ An unresolved limit below the sum of a morning does not lose a batch. It refuses
 ## What is open
 
 - The look that judges the days read again takes 30.5 seconds for four million items, with the row of `cash_pass` held, and has 180. It was not measured above that size, with open lines, or with one day of more than 54,000 matches, see [the look that judges the days read again](#the-look-that-judges-the-days-read-again).
-- payment-service and remittance-service reach their limit of 64 MiB and start again, at 160 payments and at 320 remittances a second. money-service that had been idle and got 320 top-ups a second at once was killed at 64 MiB in three of about ten runs, and at 256 MiB it held 19 MiB, so what filled its memory is not known, [#449](https://github.com/chrysaor/jaypay-rs/issues/449).
+- The database still walks every unpaid payment for the counts, each 30 seconds and for each page of the list, 0.7 to 1.2 seconds for 94,000 of them in a debug build. What payment-service holds of them no longer grows with their number, [#449](https://github.com/chrysaor/jaypay-rs/issues/449). It was not measured in a container of 64 MiB.
 - What stops the top-ups at 600 a second was not looked for. A pool of 30 connections in place of 10 changed nothing at 400 a second, [#450](https://github.com/chrysaor/jaypay-rs/issues/450) and [#461](https://github.com/chrysaor/jaypay-rs/issues/461).
 
 ## Running it again

@@ -289,8 +289,6 @@ const screenCalls: Record<string, () => Promise<unknown>> = {
 const labels = ['actionsOn', 'allowedByRefund', 'chargeConfirmed', 'flowTypeLabel', 'formatGap', 'isApproval', 'stepLabel', 'waitingFor', 'whyTopUpWaits']
 
 const routesWithoutAScreenYet = [
-  'GET /memberships/members-of-before/bank-account-checks',
-  'POST /memberships/members-of-before/bank-account-checks',
   'GET /banking/jobs/[a-z-]+',
   'GET /money/jobs/[a-z-]+',
   'GET /ledger/cash-reconciliation/days',
@@ -366,15 +364,13 @@ describe('the admin console routes of the gateway', () => {
     expect(unused.map((route) => route.key)).toEqual(routesWithoutAScreenYet)
   })
 
-  it('lets every staff role read, only an admin count or turn off the members of before without a confirmed bank account, only an operator or an admin change a member or a merchant, act on a review, control the refunds of a merchant, refund a payment, disable the webhook endpoint of a merchant, revoke an API key of a merchant, adjust the ledger, have a stopped payout batch checked again, ask for the release of the holds of a payout batch, ask the bank to cancel the transfer of a payout batch, accept a finding of the check of the top-ups, of the remittances or of the payments against the ledger or withdraw that, or approve, refuse or cancel an action on money, only an admin approve as admin, only an operator or an admin resume a scheduled job or ask for a run of it, only an admin pause one, only an operator or an admin approve a candidate of the checkpoint of the bank balance, only an admin take the other steps on it, only an admin read or take a step of the cutover of the payouts, and nothing of the settlement site', () => {
+  it('lets every staff role read, only an operator or an admin change a member or a merchant, act on a review, control the refunds of a merchant, refund a payment, disable the webhook endpoint of a merchant, revoke an API key of a merchant, adjust the ledger, have a stopped payout batch checked again, ask for the release of the holds of a payout batch, ask the bank to cancel the transfer of a payout batch, accept a finding of the check of the top-ups, of the remittances or of the payments against the ledger or withdraw that, or approve, refuse or cancel an action on money, only an admin approve as admin, only an operator or an admin resume a scheduled job or ask for a run of it, only an admin pause one, only an operator or an admin approve a candidate of the checkpoint of the bank balance, only an admin take the other steps on it, only an admin read or take a step of the cutover of the payouts, and nothing of the settlement site', () => {
     const table = routes()
     expect(table.length).toBeGreaterThan(0)
     expect(table.filter((route) => route.key.includes(' /settlement/'))).toEqual([])
     expect(table.filter((route) => route.role !== 'viewer').map((route) => `${route.role} ${route.key}`)).toEqual([
       'operator PUT /memberships/[^/]+',
       'operator POST /memberships/pending-accounts/[0-9]+/check-again',
-      'admin GET /memberships/members-of-before/bank-account-checks',
-      'admin POST /memberships/members-of-before/bank-account-checks',
       'operator POST /banking/statement-reconciliation/differences/[0-9]+/investigate',
       'operator POST /banking/statement-reconciliation/differences/[0-9]+/resolve',
       'admin POST /banking/jobs/[a-z-]+/pause',
