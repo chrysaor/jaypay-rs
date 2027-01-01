@@ -156,6 +156,19 @@ impl Aes {
         }
     }
 
+    pub fn verified(key: &str, environment: &str, fixture: &str) -> Result<Self, &'static str> {
+        const FAILED: &str = "membership key verification failed";
+        if !matches!(environment, "dev" | "prod") {
+            return Err(FAILED);
+        }
+        let cipher = Self::new(key).map_err(|_| FAILED)?;
+        let expected = format!("jaypay:membership-key:v1:{environment}");
+        if cipher.open(fixture).as_deref() != Some(expected.as_str()) {
+            return Err(FAILED);
+        }
+        Ok(cipher)
+    }
+
     fn apply(&self, nonce: &Nonce<U12>, text: &[u8], seal: bool) -> Option<Vec<u8>> {
         let done = match (self, seal) {
             (Self::Bits128(cipher), true) => cipher.encrypt(nonce, text),
@@ -194,6 +207,25 @@ impl Encryption for Aes {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_original_writer_proves_the_key_and_the_environment() {
+        for length in [16, 24, 32] {
+            let generated = || uuid::Uuid::new_v4().simple().to_string()[..length].to_owned();
+            let key = generated();
+            let writer = Aes::new(&key).unwrap();
+            let fixture = writer.seal("jaypay:membership-key:v1:prod");
+            let candidate = Aes::verified(&key, "prod", &fixture).unwrap();
+            let email = "member@example.invalid";
+            assert_eq!(writer.open(&candidate.seal(email)).as_deref(), Some(email));
+            assert!(Aes::verified(&generated(), "prod", &fixture).is_err());
+            assert!(Aes::verified(&key, "dev", &fixture).is_err());
+            assert!(Aes::verified(&key, "prod", &writer.seal(email)).is_err());
+            assert!(Aes::verified(&key, "prod", "").is_err());
+            let other = writer.seal("jaypay:membership-key:v1:local");
+            assert!(Aes::verified(&key, "local", &other).is_err());
+        }
+    }
 
     #[test]
     fn the_vault_settings_are_printed_without_the_token() {
