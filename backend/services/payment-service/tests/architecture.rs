@@ -234,6 +234,7 @@ const BOUNDARIES: [Boundary; 4] = [
             &[
                 A_ROW,
                 "approved_at",
+                "close_acknowledged_at",
                 "close_requested_at",
                 "currency",
                 "fee",
