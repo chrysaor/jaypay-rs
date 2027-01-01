@@ -1,7 +1,9 @@
+import secrets
 import unittest
 from unittest import mock
 
 import load
+import traffic as base
 
 from load import answers_not_taken, followed, unnamed_answers, highest_followed, offsets, outcome, percentile, render, saturated, summary
 
@@ -37,6 +39,15 @@ class FakeDocker:
         elif "{{.HostConfig.NanoCpus}}" in command:
             said.stdout = "500000000\n" if command[-1] == "jaypay-wallet-service-1" else "0\n"
         return said
+
+
+class ArgumentsTest(unittest.TestCase):
+    def test_the_traffic_starts_with_the_arguments_of_a_load_run(self):
+        args = load.arguments([])
+        args.env = {f"{account}_{of}": secrets.token_hex(8) for _, account in base.DESKS.values() for of in ("USERNAME", "PASSWORD")}
+        config = mock.Mock(seed=7)
+
+        self.assertEqual(str(base.Traffic(config, args).zone), "Asia/Tokyo")
 
 
 class ComposeTest(unittest.TestCase):

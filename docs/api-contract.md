@@ -75,14 +75,12 @@ The two endpoints under `/banking/firmbanking/recharge` are the charge and the r
 | event-flow-service | GET | `/flows/{flowType}/{flowId}` |
 | membership-service | GET | `/memberships` |
 | membership-service | GET | `/memberships/address/{addressName}` |
-| membership-service | GET | `/memberships/members-of-before/bank-account-checks` |
 | membership-service | GET | `/memberships/merchants` |
 | membership-service | GET | `/memberships/pending-accounts` |
 | membership-service | GET | `/memberships/{membershipId}` |
 | membership-service | GET | `/memberships/{membershipId}/changes` |
 | membership-service | GET | `/memberships/{membershipId}/name` |
 | membership-service | POST | `/memberships` |
-| membership-service | POST | `/memberships/members-of-before/bank-account-checks` |
 | membership-service | POST | `/memberships/pending-accounts/{membershipId}/check-again` |
 | membership-service | PUT | `/memberships/{membershipId}` |
 | membership-service | PUT | `/memberships/{membershipId}/confirmed-bank-account` |
@@ -1290,36 +1288,6 @@ Response body: `list of object`
 | `[].name` | `string` |
 | `[].valid` | `boolean` |
 
-### GET `/memberships/members-of-before/bank-account-checks`
-
-`GET /memberships/members-of-before/bank-account-checks` counts what [the check of the members of before](runbooks/members-of-before.md) would turn off, and writes nothing. Only a staff member of `X-JayPay-Staff` may send it, and anyone else gets 403 `STAFF_NOT_NAMED`. The gateway routes it and the `POST` for an admin only. It reads the valid members after the id `after` in the order of their id, `size` of them, 50 unless sent and 200 at most, and 400 `INVALID_QUEUE_PAGE` refuses another `after` or `size`. For each it asks banking-service for the current account, [`GET /banking/account/{membershipId}`](#get-bankingaccountmembershipid), and the bank about that account, [`POST /banking/info`](#post-bankinginfo). `confirmed` counts the members whose account the bank confirms, `withoutABankAccount` the ones with no current account, which is 404 `BANK_ACCOUNT_NOT_FOUND` or an account whose `linkedStatusIsValid` is false, `refusedByTheBank` the ones whose account the bank refuses, and `notAnswered` the ones banking-service or the bank did not answer about, with an answer of another status, with a 200 that does not say `linkedStatusIsValid` or says true without an account number, or with a refusal code this release does not know. `members` names every member that is not confirmed with its `finding`, and `valid` true. `turnedOff` and `validAgain` are 0. `nextAfter` is the id to send as `after` for the next page, and null after the last one. Decision [0287](decisions/archive/0.23.0/0287-staff-check-the-members-of-before-against-the-bank-page-by-page.md).
-
-Query parameters:
-
-| Name | Type | Required |
-| --- | --- | --- |
-| `after` | `int64` | no |
-| `size` | `int32` | no |
-
-Request body: none
-
-Response body: `object`
-
-| Field | Type |
-| --- | --- |
-| `checked` | `integer` |
-| `confirmed` | `integer` |
-| `withoutABankAccount` | `integer` |
-| `refusedByTheBank` | `integer` |
-| `notAnswered` | `integer` |
-| `turnedOff` | `integer` |
-| `validAgain` | `integer` |
-| `members` | `array of object` |
-| `members[].membershipId` | `string` |
-| `members[].finding` | `one of NO_BANK_ACCOUNT, NO_SUCH_ACCOUNT, ACCOUNT_SUSPENDED, HOLDER_MISMATCH, COMPANY_ACCOUNT, NOT_ANSWERED` |
-| `members[].valid` | `boolean` |
-| `nextAfter` | `string or null` |
-
 ### GET `/memberships/merchants`
 
 `GET /memberships/merchants` returns the id, the name and the corporate flag of the valid corporate members, a page at a time.
@@ -1468,42 +1436,6 @@ Response body: `object`
 | `membershipId` | `string` |
 | `name` | `string` |
 | `valid` | `boolean` |
-
-### POST `/memberships/members-of-before/bank-account-checks`
-
-`POST /memberships/members-of-before/bank-account-checks` checks a page as [the `GET`](#get-membershipsmembers-of-beforebank-account-checks) does, with `after` and `size` in the query, and turns off every member it finds without a current account or with an account the bank refuses. It needs the staff member of `X-JayPay-Staff`, `reasonCode`, `reason` and an optional `reference`: 403 `STAFF_NOT_NAMED`, 400 `REVIEW_REASON_REQUIRED` and 400 `REVIEW_REASON_CODE_UNKNOWN` refuse it before anything is asked. One transaction sets `is_valid` false for a member that is valid and writes its `VALID` row of `membership_change` by `STAFF`, whose reason is the finding, a colon and the reason of the request. A member that is not valid any more, because another request turned it off, gets no row. A member that was not answered about stays valid. After it turned a member off, the request asks about that member once more, and when the bank confirms its account now, because the member registered one meanwhile, it turns the member on again with a second row whose reason begins with `BANK_ACCOUNT_CONFIRMED_ON_THE_SECOND_CHECK`. `turnedOff` counts the members the request turned off, `validAgain` the ones of them it turned on again, and `valid` of a member is the flag after the request. The same request again, or from the start, changes nothing more. It touches no wallet, see [the runbook](runbooks/members-of-before.md) for when to run it.
-
-Query parameters:
-
-| Name | Type | Required |
-| --- | --- | --- |
-| `after` | `int64` | no |
-| `size` | `int32` | no |
-
-Request body: `object`
-
-| Field | Type |
-| --- | --- |
-| `reason` | `string` |
-| `reasonCode` | `one of SYSTEM_FAULT, CONFIRMED_WITH_THE_OTHER_SIDE, CUSTOMER_REQUEST, OTHER` |
-| `reference` | `string` |
-
-Response body: `object`
-
-| Field | Type |
-| --- | --- |
-| `checked` | `integer` |
-| `confirmed` | `integer` |
-| `withoutABankAccount` | `integer` |
-| `refusedByTheBank` | `integer` |
-| `notAnswered` | `integer` |
-| `turnedOff` | `integer` |
-| `validAgain` | `integer` |
-| `members` | `array of object` |
-| `members[].membershipId` | `string` |
-| `members[].finding` | `one of NO_BANK_ACCOUNT, NO_SUCH_ACCOUNT, ACCOUNT_SUSPENDED, HOLDER_MISMATCH, COMPANY_ACCOUNT, NOT_ANSWERED` |
-| `members[].valid` | `boolean` |
-| `nextAfter` | `string or null` |
 
 ### POST `/memberships/pending-accounts/{membershipId}/check-again`
 

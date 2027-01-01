@@ -10,13 +10,19 @@ What each release adds and changes, newest first. Every PR into `main` that chan
 
 ### Changed
 
+- The check of the members of before 0.23.0 against the bank is gone: its two requests, their routes of the gateway and the calls of membership-service to banking-service. A member that 0.22.0 stored and the check did not turn off stays valid, so an environment that wants it checked runs it on 0.23.0 before this release ([#963](https://github.com/chrysaor/jaypay-rs/issues/963))
 - The migrations drop 13 tables of the old top-ups and of the payouts of one payment that 0.23.0 does not use, in the databases `banking`, `money` and `wallet`, and the functions `request_payout_limit` and `approve_payout_limit`. 0.23.0 still runs on the schema. Upgrade from 0.23.0 only: a database with an old top-up that was not retired, a limit of those payouts above zero or an answer of the bank the ledger did not take is refused and left as it is ([#963](https://github.com/chrysaor/jaypay-rs/issues/963))
 - Cluster checks require a working control connection during a network policy denial and recovery afterwards. The policy check fails when it cannot test an allowed caller or port ([#202](https://github.com/chrysaor/jaypay-rs/issues/202))
 
 ### Fixed
 
-- An API key that is revoked while its request is running opens no checkout session and is answered none. The key was read before the session was stored, and a revocation between the two did not stop it ([#1241](https://github.com/chrysaor/jaypay-rs/issues/1241))
+- An open connection no longer copies every route of its service. 320 idle connections filled the 64 MiB of payment-service and it started again, and they now take 8 MiB. Every service had it ([#449](https://github.com/chrysaor/jaypay-rs/issues/449))
+- `make load` starts again. It ended with an error since the traffic script reads a time zone ([#449](https://github.com/chrysaor/jaypay-rs/issues/449))
 - A merchant whose payments did not reconcile for a while is paid by the next run of the batches again once they do. When no other merchant was due, the run ended before it reconciled, so the payout waited for the reconciliation on the schedule, an hour unless an operator changed it, and could slip to the next banking day ([#1073](https://github.com/chrysaor/jaypay-rs/issues/1073))
+
+### Security
+
+- An API key that is revoked while its request is running opens no checkout session and is answered none. The key was read before the session was stored, and a revocation between the two did not stop it ([#1241](https://github.com/chrysaor/jaypay-rs/issues/1241))
 
 ## [0.23.0] - 2027-01-01
 
