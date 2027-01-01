@@ -122,7 +122,11 @@ impl Postgres {
     }
 
     pub async fn start_used_before_the_handover() -> Self {
-        let postgres = Self::bare(&[]).await;
+        Self::start_used_before_the_handover_with(&[]).await
+    }
+
+    pub async fn start_used_before_the_handover_with(settings: &[&str]) -> Self {
+        let postgres = Self::bare(settings).await;
         postgres.roles_made().await;
         bootstrap(&postgres.owner().await).await.unwrap();
         let mut owner = PgConnection::connect(&postgres.owner_url).await.unwrap();
@@ -205,6 +209,21 @@ impl Postgres {
             .unwrap();
         let said = String::from_utf8(run.stderr_to_vec().await.unwrap()).unwrap();
         assert_eq!(run.exit_code().await.unwrap(), Some(0), "{said}");
+    }
+
+    pub async fn copied_by_a_dump_into(&self, name: &str) -> String {
+        let copy = format!(
+            "createdb -U {ADMINISTRATOR} {name} && pg_dump -U {ADMINISTRATOR} money \
+             | psql -q -v ON_ERROR_STOP=1 -U {ADMINISTRATOR} -d {name}"
+        );
+        let mut run = self
+            .container
+            .exec(ExecCommand::new(["sh", "-c", copy.as_str()]))
+            .await
+            .unwrap();
+        let said = String::from_utf8(run.stderr_to_vec().await.unwrap()).unwrap();
+        assert_eq!(run.exit_code().await.unwrap(), Some(0), "{said}");
+        format!("postgres://{ADMINISTRATOR}@127.0.0.1:{}/{name}", self.port)
     }
 
     pub fn url_of(&self, role: &str) -> String {
@@ -328,9 +347,8 @@ pub fn url(address: SocketAddr) -> Url {
     Url::parse(&format!("http://{address}")).unwrap()
 }
 
-pub async fn ledger_service_on(database: Database) -> Router {
-    let metrics = Metrics::default();
-    let settings = Settings {
+async fn settings_of_a_ledger_alone() -> Settings {
+    Settings {
         business_zone: business_zone(),
         membership: Members::default().start().await,
         banking: Url::parse(NOWHERE).unwrap(),
@@ -340,7 +358,18 @@ pub async fn ledger_service_on(database: Database) -> Router {
         holds_open: true,
         compares_bank_balances: true,
         failpoints: Arc::default(),
-    };
+    }
+}
+
+pub async fn ledger_on(database: Database) -> Arc<money_service::Money> {
+    let (flow, _) = FlowEvents::waiting_on(&Metrics::default());
+    let settings = settings_of_a_ledger_alone().await;
+    Arc::new(money_service::money(database, &settings, flow, Metrics::default()).unwrap())
+}
+
+pub async fn ledger_service_on(database: Database) -> Router {
+    let metrics = Metrics::default();
+    let settings = settings_of_a_ledger_alone().await;
     let (flow, _) = FlowEvents::waiting_on(&metrics);
     let money =
         Arc::new(money_service::money(database.clone(), &settings, flow, metrics.clone()).unwrap());

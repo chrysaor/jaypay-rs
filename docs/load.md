@@ -459,6 +459,25 @@ The measured side of this is that 40 a second, four times the rate of the exampl
 - Open lines in the look that judges again. Every item added was closed by a match.
 - A build with optimisation. The services ran as the tests build them.
 
+## Grants of payout batches, measured on 2027-01-01
+
+For [#734](https://github.com/chrysaor/jaypay-rs/issues/734), measured again after a merchant is paid by batch and in no other way, decision [0325](decisions/0325-a-merchant-is-paid-by-batch-and-in-no-other-way.md). The two sections of 2026-12-27 above measured the grant of a payout of one payment, which no longer exists.
+
+### What each number is compared with
+
+These were written and committed before the long runs and were not changed after them.
+
+| Measurement | Compared with |
+| --- | --- |
+| Grants at 10 batches a second | The p99 of the grant at the ledger is at most 250 ms, no grant takes longer than 2 seconds and every request is accepted |
+| 500 batches asked together, 32 in flight | All are asked within 60 seconds, no grant takes longer than 2 seconds and nothing is unresolved 120 seconds after the first was asked |
+| Every batch, in every test | One reservation, a charge of the round and of the unresolved amount equal to the reservations, and one transfer at the bank |
+| A stop of everyone while grants are asked | No reservation is committed between the commit of the stop and the commit of its lift, by the commit times of PostgreSQL and by the revisions. The p99 of the request of a stop is at most 1 second and none takes longer than 5 |
+| A reconciliation that decides a round | A ledger of one million entries is reconciled inside the budget of 25 seconds. A batch refused while it runs leaves once when it is asked again. How long it waits has no limit of its own and is compared with the time of the reconciliation |
+| Batches the bank did not answer for | After every other batch was told, the unresolved amount is the sum of exactly these batches, and it is the same 30 seconds later. At the limit the next batch is refused. The evidence of one batch frees its amount once, and asking again frees nothing more |
+| A ledger process ended around the commit of a grant | Before the commit nothing is reserved or charged, after it one reservation and one charge, inside it one of the two. The bank has no transfer until the batch is sent again, and then one |
+| A ledger restored into a new database | After its incarnation is replaced no batch is granted, with the control read before the restore and with the new one. The times have nothing to be compared with |
+
 ## What is open
 
 - The look that judges the days read again takes 30.5 seconds for four million items, with the row of `cash_pass` held, and has 180. It was not measured above that size, with open lines, or with one day of more than 54,000 matches, see [the look that judges the days read again](#the-look-that-judges-the-days-read-again).
