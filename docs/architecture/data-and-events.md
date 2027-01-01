@@ -82,7 +82,7 @@ Current.
 - banking-service keeps each answer of the bank about a batch that differs from the one before, and queues what it proves for the ledger: a movement, a refusal with whether the account was the reason, a cancellation or a full return. Answers that contradict each other hold the batch. The ledger takes each kind once. Evidence that contradicts what it holds holds the batch there too, and its merchant gets no batch and no grant. See [its states](../flow-states.md#a-batch-of-payouts-at-the-bank).
 - A projection runner follows the events with one position, a lease and a rebuild without downtime, [#219](https://github.com/chrysaor/jaypay-rs/issues/219), and a member reads one list of everything that moved their money from it, [#218](https://github.com/chrysaor/jaypay-rs/issues/218).
 - A check compares the ids the ledger published with the ids each reader applied, [#453](https://github.com/chrysaor/jaypay-rs/issues/453).
-- Proposed, not decided: whether the outbox worker or change data capture carries the messages, [#417](https://github.com/chrysaor/jaypay-rs/issues/417).
+- The [comparison of the outbox worker and Debezium](../outbox-and-change-data-capture.md) recommends keeping the worker. No migration has been approved. [#417](https://github.com/chrysaor/jaypay-rs/issues/417)
 
 ## Architecture Evolution
 
