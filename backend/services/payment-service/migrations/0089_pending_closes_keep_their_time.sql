@@ -13,5 +13,5 @@ UPDATE payment
                               AND retried.action_id > started.action_id)
          GROUP BY started.payment_id) asked
  WHERE payment.payment_id = asked.payment_id
-   AND payment.payment_status = 'REQUESTED'
+   AND payment.payment_status IN ('REQUESTED', 'PAID', 'SETTLED')
    AND payment.close_requested_at IS NULL;
