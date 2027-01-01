@@ -481,13 +481,13 @@ groups:
         for: 5m
         annotations:
           summary: No pass over the remittances of remittance-service and the ledger has ended as PASS or MISMATCH for 2 hours, so nobody knows whether they still agree, and GET /remittance/ledger-passes shows where the last passes stopped
-      - alert: PaymentSweepGaveUp
+      - alert: PaymentWaitsForAPerson
         labels:
           severity: warning
           service: payment-service
-        expr: max by (namespace) (jaypay_payment_sweeps_given_up) > 0
+        expr: max by (namespace) (jaypay_payment_sweeps_given_up) > 0 or max by (namespace) (jaypay_payment_paid_despite_close) > 0
         annotations:
-          summary: '{{ $value }} payments are unfinished and the sweep no longer tries them'
+          summary: Payments wait for a staff member on the Reviews page, because the sweep no longer tries them or they were paid despite a close
       - alert: MemberAccountNotSettled
         labels:
           severity: warning

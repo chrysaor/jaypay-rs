@@ -1,10 +1,20 @@
 mod support;
 
-use payment_service::upgrade;
+use std::sync::Arc;
+
+use payment_service::{
+    application::PaymentUseCases,
+    domain::{Reason, ReasonCode},
+    upgrade,
+};
 use sqlx::{Connection, PgConnection};
 use time::OffsetDateTime;
 
-use support::{Postgres, old_payouts as old};
+use support::{
+    Payment, Postgres,
+    money::{BALANCED, Money},
+    old_payouts as old,
+};
 
 const LAST_MIGRATION_OF_0_23_0: i64 = 84;
 const LAST_MIGRATION_BEFORE_THE_FILL: i64 = 88;
@@ -163,4 +173,81 @@ async fn a_retry_0_23_0_commits_while_the_upgrade_waits_for_it_is_not_overwritte
     upgraded.unwrap();
 
     assert_eq!(close_requested_at(&mut connection, payment.id).await, None);
+}
+
+const PAID_BY_0_23_0: &str = "\
+UPDATE payment SET payment_status = 'PAID', close_requested_at = NULL, approved_at = now(), \
+  public_id = NULL \
+WHERE payment_id = $1 AND payment_status = 'REQUESTED'";
+
+#[tokio::test]
+async fn the_upgrade_lists_what_was_paid_while_a_close_was_pending_and_nobody_looked_at() {
+    use Acted::{Closed, Retried, SettledAgain};
+    let postgres = Postgres::start().await;
+    let mut connection = of_0_23_0(&postgres).await;
+    let mut expected = Vec::new();
+    for (status, actions, listed) in [
+        (
+            "PAID",
+            vec![Closed("STARTED"), Closed("DEBIT_APPLIED")],
+            true,
+        ),
+        ("SETTLED", vec![Closed("STARTED"), SettledAgain], true),
+        ("PAID", vec![Closed("STARTED"), Retried], false),
+        (
+            "PAID",
+            vec![Closed("STARTED"), Retried, Closed("DEBIT_APPLIED")],
+            false,
+        ),
+        ("PAID", vec![], false),
+    ] {
+        let payment = waiting(&mut connection, status, &actions).await;
+        let asked = listed.then(|| payment.acted_at[0]);
+        expected.push((payment.id, format!("{status} {actions:?}"), asked));
+    }
+
+    upgrade(&postgres.database().await).await.unwrap();
+
+    for (payment, what, asked) in &expected {
+        assert_eq!(
+            close_requested_at(&mut connection, *payment).await,
+            *asked,
+            "{what}"
+        );
+    }
+    let money = Arc::new(Money::beside(&postgres, BALANCED).await);
+    let service = Payment::as_its_database_is_beside(postgres, money, true).await;
+    assert_eq!(service.payments.paid_despite_close().await, Ok(2));
+}
+
+#[tokio::test]
+async fn a_payment_0_23_0_pays_beside_this_release_while_a_close_is_pending_is_found_once() {
+    let service = Payment::start().await;
+    let mut connection = PgConnection::connect(&service.postgres.url).await.unwrap();
+    let payment = waiting(&mut connection, "REQUESTED", &[Acted::Closed("STARTED")]).await;
+    let paid = sqlx::query(PAID_BY_0_23_0)
+        .bind(payment.id)
+        .execute(&mut connection)
+        .await
+        .unwrap();
+    assert_eq!(paid.rows_affected(), 1);
+
+    let found = service.payments.paid_despite_close().await;
+    let acknowledged = service
+        .payments
+        .acknowledge_paid_despite_close(
+            payment.id,
+            Reason {
+                code: ReasonCode::Other,
+                note: "Looked at it".to_owned(),
+                reference: Some("CASE-1".to_owned()),
+                staff: "operator-1".to_owned(),
+            },
+        )
+        .await;
+    let after = service.payments.paid_despite_close().await;
+
+    assert_eq!(found, Ok(1));
+    assert!(acknowledged.is_ok(), "{acknowledged:?}");
+    assert_eq!(after, Ok(0));
 }

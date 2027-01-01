@@ -9,9 +9,9 @@ use crate::{
     application::{Claimed, PaymentById, Payments, Sessions, StoreFailed, Swept},
     domain::{
         Bucket, Charge, CheckoutSession, DebitVoiding, FeeRate, KeyDigest, KeyScope, MembershipId,
-        NewPayment, NewSession, OrderId, Payment, PaymentStatus, Period, Price, Reason,
-        ReceivedFilter, ReceivedPayment, RequestId, ReturnUrl, Sales, SessionId, StatisticsUnit,
-        TimeZoneName,
+        NewPayment, NewSession, OrderId, PaidDespiteClose, Payment, PaymentStatus, Period, Price,
+        Reason, ReceivedFilter, ReceivedPayment, RequestId, ReturnUrl, Sales, SessionId,
+        StatisticsUnit, TimeZoneName,
     },
 };
 
@@ -77,6 +77,46 @@ macro_rules! given_up {
             " OR close_requested_at IS NOT NULL))"
         )
     };
+}
+
+const CONCLUDE: &str = "UPDATE payment SET payment_status = $2, \
+     close_requested_at = CASE WHEN $2 = 'PAID' THEN close_requested_at END, \
+     approved_at = CASE WHEN $2 = 'PAID' THEN now() END \
+     WHERE payment_id = $1 AND payment_status = 'REQUESTED'";
+
+macro_rules! paid_despite_close {
+    () => {
+        "(payment_status IN ('PAID', 'SETTLED') AND close_requested_at IS NOT NULL \
+          AND close_acknowledged_at IS NULL \
+          AND request_price > (SELECT coalesce(sum(refund.amount), 0) FROM refund \
+                               WHERE refund.payment_id = payment.payment_id \
+                                 AND refund.refund_status = 'SUCCEEDED'))"
+    };
+}
+
+const PAID_BY_0_23_0_DESPITE_A_CLOSE: &str = "UPDATE payment SET close_requested_at = asked.first_at \
+     FROM (SELECT started.payment_id, min(started.acted_at) AS first_at FROM review_action started \
+           WHERE started.action = 'CLOSE' AND started.outcome = 'STARTED' \
+             AND NOT EXISTS (SELECT 1 FROM review_action retried \
+                             WHERE retried.payment_id = started.payment_id \
+                               AND retried.action = 'RETRY' \
+                               AND retried.action_id > started.action_id) \
+           GROUP BY started.payment_id) asked \
+     WHERE payment.payment_id = asked.payment_id \
+       AND payment.payment_status IN ('PAID', 'SETTLED') \
+       AND payment.close_requested_at IS NULL AND payment.close_acknowledged_at IS NULL";
+
+fn paid_despite_close(row: &PgRow) -> Result<PaidDespiteClose, StoreFailed> {
+    let text = |column: &str| row.try_get::<Option<String>, _>(column).map_err(failed);
+    Ok(PaidDespiteClose {
+        payment: payment(row)?,
+        close_requested_at: row.try_get("close_requested_at").map_err(failed)?,
+        refunded: row.try_get("refunded").map_err(failed)?,
+        refund_open: row.try_get("refund_waits").map_err(failed)?,
+        closed_by: text("closed_by")?,
+        close_reason: text("close_reason")?,
+        close_reference: text("close_reference")?,
+    })
 }
 
 macro_rules! balance_negative_of_the_merchant {
@@ -340,16 +380,8 @@ impl Payments for PgStore {
     }
 
     async fn conclude(&self, id: i64, outcome: PaymentStatus) -> Result<bool, StoreFailed> {
-        self.changed(
-            sqlx::query(
-                "UPDATE payment SET payment_status = $2, close_requested_at = NULL, \
-                 approved_at = CASE WHEN $2 = 'PAID' THEN now() END \
-                 WHERE payment_id = $1 AND payment_status = 'REQUESTED'",
-            )
-            .bind(id)
-            .bind(outcome.as_str()),
-        )
-        .await
+        self.changed(sqlx::query(CONCLUDE).bind(id).bind(outcome.as_str()))
+            .await
     }
 
     async fn paid_by(
@@ -459,17 +491,13 @@ impl Payments for PgStore {
         let mut transaction = self.database.begin().await.map_err(failed)?;
         let moved = match debit.concludes() {
             Some(outcome) => {
-                sqlx::query(
-                    "UPDATE payment SET payment_status = $2, close_requested_at = NULL, \
-                     approved_at = CASE WHEN $2 = 'PAID' THEN now() END \
-                     WHERE payment_id = $1 AND payment_status = 'REQUESTED'",
-                )
-                .bind(payment.id)
-                .bind(outcome.as_str())
-                .execute(&mut *transaction)
-                .await
-                .map_err(failed)?
-                .rows_affected()
+                sqlx::query(CONCLUDE)
+                    .bind(payment.id)
+                    .bind(outcome.as_str())
+                    .execute(&mut *transaction)
+                    .await
+                    .map_err(failed)?
+                    .rows_affected()
                     == 1
             }
             None => false,
@@ -492,6 +520,100 @@ impl Payments for PgStore {
         .map_err(failed)?;
         transaction.commit().await.map_err(failed)?;
         Ok(moved)
+    }
+
+    async fn paid_despite_close_after(
+        &self,
+        after: Option<(OffsetDateTime, i64)>,
+        limit: i64,
+    ) -> Result<Vec<PaidDespiteClose>, StoreFailed> {
+        let (since, id) = after.unzip();
+        self.rows(
+            sqlx::query(concat!(
+                "SELECT ",
+                columns!(),
+                ", close_requested_at, closed_by, close_reason, close_reference, \
+                 (SELECT coalesce(sum(refund.amount), 0)::bigint FROM refund \
+                  WHERE refund.payment_id = payment.payment_id \
+                    AND refund.refund_status = 'SUCCEEDED') AS refunded, \
+                 EXISTS (SELECT 1 FROM refund WHERE refund.payment_id = payment.payment_id \
+                         AND refund.refund_status IN ('REQUESTED', 'AWAITING_APPROVAL')) AS refund_waits \
+                 FROM payment LEFT JOIN LATERAL \
+                 (SELECT staff AS closed_by, reason AS close_reason, reference AS close_reference \
+                  FROM review_action WHERE review_action.payment_id = payment.payment_id \
+                    AND review_action.action = 'CLOSE' AND review_action.outcome = 'STARTED' \
+                  ORDER BY review_action.action_id DESC LIMIT 1) asked ON true \
+                 WHERE ",
+                paid_despite_close!(),
+                " AND ($1::timestamptz IS NULL OR (close_requested_at, payment_id) > ($1, $2)) \
+                 ORDER BY close_requested_at, payment_id LIMIT $3"
+            ))
+            .bind(since)
+            .bind(id)
+            .bind(limit),
+        )
+        .await?
+        .iter()
+        .map(paid_despite_close)
+        .collect()
+    }
+
+    async fn paid_despite_close_count(&self) -> Result<i64, StoreFailed> {
+        sqlx::query_scalar(concat!(
+            "SELECT count(*) FROM payment WHERE ",
+            paid_despite_close!()
+        ))
+        .fetch_one(self.database.pool())
+        .await
+        .map_err(failed)
+    }
+
+    async fn acknowledge_paid_despite_close(
+        &self,
+        id: i64,
+        reason: &Reason,
+    ) -> Result<Option<Payment>, StoreFailed> {
+        let mut transaction = self.database.begin().await.map_err(failed)?;
+        sqlx::query("SELECT 1 FROM payment WHERE payment_id = $1 FOR UPDATE")
+            .bind(id)
+            .execute(&mut *transaction)
+            .await
+            .map_err(failed)?;
+        let Some(row) = sqlx::query(concat!(
+            "UPDATE payment SET close_acknowledged_at = now() WHERE payment_id = $1 AND ",
+            paid_despite_close!(),
+            " RETURNING ",
+            columns!()
+        ))
+        .bind(id)
+        .fetch_optional(&mut *transaction)
+        .await
+        .map_err(failed)?
+        else {
+            return Ok(None);
+        };
+        let acknowledged = payment(&row)?;
+        sqlx::query(
+            "INSERT INTO review_action \
+             (payment_id, action, status_before, reason_code, reason, reference, staff) \
+             VALUES ($1, 'ACKNOWLEDGE_PAID_DESPITE_CLOSE', $2, $3, $4, $5, $6)",
+        )
+        .bind(id)
+        .bind(acknowledged.status.as_str())
+        .bind(reason.code.as_str())
+        .bind(&reason.note)
+        .bind(&reason.reference)
+        .bind(&reason.staff)
+        .execute(&mut *transaction)
+        .await
+        .map_err(failed)?;
+        transaction.commit().await.map_err(failed)?;
+        Ok(Some(acknowledged))
+    }
+
+    async fn find_what_0_23_0_paid_despite_a_close(&self) -> Result<bool, StoreFailed> {
+        self.changed(sqlx::query(PAID_BY_0_23_0_DESPITE_A_CLOSE))
+            .await
     }
 
     async fn sweep_next(

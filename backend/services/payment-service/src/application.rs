@@ -33,8 +33,8 @@ use crate::domain::{
     LedgerAnswer, Listed, Membership, MembershipId, Merchant, MerchantLedger, MerchantPayout,
     MerchantReconciliation, MerchantStanding, Mismatch, MoneyControl,
     NEGATIVE_BALANCE_OVERDUE_AFTER, NegativeBalance, NewPayment, NewSession, OpenPermit,
-    OpenRefunds, Page, Payment, PaymentBooks, PaymentMethod, PaymentStatus, Payout,
-    PayoutAccountId, PayoutAuthorityNow, PayoutStatus, Period, QuoteDiscard,
+    OpenRefunds, Page, PaidDespiteClose, Payment, PaymentBooks, PaymentMethod, PaymentStatus,
+    Payout, PayoutAccountId, PayoutAuthorityNow, PayoutStatus, Period, QuoteDiscard,
     REFUND_SENT_BEFORE_THE_TURN, Reason, ReceivedFilter, ReceivedPayment, ReconcileEvery,
     ReconcileSchedule, Reconciliation, RecordedChange, Refund, RefundAsked, RefundAttempt,
     RefundControlChange, RefundControls, RefundDispatch, RefundLedgerAnswer, RefundPolicy,
@@ -408,6 +408,24 @@ pub trait Payments {
         before: Option<(OffsetDateTime, i64)>,
         limit: i64,
     ) -> impl Future<Output = Result<Vec<Payment>, StoreFailed>> + Send;
+
+    fn paid_despite_close_after(
+        &self,
+        after: Option<(OffsetDateTime, i64)>,
+        limit: i64,
+    ) -> impl Future<Output = Result<Vec<PaidDespiteClose>, StoreFailed>> + Send;
+
+    fn paid_despite_close_count(&self) -> impl Future<Output = Result<i64, StoreFailed>> + Send;
+
+    fn acknowledge_paid_despite_close(
+        &self,
+        id: i64,
+        reason: &Reason,
+    ) -> impl Future<Output = Result<Option<Payment>, StoreFailed>> + Send;
+
+    fn find_what_0_23_0_paid_despite_a_close(
+        &self,
+    ) -> impl Future<Output = Result<bool, StoreFailed>> + Send;
 
     fn sweep_next(
         &self,
@@ -1025,6 +1043,18 @@ pub trait PaymentUseCases: WebhookUseCases + ExportUseCases + Send + Sync + 'sta
         reason: Reason,
     ) -> impl Future<Output = Result<ClosedReview, ReviewRefused>> + Send;
 
+    fn paid_despite_close_page(
+        &self,
+        after: Option<(OffsetDateTime, i64)>,
+        limit: i64,
+    ) -> impl Future<Output = Result<(Vec<PaidDespiteClose>, i64), StoreFailed>> + Send;
+
+    fn acknowledge_paid_despite_close(
+        &self,
+        id: i64,
+        reason: Reason,
+    ) -> impl Future<Output = Result<Payment, ReviewRefused>> + Send;
+
     fn merchant(
         &self,
         id: &MembershipId,
@@ -1326,6 +1356,11 @@ where
 
     pub async fn given_up(&self) -> Result<i64, StoreFailed> {
         self.store.given_up(self.sweep.attempts).await
+    }
+
+    pub async fn paid_despite_close(&self) -> Result<i64, StoreFailed> {
+        self.store.find_what_0_23_0_paid_despite_a_close().await?;
+        self.store.paid_despite_close_count().await
     }
 
     pub async fn sweep(&self) -> Result<(), StoreFailed> {
@@ -1701,7 +1736,7 @@ where
             error!(
                 payment_id = concluded.id,
                 debit_request_id = concluded.debit_request_id(),
-                "A repeated request paid payment {} while a staff member started to close it, so the close did not stop it: check the reason of the close and refund the payment when the close was meant to stop it",
+                "A repeated request paid payment {} while a staff member started to close it, so the close did not stop it: it is listed until a staff member refunds it or acknowledges it",
                 concluded.id
             );
         }
@@ -1772,6 +1807,34 @@ where
             self.flow.concluded(&payment);
         }
         Ok(ClosedReview { payment, debit })
+    }
+
+    async fn paid_despite_close_page(
+        &self,
+        after: Option<(OffsetDateTime, i64)>,
+        limit: i64,
+    ) -> Result<(Vec<PaidDespiteClose>, i64), StoreFailed> {
+        let found = self.store.paid_despite_close_after(after, limit).await?;
+        Ok((found, self.store.paid_despite_close_count().await?))
+    }
+
+    async fn acknowledge_paid_despite_close(
+        &self,
+        id: i64,
+        reason: Reason,
+    ) -> Result<Payment, ReviewRefused> {
+        let payment = self
+            .store
+            .acknowledge_paid_despite_close(id, &reason)
+            .await?
+            .ok_or(ReviewRefused::NotInReview)?;
+        info!(
+            payment_id = id,
+            staff = reason.staff,
+            reason_code = reason.code.as_str(),
+            "A staff member acknowledged that payment {id} was paid although a close of it was asked"
+        );
+        Ok(payment)
     }
 
     async fn merchant(&self, id: &MembershipId) -> Result<MerchantStanding, MerchantRefused> {

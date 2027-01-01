@@ -52,6 +52,7 @@ A member who reads its own history through the customer site gets every row with
 | payment-service | `PUT /merchants/{merchantId}/payout-account` | Exempt | Writes no account here. banking-service keeps the designation in `payout_designation` with the member number of the merchant as its actor and the source `MERCHANT`. The row of `first_payout_account` keeps when the merchant ended it in `merchant_named_at` |
 | payment-service | `POST /payment/request` | Exempt | Moves money. The `payment` row keeps the payment, its request id and its state |
 | payment-service | `POST /payment/reviews/{paymentId}/retry` | Exempt | Already recorded in `review_action` with the staff member and the reason |
+| payment-service | `POST /payment/reviews/{paymentId}/acknowledge-paid-despite-close` | Exempt | Already recorded in `review_action` with the staff member, the reason and the reference |
 | payment-service | `POST /payment/reviews/{paymentId}/close` | Exempt | Already recorded in `review_action` with the staff member, the reason and what money-service answered for the debit |
 | payment-service | `POST /payment/ledger-findings/{findingId}/accept` | Exempt | Moves no money. Already recorded in `payment_ledger_finding_action` with the staff member, the reason, the reference and what both sides showed, and the rows are only added |
 | payment-service | `POST /payment/ledger-findings/{findingId}/withdraw` | Exempt | Moves no money. Already recorded in `payment_ledger_finding_action` with the staff member, the reason and the reference, and the rows are only added |
