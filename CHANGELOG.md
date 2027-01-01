@@ -14,6 +14,10 @@ What each release adds and changes, newest first. Every PR into `main` that chan
 - payment-service no longer checks the old payouts at each start. It upgrades a database of 0.23.0 only: on any other that holds migrations it ends with `NOT_UPGRADED_THROUGH_0_23_0` before a migration runs, and payment migration `0085` reads the old tables once and raises `OLD_PAYOUTS_NOT_ENDED`, `REFUND_LINE_NOT_TURNED`, `HANDOVER_NOT_ENDED` or `NOT_HANDED_OVER` on old work that is left, which leaves the database as it is. After it the service reads none of `payout`, `payout_payment`, `payout_stop`, `refund_line_authority` and `old_payout_handover`, so no instance of 0.22.0 may run beside 0.24.0, and `jaypay_payment_public_ids_missing` has no label `payout` any more, see [the runbook](docs/runbooks/old-payouts-before-0-23-0.md#the-upgrade-to-0240) ([#963](https://github.com/chrysaor/jaypay-rs/issues/963))
 - Cluster checks require a working control connection during a network policy denial and recovery afterwards. The policy check fails when it cannot test an allowed caller or port ([#202](https://github.com/chrysaor/jaypay-rs/issues/202))
 
+### Fixed
+
+- A merchant whose payments did not reconcile for a while is paid by the next run of the batches again once they do. When no other merchant was due, the run ended before it reconciled, so the payout waited for the reconciliation on the schedule, an hour unless an operator changed it, and could slip to the next banking day ([#1073](https://github.com/chrysaor/jaypay-rs/issues/1073))
+
 ## [0.23.0] - 2027-01-01
 
 ### Added
