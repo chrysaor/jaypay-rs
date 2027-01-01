@@ -91,7 +91,7 @@ where
         if kept.incarnation != from {
             return Err(AdoptionRefused::AnotherKept(kept.incarnation.clone()));
         }
-        let Asked::Answered(control) = self.wallet.control().await else {
+        let Asked::Answered(control) = self.money.control().await else {
             return Err(AdoptionRefused::ControlNotRead);
         };
         control.adopted_again_as(to).map_err(|why| match why {

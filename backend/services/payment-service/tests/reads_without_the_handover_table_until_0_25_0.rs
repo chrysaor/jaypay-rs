@@ -11,6 +11,8 @@ const READ_OF_0_23_0: &str =
     include_str!("fixtures/reads_before_the_handover_table_went/these_payments.sql");
 const THE_CHECK_OF_THE_OLD_WORK: &str =
     include_str!("../migrations/0085_old_payouts_ended_before_0_24_0.sql");
+const THE_METHOD_AND_THE_CURRENCY: &str =
+    include_str!("../migrations/0087_payment_method_and_currency.sql");
 const WITHOUT_ITS_MARK: &str = "OLD_PAYOUT_HANDOVER_WITHOUT_ITS_MARK";
 const HANDOVER_NOT_ENDED: &str = "OLD_PAYOUT_HANDOVER_NOT_ENDED";
 const MOVED_MONEY: [&str; 4] = [
@@ -62,7 +64,7 @@ fn of_the_columns_of_0_23_0(read: &Value) -> Value {
     let in_the_ledger = read.remove("payout_in_the_ledger").unwrap() == Value::Bool(true);
     let recorded = in_the_ledger || read["payment_status"] == "SETTLED";
     read.insert("payout_recorded".to_owned(), Value::Bool(recorded));
-    for added in ["in_a_batch", "batch_moved"] {
+    for added in ["in_a_batch", "batch_moved", "payment_method", "currency"] {
         assert!(read.remove(added).is_some(), "{added}");
     }
     Value::Object(read)
@@ -73,6 +75,10 @@ async fn the_read_without_the_handover_table_answers_as_the_read_of_0_23_0_where
  {
     let postgres = Postgres::start().await;
     let mut connection = old::migrated_to(&postgres, LAST_MIGRATION_OF_0_23_0).await;
+    sqlx::raw_sql(THE_METHOD_AND_THE_CURRENCY)
+        .execute(&mut connection)
+        .await
+        .unwrap();
     let mut accepted = Vec::new();
 
     for tried in [false, true] {

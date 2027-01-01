@@ -7,14 +7,13 @@ use uuid::Uuid;
 
 use super::{MoneyService, PayoutAnswer, PayoutTerms};
 use crate::domain::{
-    LedgerAnswer, MembershipId, Payment,
+    Currency, LedgerAnswer, MembershipId, Payment,
     payout_batch::{
         BATCH_BEING_MADE, BatchAnswer, BatchAsked, BatchOutcome, BatchPage, BatchTold, BatchWait,
         MerchantDue, PayoutBatch,
     },
 };
 
-const CURRENCY: &str = "KRW";
 const CONFIRMATION: &str = "CONFIRMATION";
 const DONE: &str = "DONE";
 const PAYOUTS: &str = "/ledger/payout-batches/payouts";
@@ -164,7 +163,10 @@ impl BatchShown {
             number(self.transaction_number)?,
             number(self.return_number)?,
         )?;
-        if self.currency != CURRENCY || self.amount <= 0 || self.payments <= 0 {
+        if Currency::parse(&self.currency) != Some(Currency::Krw)
+            || self.amount <= 0
+            || self.payments <= 0
+        {
             return None;
         }
         Some(BatchTold {
@@ -388,7 +390,7 @@ fn making<'a>(asked: &BatchAsked<'a>) -> Making<'a> {
         merchant_id: asked.merchant.as_str(),
         payout_day: asked.payout_day.to_string(),
         account_id: asked.account.0.to_string(),
-        currency: CURRENCY,
+        currency: Currency::Krw.as_str(),
     }
 }
 

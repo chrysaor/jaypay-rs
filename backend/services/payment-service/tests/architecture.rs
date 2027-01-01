@@ -25,7 +25,9 @@ fn uses_of(file: &str) -> Vec<String> {
 fn the_domain_depends_on_neither_the_application_nor_an_adapter_nor_a_framework() {
     for line in [
         "domain.rs",
+        "domain/currency.rs",
         "domain/ledger_check.rs",
+        "domain/payment_method.rs",
         "domain/payout_day.rs",
         "domain/refund_check.rs",
         "domain/report.rs",
