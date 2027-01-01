@@ -37,11 +37,11 @@ def compare(current, candidate):
     check(index(current), index(candidate), "resources")
 
 
-def inventory(files, env):
+def application_paths(files, env):
     paths = set(files)
     if f"{env}/charts.yaml" not in paths:
         raise ValueError(f"{env} needs charts.yaml")
-    names = set()
+    names = {}
     for path in paths:
         parts = path.split("/")
         if len(parts) != 3 or parts[0] != env or not path.endswith(".yaml"):
@@ -51,19 +51,30 @@ def inventory(files, env):
         name = f"{env}-{parts[2][:-5]}"
         if name in names:
             raise ValueError(f"{env} duplicate application name")
-        names.add(name)
+        names[name] = f"deploy/charts/{parts[1]}"
     if not names:
         raise ValueError(f"{env} has no applications")
-    return sorted(names)
+    return names
 
 
-def snapshot(repo):
+def inventory(files, env):
+    return sorted(application_paths(files, env))
+
+
+def compare_inventory(current, proposed, env):
+    before = application_paths(current, env)
+    after = application_paths(proposed, env)
+    if before != after:
+        raise ValueError(f"{env} application paths changed, review additions, moves and removals before deployment")
+
+
+def snapshot(repo, commit="refs/remotes/origin/main", groups=GROUPS):
     def git(*args):
         return subprocess.check_output(["git", "-C", repo, *args], text=True,
                                        env={"PATH": os.environ["PATH"], "GIT_NO_LAZY_FETCH": "1"})
 
-    revision = git("rev-parse", "--verify", "refs/remotes/origin/main^{commit}").strip()
-    entries = git("ls-tree", "-rz", revision, "--", *GROUPS).split("\0")
+    revision = git("rev-parse", "--verify", commit + "^{commit}").strip()
+    entries = git("ls-tree", "-rz", revision, "--", *groups).split("\0")
     files = []
     for entry in filter(None, entries):
         mode, path = entry.split("\t", 1)
@@ -110,6 +121,14 @@ def main():
     if not repo:
         raise ValueError("set PARITY_REPO to a local clone of the environment repository")
     revision, files = snapshot(repo)
+    candidate = os.environ.get("PARITY_CANDIDATE")
+    if candidate is not None:
+        if not re.fullmatch("[0-9a-f]{40}", candidate):
+            raise ValueError("PARITY_CANDIDATE must be a full environment commit")
+        _, proposed = snapshot(repo, candidate)
+        for group in GROUPS:
+            compare_inventory(files, proposed, group)
+        revision, files = candidate, proposed
     Path("build").mkdir(exist_ok=True)
     with tempfile.TemporaryDirectory(dir="build") as directory:
         rules = render(Path(directory) / "input")
