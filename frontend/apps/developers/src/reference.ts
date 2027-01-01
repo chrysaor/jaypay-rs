@@ -1,6 +1,9 @@
 export type Field = { name: string; type: string; what: string }
 
 export const merchantLimitPerMinute = 120
+export const checkoutRateLimit = `Compose has no rate limit. In Kubernetes, both checkout endpoints share a limit of ${String(merchantLimitPerMinute)} requests per minute per client address.`
+
+export const checkoutRetry = 'Retry with the same orderId, amount, orderName and returnUrl to get the original session.'
 
 export const scopes = [
   { name: 'CHECKOUT', what: 'Opens and reads checkout sessions. The only scope a shop needs to take payments.' },
@@ -50,7 +53,7 @@ export const endpoints = [
   {
     method: 'POST',
     path: '/checkout/sessions',
-    what: 'Opens a checkout session for one order. Sent again with the same orderId and amount it answers the same session, so a retry opens nothing twice.',
+    what: `Opens a checkout session for one order. ${checkoutRetry}`,
     request: sessionRequest,
   },
   {
@@ -88,7 +91,7 @@ export const errors = [
   { code: 'INVALID_ORDER_NAME', status: 400, when: 'orderName is empty or longer than 100 characters.', then: 'Shorten the name.' },
   { code: 'INVALID_RETURN_URL', status: 400, when: 'returnUrl is not https, and not http://localhost or http://127.0.0.1, or holds a user name or a backslash.', then: 'Send the https address of the shop.' },
   { code: 'INVALID_REQUEST', status: 400, when: 'The body is not JSON of the fields above, or the Content-Type is not application/json.', then: 'Send the four fields as JSON.' },
-  { code: 'ORDER_ID_REUSED', status: 409, when: 'The orderId already has a session with another amount.', then: 'Use a new orderId for a changed order.' },
+  { code: 'ORDER_ID_REUSED', status: 409, when: 'The orderId already has a session with a different amount, orderName or returnUrl.', then: 'Use a new orderId for a changed order.' },
   { code: 'MERCHANT_SUSPENDED', status: 400, when: 'JayPay switched the merchant off, so it takes no payments.', then: 'Ask JayPay. The reason is in the merchant console.' },
   { code: 'SESSION_NOT_FOUND', status: 404, when: 'No session of this merchant has the id.', then: 'Read the session with the key of the merchant that opened it.' },
 ]

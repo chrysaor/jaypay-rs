@@ -152,6 +152,8 @@ What each release adds and changes, newest first. Every PR into `main` that chan
 
 ### Fixed
 
+- The developer site distinguishes the local and hosted checkout addresses and explains that the two routes share a rate limit in Kubernetes only ([#1222](https://github.com/chrysaor/jaypay-rs/issues/1222))
+
 - Backend CI spreads new test binaries across shares while their running times are unknown. The measured times for money-service and payment-service have been refreshed ([#1191](https://github.com/chrysaor/jaypay-rs/issues/1191))
 - `make verify STEPS=charts` no longer fails when two runs share the kept schemas of Kubernetes, as the cases of the self-test do. A schema that is kept is not replaced ([#1196](https://github.com/chrysaor/jaypay-rs/issues/1196))
 - Two changes of one bank account at once no longer both go through on a database whose transactions start above `READ COMMITTED`: the registration reads the account after it took the lock of the member, and dates the change by the clock at that moment and not by the start of its transaction ([#1160](https://github.com/chrysaor/jaypay-rs/issues/1160))

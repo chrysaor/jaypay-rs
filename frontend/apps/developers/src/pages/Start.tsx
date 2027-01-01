@@ -1,7 +1,7 @@
 import { Link } from 'react-router'
 import { Code } from '../Code'
 import { siteAddresses } from '../console'
-import { orderExample, sessionExample } from '../reference'
+import { checkoutRateLimit, orderExample, sessionExample } from '../reference'
 
 export function Start() {
   const { api, console: merchantConsole } = siteAddresses()
@@ -30,10 +30,21 @@ export function Start() {
         </li>
         <li>A server of your own that holds the key. A page in a browser never holds it.</li>
       </ul>
+      <h2>Where to send requests</h2>
       <p>
-        The API answers at <code>{api}</code>. Every request sends the key as <code>Authorization: Bearer &lt;key&gt;</code>, and at most 120 requests a
-        minute from one address are taken.
+        Send both checkout requests from your server to <code>{api}</code> with <code>Authorization: Bearer &lt;key&gt;</code>. A customer token cannot
+        replace the API key.
       </p>
+      <ul>
+        <li>
+          Locally, read the documentation at <code>http://localhost:8099</code> and call <code>http://localhost:8090/api/payment</code>.
+        </li>
+        <li>
+          When the documentation runs at <code>https://developers.&lt;zone&gt;</code>, call <code>https://app.&lt;zone&gt;/api/payment</code> in the same
+          environment.
+        </li>
+      </ul>
+      <p>{checkoutRateLimit}</p>
 
       <h2>1. Open a checkout session on your server</h2>
       <p>
