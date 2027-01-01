@@ -16,6 +16,7 @@ use std::{
     net::SocketAddr,
     ops::RangeInclusive,
     sync::{Arc, Mutex, Once},
+    thread::LocalKey,
     time::Duration,
 };
 
@@ -57,6 +58,11 @@ use testcontainers::{
     runners::AsyncRunner,
 };
 use tokio::{net::TcpListener, time::sleep};
+use tracing_subscriber::{
+    Layer,
+    filter::{LevelFilter, Targets},
+    layer::SubscriberExt,
+};
 use uuid::Uuid;
 
 pub use jaypay::JayPay;
@@ -1041,17 +1047,20 @@ impl Captured {
     }
 }
 
+type Capturing = LocalKey<RefCell<Option<Captured>>>;
+
 thread_local! {
     static CAPTURING: RefCell<Option<Captured>> = const { RefCell::new(None) };
+    static CAPTURING_STATEMENTS: RefCell<Option<Captured>> = const { RefCell::new(None) };
 }
 
 static ONE_SUBSCRIBER: Once = Once::new();
 
-struct WriterOfThisThread;
+struct WriterOfThisThread(&'static Capturing);
 
 impl Write for WriterOfThisThread {
     fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-        CAPTURING.with(|capturing| {
+        self.0.with(|capturing| {
             if let Some(output) = capturing.borrow_mut().as_mut() {
                 output.write_all(bytes)?;
             }
@@ -1064,20 +1073,40 @@ impl Write for WriterOfThisThread {
     }
 }
 
-pub async fn logged<F: Future>(work: F) -> (F::Output, Captured) {
+async fn captured<F: Future>(capturing: &'static Capturing, work: F) -> (F::Output, Captured) {
     ONE_SUBSCRIBER.call_once(|| {
+        let told = tracing_subscriber::fmt::layer()
+            .with_writer(|| WriterOfThisThread(&CAPTURING))
+            .with_filter(LevelFilter::INFO);
+        let statements = tracing_subscriber::fmt::layer()
+            .with_ansi(false)
+            .with_writer(|| WriterOfThisThread(&CAPTURING_STATEMENTS))
+            .with_filter(Targets::new().with_target("sqlx::query", LevelFilter::DEBUG));
         tracing::subscriber::set_global_default(
-            tracing_subscriber::fmt()
-                .with_writer(|| WriterOfThisThread)
-                .finish(),
+            tracing_subscriber::registry().with(told).with(statements),
         )
         .unwrap();
     });
     let output = Captured::default();
-    CAPTURING.with(|capturing| capturing.replace(Some(output.clone())));
+    capturing.with(|capturing| capturing.replace(Some(output.clone())));
     let result = work.await;
-    CAPTURING.with(|capturing| capturing.take());
+    capturing.with(|capturing| capturing.take());
     (result, output)
+}
+
+pub async fn logged<F: Future>(work: F) -> (F::Output, Captured) {
+    captured(&CAPTURING, work).await
+}
+
+pub async fn rows_read<F: Future>(work: F) -> (F::Output, Vec<u64>) {
+    let (result, statements) = captured(&CAPTURING_STATEMENTS, work).await;
+    let rows = statements
+        .lines()
+        .iter()
+        .filter_map(|line| line.split_once("rows_returned="))
+        .map(|(_, rows)| rows.split(' ').next().unwrap().parse().unwrap())
+        .collect();
+    (result, rows)
 }
 
 pub fn free_port() -> u16 {

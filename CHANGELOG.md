@@ -21,6 +21,7 @@ What each release adds and changes, newest first. Every PR into `main` that chan
 
 ### Fixed
 
+- payment-service no longer restarts at its memory limit because many paid payments wait for their payout. Every 30 seconds, and for each page of `GET /settlement/unpaid-payments`, it read all of them into memory. Now the database counts them by what their reason depends on, and the service reads those counts and the payments of the page. The metrics, the order, the reasons and the totals are as before ([#449](https://github.com/chrysaor/jaypay-rs/issues/449))
 - An open connection no longer copies every route of its service. 320 idle connections filled the 64 MiB of payment-service and it started again, and they now take 8 MiB. Every service had it ([#449](https://github.com/chrysaor/jaypay-rs/issues/449))
 - `make load` starts again. It ended with an error since the traffic script reads a time zone ([#449](https://github.com/chrysaor/jaypay-rs/issues/449))
 - A merchant whose payments did not reconcile for a while is paid by the next run of the batches again once they do. When no other merchant was due, the run ended before it reconciled, so the payout waited for the reconciliation on the schedule, an hour unless an operator changed it, and could slip to the next banking day ([#1073](https://github.com/chrysaor/jaypay-rs/issues/1073))

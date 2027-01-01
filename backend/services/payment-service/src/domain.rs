@@ -461,33 +461,39 @@ pub struct UnpaidOfReason {
     pub most_overdue_seconds: i64,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct WaitingAlike {
+    pub reason: UnpaidReason,
+    pub payments: i64,
+    pub oldest_paid_at: OffsetDateTime,
+}
+
 pub fn unpaid_by_reason(
-    unpaid: &[UnpaidPayment],
+    unpaid: &[WaitingAlike],
     zone: &BusinessZone,
     now: OffsetDateTime,
 ) -> Vec<UnpaidOfReason> {
     UnpaidReason::ALL
         .into_iter()
         .map(|reason| {
-            let waiting = unpaid
-                .iter()
-                .filter(|waiting| waiting.reason == reason)
-                .map(|waiting| &waiting.payment);
+            let waiting = unpaid.iter().filter(|waiting| waiting.reason == reason);
+            let oldest = waiting.clone().map(|waiting| waiting.oldest_paid_at).min();
             UnpaidOfReason {
                 reason,
-                payments: waiting.clone().count() as i64,
-                oldest_age_seconds: waiting
-                    .clone()
-                    .map(|payment| payment.waiting_seconds(now))
-                    .max()
+                payments: waiting.map(|waiting| waiting.payments).sum(),
+                oldest_age_seconds: oldest
+                    .map(|paid_at| seconds_since(paid_at, now))
                     .unwrap_or_default(),
-                most_overdue_seconds: waiting
-                    .map(|payment| payout_day::overdue_seconds(zone, payment.paid_at(), now))
-                    .max()
+                most_overdue_seconds: oldest
+                    .map(|paid_at| payout_day::overdue_seconds(zone, paid_at, now))
                     .unwrap_or_default(),
             }
         })
         .collect()
+}
+
+fn seconds_since(since: OffsetDateTime, now: OffsetDateTime) -> i64 {
+    (now - since).whole_seconds().max(0)
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1076,7 +1082,7 @@ impl Payment {
     }
 
     pub fn waiting_seconds(&self, now: OffsetDateTime) -> i64 {
-        (now - self.paid_at()).whole_seconds().max(0)
+        seconds_since(self.paid_at(), now)
     }
 }
 
@@ -1537,7 +1543,7 @@ impl Refund {
     }
 
     pub fn waiting_seconds(&self, now: OffsetDateTime) -> i64 {
-        (now - self.requested_at).whole_seconds().max(0)
+        seconds_since(self.requested_at, now)
     }
 }
 

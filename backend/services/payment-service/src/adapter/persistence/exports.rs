@@ -2,7 +2,7 @@ use std::time::Duration;
 
 use sqlx::{Row, postgres::PgRow};
 
-use super::{PgStore, failed};
+use super::{PAID_AND_NOT_PAID_OUT, PgStore, failed, unpaid_payment};
 use crate::{
     application::{Exports, StoreFailed},
     domain::{
@@ -83,7 +83,11 @@ impl Exports for PgStore {
         after: Option<i64>,
         limit: i64,
     ) -> Result<Vec<UnpaidPayment>, StoreFailed> {
-        self.unpaid_rows(after, Some(limit)).await
+        self.rows(sqlx::query(PAID_AND_NOT_PAID_OUT).bind(after).bind(limit))
+            .await?
+            .iter()
+            .map(unpaid_payment)
+            .collect()
     }
 
     async fn mismatches_up_to(&self, limit: i64) -> Result<Vec<StoredMismatch>, StoreFailed> {
