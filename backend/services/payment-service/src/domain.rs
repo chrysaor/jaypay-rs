@@ -14,7 +14,6 @@ use payout_batch::{BatchOutcome, PayoutBatch};
 pub mod adoption;
 pub mod export;
 pub mod ledger_check;
-pub mod left_by_the_old_sender;
 pub mod payout_batch;
 pub mod payout_check;
 pub mod payout_day;
@@ -4235,7 +4234,6 @@ impl PayoutAuthorityNow {
 pub enum LeftBeforeTheHandover {
     NotHandedOver,
     HandoverNotEnded,
-    RefundLineNotTurned,
 }
 
 impl LeftBeforeTheHandover {
@@ -4243,7 +4241,6 @@ impl LeftBeforeTheHandover {
         match self {
             Self::NotHandedOver => "NOT_HANDED_OVER",
             Self::HandoverNotEnded => "HANDOVER_NOT_ENDED",
-            Self::RefundLineNotTurned => "REFUND_LINE_NOT_TURNED",
         }
     }
 }

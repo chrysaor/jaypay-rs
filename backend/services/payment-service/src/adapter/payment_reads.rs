@@ -18,7 +18,7 @@ macro_rules! payments_where {
              coalesce(payment.payout_owed, payment.payout - payment.refunded_amount + payment.refunded_fee)::bigint AS payout_owed, \
              coalesce(payment.payout_offset, 0)::bigint AS payout_offset, \
              payment.payout_fee::bigint AS payout_fee, \
-             (attempts.made AND handed.payment_id IS NULL) AS payout_attempted, attempts.paid AS payout_paid, \
+             (attempts.made AND prepared.batch_source IS DISTINCT FROM 'HANDOVER') AS payout_attempted, attempts.paid AS payout_paid, \
              prepared.payment_id IS NOT NULL AS payout_prepared, \
              batches.transaction_number, batches.return_number, \
              (SELECT count(*) FROM payout_batch_payment linked JOIN payout_batch USING (batch_id) \
@@ -26,8 +26,6 @@ macro_rules! payments_where {
                 AND payout_batch.return_number IS NOT NULL \
                 AND payout_batch.batch_id IS DISTINCT FROM batches.batch_id) AS sent_before \
              FROM payment LEFT JOIN payout_preparation prepared ON prepared.payment_id = payment.payment_id \
-             LEFT JOIN old_payout_handover handed ON handed.payment_id = payment.payment_id \
-               AND handed.handed_over_at IS NOT NULL \
              LEFT JOIN LATERAL (SELECT payout_batch.batch_id, \
                    CASE WHEN payout_batch.outcome = 'MOVED' AND (payout_batch.return_number IS NOT NULL \
                        OR (payment.payment_status = 'SETTLED' AND (payout_batch.settled_at IS NOT NULL \

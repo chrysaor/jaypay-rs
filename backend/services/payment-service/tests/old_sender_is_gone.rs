@@ -15,6 +15,13 @@ const TABLES_OF_THE_OLD_SENDER: [&str; 4] = [
     "old_payout_handover",
     "old_payout",
 ];
+const TABLES_THAT_GO_IN_0_25_0: [&str; 5] = [
+    "payout",
+    "payout_payment",
+    "payout_stop",
+    "refund_line_authority",
+    "old_payout_handover",
+];
 const ROUTES_OF_THE_OLD_SENDER: [&str; 11] = [
     "/payment/finish-settlement",
     "/payment/old-payouts/closure",
@@ -173,6 +180,34 @@ fn no_statement_of_the_service_writes_a_table_of_the_old_sender() {
         }
     }
     assert_eq!(writes, Vec::<String>::new());
+}
+
+#[test]
+fn no_statement_of_the_service_reads_a_table_that_goes_in_0_25_0() {
+    let mut read = Vec::new();
+    sources(
+        &Path::new(env!("CARGO_MANIFEST_DIR")).join("src"),
+        &mut read,
+    );
+    assert!(read.len() > 40, "{}", read.len());
+
+    let mut reads = Vec::new();
+    for (file, source) in &read {
+        let words: Vec<&str> = source
+            .split(|letter: char| !(letter.is_alphanumeric() || letter == '_'))
+            .filter(|word| !word.is_empty())
+            .collect();
+        for at in 1..words.len() {
+            let after_a_read = matches!(
+                words[at - 1],
+                "FROM" | "JOIN" | "UPDATE" | "INTO" | "USING" | "TABLE"
+            );
+            if after_a_read && TABLES_THAT_GO_IN_0_25_0.contains(&words[at]) {
+                reads.push(format!("{file}: {} {}", words[at - 1], words[at]));
+            }
+        }
+    }
+    assert_eq!(reads, Vec::<String>::new());
 }
 
 #[tokio::test]

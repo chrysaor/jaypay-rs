@@ -1,12 +1,13 @@
 mod support;
 
-use payment_service::{LAST_MIGRATION_OF_0_22_0, application::SettlementRun};
+use payment_service::application::SettlementRun;
 use reqwest::StatusCode;
 use serde_json::json;
 use sqlx::{Connection, PgConnection};
 use support::{Payment, Postgres, admission_of, payment, request_id};
 
 const STAFF: &str = "operator-kim";
+const LAST_MIGRATION_OF_0_22_0: i64 = 55;
 const A_MEMBER_0_22_0_ENROLLED: i64 = 880_022;
 const FEE_RATE_OF_BEFORE: i64 = 180;
 const ENROLL_OF_0_22_0: &str = "WITH enrolled AS ( \
