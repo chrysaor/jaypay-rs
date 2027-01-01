@@ -1,4 +1,7 @@
 {{- $fromRepository := ne .Values.environmentRepoURL "" }}
+{{- if and .Values.policyOnly (or (not $fromRepository) (not (regexMatch "^[0-9a-f]{40}$" .Values.environmentRevision))) }}
+{{- fail "policyOnly requires an external environment repository pinned to a full commit" }}
+{{- end }}
 apiVersion: argoproj.io/v1alpha1
 kind: ApplicationSet
 metadata:
@@ -19,17 +22,17 @@ spec:
         generators:
           - git:
               repoURL: {{ .Values.environmentRepoURL }}
-              revision: {{ required "environmentRevision is required with environmentRepoURL" .Values.environmentRevision }}
+              revision: {{ required "environmentRevision is required with environmentRepoURL" .Values.environmentRevision | quote }}
               requeueAfterSeconds: {{ .Values.pollSeconds }}
               pathParamPrefix: charts
               files:
                 - path: {{ .Values.environment }}/charts.yaml
           - git:
               repoURL: {{ .Values.environmentRepoURL }}
-              revision: {{ .Values.environmentRevision }}
+              revision: {{ .Values.environmentRevision | quote }}
               requeueAfterSeconds: {{ .Values.pollSeconds }}
               files:
-                - path: {{ .Values.environment }}/*/*.yaml
+                - path: {{ .Values.environment }}/{{ if .Values.policyOnly }}admission-policy/pods.yaml{{ else }}*/*.yaml{{ end }}
     {{- else }}
     - git:
         repoURL: {{ .Values.repoURL }}
@@ -63,7 +66,7 @@ spec:
               - '{{`$values/{{ .path.path }}.yaml`}}'
               - '{{`$values/{{ .path.path }}/{{ .path.filename }}`}}'
         - repoURL: {{ .Values.environmentRepoURL }}
-          targetRevision: {{ .Values.environmentRevision }}
+          targetRevision: {{ .Values.environmentRevision | quote }}
           ref: values
       {{- else }}
       source:

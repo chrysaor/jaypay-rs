@@ -750,6 +750,10 @@ dir=$(copy_repo charts-applicationset-environment-repository)
 perl -pi -e 's/pathParamPrefix:/pathParamPrefixes:/' "$dir/deploy/charts/gitops/templates/applicationset.yaml"
 expect_later charts fail "$dir" "additional properties 'pathParamPrefixes' not allowed"
 
+dir=$(copy_repo charts-argocd-policy-first)
+perl -pi -e 's{admission-policy/pods[.]yaml}{*/*.yaml}' "$dir/deploy/charts/gitops/templates/applicationset.yaml"
+expect_later charts fail "$dir" "bootstrap must select only native policies at the pinned commit"
+
 dir=$(copy_repo charts-argocd-delete-applications)
 perl -pi -e 's/applicationsSync: create-update/applicationsSync: sync/' "$dir/deploy/charts/gitops/templates/applicationset.yaml"
 expect_later charts fail "$dir" "must retain Applications when generator inputs disappear"

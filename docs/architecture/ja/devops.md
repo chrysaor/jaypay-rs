@@ -26,7 +26,7 @@ flowchart LR
 | 毎日 | `images.yml` が `main` または最新リリースの使う外部のイメージと、最新リリースのイメージをスキャンし、開いているアラートの要約がチャンネルへ届く | リリース後に公開された脆弱性 |
 
 - **ブランチ**: 長く続くブランチは `main` 一つで、すべての変更は pull request で入ります。リリースブランチは `main` から切り出し、バックポートだけを受け取り、マージして戻すことはありません。タグは所有者の確認を待ちます。手順は [Release Flow](../../runbooks/release-flow.md) にあります。
-- **デプロイ**: Argo CD はチャートに合わせてリソースを同期し、チャートから消えたリソースを削除して設定のずれを直します。外部の環境リポジトリから入力ファイルが消えても、ApplicationSet は既存の Application を保持します。デプロイは環境リポジトリの pull request 一つで、チャートのバージョンと workload ごとの digest を固定します。`make deploy-dev` が候補からその内容を書き、`make promote-prod` はそのバージョンが正式に公開された後に、`dev` が動かしているものをコピーします。Dev のコマンドは変更を書き込む前に、レンダリングしたマニフェストでサービス ID の互換性を確認します。[デプロイ、昇格、ロールバック](../../../deploy/README.md#deploy-promote-and-roll-back)を参照してください。
+- **デプロイ**: Argo CD はチャートに合わせてリソースを同期し、チャートから消えたリソースを削除して設定のずれを直します。外部の環境リポジトリから入力ファイルが消えても、ApplicationSet は既存の Application を保持します。デプロイは環境リポジトリの pull request 一つで、チャートのバージョンと workload ごとの digest を固定します。`make deploy-dev` が候補からその内容を書き、`make promote-prod` はそのバージョンが正式に公開された後に、`dev` が動かしているものをコピーします。Dev のコマンドは変更を書き込む前に、レンダリングしたマニフェストでサービス ID の互換性を確認します。[デプロイ、昇格、ロールバック](../../../deploy/README.md#deploy-promote-and-roll-back)を参照してください。 新しい外部クラスターでは、両方の ApplicationSet が固定したコミットから Pod ポリシーだけを先に同期します。許可と拒否を確認してから同じコミットの全アプリに広げ、ブランチの追跡を再開します。
 - **リリースを戻す**: その pull request を revert します。スキーマは戻しません。前のリリースが新しいスキーマで動かなければならない理由です。 [戻せる最も古いリリース](../../runbooks/release-flow.md#the-oldest-release-to-go-back-to)である 0.23.0 より前には戻しません。
 - **環境**: 各クラスターは `platform` と一つのワークロード環境を実行します。[kind](../../../deploy/README.md#local-cluster) は作業ツリーの `local` または環境リポジトリの `dev` を選びます。[外部クラスター](../../../deploy/README.md#a-cluster-that-exists)では `K8S_ENVIRONMENT` に `dev` または `prod` を指定します。
 
