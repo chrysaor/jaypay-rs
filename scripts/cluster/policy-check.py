@@ -9,6 +9,7 @@ import time
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "verify"))
 
 import network_policy
+from workload import pod_template
 
 PROBE = "policy-probe"
 OUTSIDE_NAMESPACE = "jaypay-policy-probe"
@@ -86,14 +87,13 @@ def outside_callers(manifests, inactive_namespaces=()):
 
 def one_shot_callers(jobs):
     return {
-        job["spec"]["template"]["metadata"]["labels"][network_policy.NAME]
-        for job in jobs
-        if network_policy.NAME in job["spec"]["template"]["metadata"].get("labels", {})
+        name for job in jobs
+        if (name := pod_template(job)["metadata"].get("labels", {}).get(network_policy.NAME))
     }
 
 
 def jobs_of(context, namespace):
-    return json.loads(kubectl(context, "--namespace", namespace, "get", "jobs", "--output", "json").stdout)["items"]
+    return json.loads(kubectl(context, "--namespace", namespace, "get", "jobs,cronjobs", "--output", "json").stdout)["items"]
 
 
 def stand_in_name(caller):
@@ -172,8 +172,13 @@ def required_callers(root, manifests):
     return {PROBE, STRANGER, network_policy.GATEWAY, *sites}
 
 
-def judge(results, targets, allowed, required):
+def judge(results, targets, allowed, required, local_addresses=None):
     failures, opened, refused, tested = [], 0, 0, set()
+    required = required | {caller for _, _, caller in allowed}
+    exposed = set(targets.values())
+    for service, port, caller in sorted(allowed, key=str):
+        if (service, port) not in exposed:
+            failures.append(f"{caller} -> {service}: no test target for port {port}")
     for name, identity, probe, outcome in results:
         if outcome is None:
             continue
@@ -181,6 +186,8 @@ def judge(results, targets, allowed, required):
         if probe and outcome.get(CONTROL) != "open":
             failures.append(f"{name} cannot open its own listener on {CONTROL}, so its refused connections prove nothing")
         for target, (service, port) in targets.items():
+            if local_addresses and (name, target) in local_addresses:
+                continue
             want = "open" if (service, port, identity) in allowed else "closed"
             got = outcome.get(target, "missing")
             if got != want:
@@ -198,28 +205,68 @@ def judge(results, targets, allowed, required):
     return failures, opened, refused
 
 
+def service_targets(manifests, namespace):
+    targets, aliases = {}, {}
+    specs = {item["metadata"]["name"]: item["spec"] for item in manifests if item.get("kind") == "Service"}
+    for name, spec in specs.items():
+        headless = spec.get("clusterIP") == "None"
+        service = spec.get("selector", {}).get(network_policy.NAME) if headless else name
+        for port in spec.get("ports", []):
+            number = port["port"]
+            target = f"{name}.{namespace}.svc.cluster.local:{number}"
+            if headless:
+                original = specs.get(service, {})
+                if (not service or original.get("clusterIP") == "None" or original.get("selector") != spec.get("selector")
+                        or port not in original.get("ports", []) or spec.get("publishNotReadyAddresses")):
+                    sys.exit(f"policy-check: FAILED: {name} has no matching Service for its headless port")
+                aliases[target] = (service, number)
+            targets[target] = (service, port.get("targetPort", number))
+    return targets, aliases
+
+
+def replica_targets(targets, aliases, running, pods):
+    # A headless name can resolve to the caller itself. Probe each other replica directly.
+    local = set()
+    for alias, (service, port) in aliases.items():
+        local.add((service, alias))
+        for pod in pods:
+            if pod["metadata"].get("labels", {}).get(network_policy.NAME) != service:
+                continue
+            if pod["metadata"].get("deletionTimestamp") or not pod["status"].get("podIP"):
+                continue
+            if not any(c["type"] == "Ready" and c["status"] == "True" for c in pod["status"].get("conditions", [])):
+                continue
+            address = f"{pod['status']['podIP']}:{port}"
+            targets[address] = targets[alias]
+            if pod["metadata"]["name"] == running.get(service):
+                local.add((service, address))
+    return local
+
+
 def main():
     root, rendered, namespace, context, *inactive_namespaces = sys.argv[1:]
     manifests = network_policy.load(rendered)
-    allowed, problems = network_policy.allowed_calls(manifests)
+    allowed, problems = network_policy.allowed_calls(manifests, namespace)
     if problems:
         sys.exit("policy-check: FAILED: " + "; ".join(problems))
     with open(os.path.join(root, "infra", "docker", "otel-collector", "Dockerfile"), encoding="utf-8") as handle:
         image = re.search(r"^FROM (busybox:\S+)", handle.read(), re.MULTILINE).group(1)
-    targets = {}
-    for service, spec in sorted(network_policy.services(manifests).items()):
-        for port, target in spec["ports"].items():
-            if isinstance(port, int):
-                targets[f"{service}.{namespace}.svc.cluster.local:{port}"] = (service, target)
+    targets, aliases = service_targets(manifests, namespace)
     targets[RATE_LIMIT_STORE] = ("valkey", "valkey")
 
     outside = outside_callers(manifests, inactive_namespaces)
+    allowed = {edge for edge in allowed if "/" not in edge[2] or edge[2] in outside}
     kubectl(context, "wait", "--for=delete", f"namespace/{OUTSIDE_NAMESPACE}", "--timeout=180s", check=False)
-    kubectl(context, "apply", "--filename", "-", stdin=json.dumps({"apiVersion": "v1", "kind": "Namespace", "metadata": {"name": OUTSIDE_NAMESPACE}}))
-    stand_ins = []
+    created = []
+
+    def create_probe(ns, label, name=PROBE):
+        kubectl(context, "create", "--filename", "-", stdin=json.dumps(probe_pod(ns, label, image, name)))
+        created.append((ns, name))
+
+    kubectl(context, "create", "namespace", OUTSIDE_NAMESPACE)
     try:
-        for probe_namespace, label in ((namespace, PROBE), (OUTSIDE_NAMESPACE, OUTSIDE_LABEL)):
-            kubectl(context, "apply", "--filename", "-", stdin=json.dumps(probe_pod(probe_namespace, label, image)))
+        create_probe(namespace, PROBE)
+        create_probe(OUTSIDE_NAMESPACE, OUTSIDE_LABEL)
         for probe_namespace in (namespace, OUTSIDE_NAMESPACE):
             kubectl(context, "--namespace", probe_namespace, "wait", "--for=condition=Ready", f"pod/{PROBE}", "--timeout=180s")
 
@@ -227,8 +274,7 @@ def main():
         callers = [(name, namespace, pod, name) for name, pod in sorted(running.items())]
         for job in sorted(one_shot_callers(jobs_of(context, namespace)) - set(running)):
             stand_in = stand_in_name(job)
-            stand_ins.append((namespace, stand_in))
-            kubectl(context, "apply", "--filename", "-", stdin=json.dumps(probe_pod(namespace, job, image, stand_in)))
+            create_probe(namespace, job, stand_in)
             kubectl(context, "--namespace", namespace, "wait", "--for=condition=Ready", f"pod/{stand_in}", "--timeout=180s")
             callers.append((job, namespace, stand_in, job))
         callers.append((STRANGER, OUTSIDE_NAMESPACE, PROBE, None))
@@ -238,23 +284,25 @@ def main():
                 one_shots[caller_namespace] = one_shot_callers(jobs_of(context, caller_namespace))
             if caller.rsplit("/", 1)[-1] in one_shots[caller_namespace]:
                 stand_in = stand_in_name(caller)
-                stand_ins.append((caller_namespace, stand_in))
-                kubectl(context, "apply", "--filename", "-", stdin=json.dumps(probe_pod(caller_namespace, caller.rsplit("/", 1)[-1], image, stand_in)))
+                create_probe(caller_namespace, caller.rsplit("/", 1)[-1], stand_in)
                 kubectl(context, "--namespace", caller_namespace, "wait", "--for=condition=Ready", f"pod/{stand_in}", "--timeout=180s")
                 callers.append((caller, caller_namespace, stand_in, caller))
             else:
                 callers.append((caller, caller_namespace, first_running_pod(context, caller_namespace, selector), caller))
 
+        pods = json.loads(kubectl(context, "--namespace", namespace, "get", "pods", "-o", "json").stdout)["items"] if aliases else []
+        local = replica_targets(targets, aliases, running, pods)
         results = []
         for name, pod_namespace, pod, identity in callers:
-            outcome = reach(context, pod_namespace, pod, [*targets, *([CONTROL] if pod == PROBE else [])], image)
+            destinations = [target for target in targets if (name, target) not in local]
+            outcome = reach(context, pod_namespace, pod, [*destinations, *([CONTROL] if pod == PROBE else [])], image)
             results.append((name, identity, pod == PROBE, outcome))
             if outcome is not None:
                 print(f"policy-check: {name}: reaches {sorted({service for target, (service, port) in targets.items() if outcome.get(target) == 'open'})}")
         untestable = [name for name, _, _, outcome in results if outcome is None]
         if untestable:
-            print(f"policy-check: no nc or bash and no guest container in {', '.join(untestable)}, skipped as callers")
-        failures, opened, refused = judge(results, targets, allowed, required_callers(root, manifests))
+            print(f"policy-check: no nc or bash and no guest container in {', '.join(untestable)}, could not test these callers")
+        failures, opened, refused = judge(results, targets, allowed, required_callers(root, manifests), local)
         for failure in failures:
             print(f"policy-check: {failure}")
         if failures:
@@ -262,9 +310,8 @@ def main():
         print(f"policy-check: PASSED: {opened} allowed connections opened and {refused} other connections refused, "
               f"from {len(callers) - len(untestable)} callers to {len(targets)} Service ports")
     finally:
-        kubectl(context, "--namespace", namespace, "delete", "pod", PROBE, "--ignore-not-found", "--wait=false", check=False)
-        for stand_in_namespace, stand_in in stand_ins:
-            kubectl(context, "--namespace", stand_in_namespace, "delete", "pod", stand_in, "--ignore-not-found", "--wait=false", check=False)
+        for ns, name in created:
+            kubectl(context, "--namespace", ns, "delete", "pod", name, "--ignore-not-found", "--wait=false", check=False)
         kubectl(context, "delete", "namespace", OUTSIDE_NAMESPACE, "--ignore-not-found", "--wait=false", check=False)
 
 
