@@ -89,16 +89,36 @@ sys.exit(sys.argv[1] not in schema.get("clusterEnvironment", {}).get("enum", [])
   done
 }
 
+check_branch() {
+  local tip
+  tip=$(environment_git ls-remote --exit-code --heads "$K8S_ENV_REPO" "refs/heads/$branch" | cut -f1)
+  [ "$tip" = "$revision" ] || fail "the environment branch changed, stop and review the handover"
+}
+
+helm_template() {
+  docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp -v "$root:/repo:ro" -w /repo "$helm_image" template "$@"
+}
+
 render_application_sets() {
   local env
   local -a options
   for env in "${envs[@]}"; do
-    options=()
-    if [ "$env" = platform ]; then options=(--set-string "clusterEnvironment=$app_env"); fi
-    docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp -v "$root:/repo" -w /repo "$helm_image" \
-      template gitops deploy/charts/gitops --namespace "$(env_namespace "$env")" -f "$(gitops_values "$env")" \
-      --set-string "environment=$env" --set-string "namespace=$(env_namespace "$env")" \
-      --set-string "environmentRepoURL=$K8S_ENV_REPO" --set "pollSeconds=$poll_seconds" ${options[@]+"${options[@]}"} >"$state/$env.yaml"
+    options=(gitops deploy/charts/gitops --namespace "$(env_namespace "$env")" -f "$(gitops_values "$env")"
+      --set-string "environment=$env" --set-string "namespace=$(env_namespace "$env")"
+      --set-string "environmentRepoURL=$K8S_ENV_REPO" --set "pollSeconds=$poll_seconds")
+    if [ "$env" = platform ]; then options+=(--set-string "clusterEnvironment=$app_env"); fi
+    helm_template "${options[@]}" >"$state/$env.yaml"
+    options+=(--set-string "environmentRevision=$revision")
+    helm_template "${options[@]}" >"$state/$env-pinned.yaml"
+    helm_template "${options[@]}" --show-only templates/appproject.yaml >"$state/$env-project.yaml"
+    helm_template "${options[@]}" --show-only templates/applicationset.yaml --set policyOnly=true >"$state/$env-policy.yaml"
+
+    options=(pods deploy/charts/admission-policy --namespace "$(env_namespace "$env")")
+    helm_template "${options[@]}" --set-json 'validationActions=["Deny","Audit"]' --set-json 'unpinnedImages=[]' >"$state/$env-native.yaml"
+    helm_template "${options[@]}" -f "$environments/$env/$env/admission-policy.yaml" \
+      -f "$environments/$env/$env/admission-policy/pods.yaml" >"$state/$env-proposed.yaml"
+    cmp -s "$state/$env-native.yaml" "$state/$env-proposed.yaml" ||
+      fail "$env must enforce the native Pod rules with Deny and Audit and no image exceptions"
   done
 }
 
@@ -176,19 +196,70 @@ converged() {
     python3 scripts/cluster/cluster_inventory.py converged "$state" "${envs[@]}" >"$state/last"
 }
 
+stage_ready() {
+  argocd get applications --selector app.kubernetes.io/part-of=jaypay --output json |
+    python3 scripts/cluster/cluster_inventory.py stage "$state" "${stages[@]}" >"$state/last"
+}
+
+policies_ready() {
+  local env
+  for env in "${envs[@]}"; do
+    python3 scripts/cluster/native_gate.py "$context" "$(env_namespace "$env")" >"$state/last" 2>&1 || return 1
+  done
+}
+
+start_applications() {
+  local env current i
+  local -a stages
+  for env in "${envs[@]}"; do
+    current=$(argocd get applicationsets.argoproj.io "$env" --ignore-not-found -o json |
+      python3 scripts/cluster/set_stage.py "$env" "$K8S_ENV_REPO" "$revision" "$branch")
+    if [ "$current" = missing ]; then
+      check_branch
+      cluster apply --server-side --filename "$state/$env-project.yaml" >/dev/null
+      cluster create --field-manager=kubectl --filename "$state/$env-policy.yaml" >/dev/null
+      current=policy
+    fi
+    stages+=("$env=$current")
+  done
+  until_true "the policy Applications and existing inventory are ready" stage_ready
+  until_true "native Pod rules protect both namespaces" policies_ready
+  for i in "${!envs[@]}"; do
+    env=${envs[$i]}
+    [ "${stages[$i]}" = "$env=policy" ] || continue
+    check_branch
+    cluster apply --server-side --filename "$state/$env-pinned.yaml" >/dev/null
+    stages[$i]="$env=pinned"
+  done
+  until_true "the full inventory is healthy before following $branch" stage_ready
+  for env in "${envs[@]}"; do
+    check_branch
+    cluster apply --server-side --filename "$state/$env.yaml" >/dev/null
+  done
+  until_true "every application of ${envs[*]} runs what $K8S_ENV_REPO holds" converged
+  check_branch
+}
+
 load_balancers() {
   cluster get services --all-namespaces \
     --output 'jsonpath={range .items[?(@.spec.type=="LoadBalancer")]}{.metadata.namespace}/{.metadata.name} {.status.loadBalancer.ingress[*].hostname}{.status.loadBalancer.ingress[*].ip}{"\n"}{end}'
 }
 
 hand_over() {
-  local started=$SECONDS env
+  local started=$SECONDS
   require_inputs
   mkdir -p "$state"
   [ -f "$argocd_install" ] && [ -f build/charts/envoy-gateway/local.yaml ] && [ -f "$operator_install" ] && [ -f "$kyverno_install" ] ||
     fail "the installs are not rendered, run make cluster-up"
   read_repository
   require_secrets
+  local revision branch
+  revision=$(git -C "$environments/platform" rev-parse HEAD)
+  branch=$(env_setting platform environmentRevision)
+  [ "$(env_setting "$app_env" environmentRevision)" = "$branch" ] &&
+    [ "$(git -C "$environments/$app_env" rev-parse HEAD)" = "$revision" ] ||
+    fail "both environments must use the same branch and commit"
+  check_branch
   cluster get namespace kube-system >/dev/null || fail "the context $context reaches no cluster"
   check_environment
   check_secret_ownership
@@ -217,10 +288,7 @@ hand_over() {
   wait_for_envoy_gateway
   log "Envoy Gateway ready after $((SECONDS - started))s"
   secrets_operator
-  for env in "${envs[@]}"; do
-    cluster apply --server-side --filename "$state/$env.yaml" >/dev/null
-  done
-  until_true "every application of ${envs[*]} runs what $K8S_ENV_REPO holds" converged
+  start_applications
   log "$(cat "$state/last") after $((SECONDS - started))s"
   report_restarts
   load_balancers | sed 's/^/cluster: load balancer /'
