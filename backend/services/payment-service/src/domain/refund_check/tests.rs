@@ -119,7 +119,6 @@ fn every_status_of_a_refund_is_judged_against_every_answer_of_the_ledger() {
             ],
         ),
         (Some(RefundStatus::AwaitingApproval), not_made(Open)),
-        (Some(RefundStatus::NoWalletToReceive), not_made(Open)),
         (
             Some(RefundStatus::Succeeded),
             [
@@ -148,7 +147,7 @@ fn every_status_of_a_refund_is_judged_against_every_answer_of_the_ledger() {
 
 #[test]
 fn a_refund_that_moved_between_the_two_looks_is_not_judged() {
-    let before = seen(RefundStatus::NoWalletToReceive);
+    let before = seen(RefundStatus::AwaitingApproval);
     let asked_again = RefundSeen {
         ledger_attempts: 2,
         ..before.clone()

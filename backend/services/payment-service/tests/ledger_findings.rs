@@ -590,7 +590,7 @@ async fn a_finding_of_a_refund_names_it_is_listed_like_the_others_and_accepted_u
     let desk = Desk::open().await;
     let stack = &desk.stack;
     let payment = stack.debited("PAID").await;
-    let made = stack.refunded(payment, "NO_WALLET_TO_RECEIVE").await;
+    let made = stack.refunded(payment, "AWAITING_APPROVAL").await;
     let waits = stack.refund(payment, "AWAITING_APPROVAL").await;
     let unknown = stack.refund(payment, "LOST").await;
     stack.compared(&desk.worker).await;

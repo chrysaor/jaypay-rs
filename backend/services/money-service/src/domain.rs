@@ -1060,12 +1060,6 @@ impl Entry {
         })
     }
 
-    pub fn payment_of_the_payout(entry_key: &str) -> Option<&str> {
-        entry_key
-            .strip_prefix(PAYOUT_PREFIX)
-            .filter(|payment_id| canonical_number(payment_id))
-    }
-
     pub fn payout(payment_id: &str, merchant_id: &str, amount: i64, offset: i64) -> Self {
         let key = Self::payout_key(payment_id);
         Self::of(
@@ -1206,28 +1200,6 @@ impl Entry {
             .filter(|line| line.account == payables)
             .map(|line| line.amount)
             .sum::<i64>()
-    }
-
-    pub fn payout_asked(&self, payment_id: &str) -> Option<(String, i64, i64)> {
-        if self.key != Self::payout_key(payment_id) {
-            return None;
-        }
-        let mut merchant = None;
-        let (mut owed, mut offset) = (0, 0);
-        for line in &self.lines {
-            match line.account.kind {
-                AccountType::MerchantPayables if line.amount > 0 && merchant.is_none() => {
-                    merchant = Some(line.account.owner.clone());
-                    owed = line.amount;
-                }
-                AccountType::MerchantReceivables if line.amount < 0 => offset = -line.amount,
-                AccountType::BankTransferClearing if line.amount < 0 => {}
-                _ => return None,
-            }
-        }
-        let merchant = merchant?;
-        (*self == Self::payout(payment_id, &merchant, owed, offset))
-            .then_some((merchant, owed, offset))
     }
 
     pub fn backs_the_payout(
@@ -1388,11 +1360,6 @@ impl Entry {
                 credit(Account::paid_ahead_of_bank(debit_request_id), amount),
             ],
         )
-    }
-
-    pub fn pays(&self, merchant_id: &str) -> bool {
-        let payables = Account::merchant_payables(merchant_id);
-        self.lines.iter().any(|line| line.account == payables)
     }
 
     pub fn not_paid_by_the_bank(debit_request_id: &str, amount: i64) -> Self {
@@ -1806,14 +1773,6 @@ pub struct BankClaim {
     pub of: ClaimOf,
     pub amount: i64,
     pub status: ClaimStatus,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct PaidTwice {
-    pub payment_id: String,
-    pub debit_request_id: String,
-    pub merchant_id: String,
-    pub amount: i64,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -4435,21 +4394,6 @@ impl PayoutBlockedBy {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ObligationProvenance {
-    Live,
-    VerifiedLegacy,
-}
-
-impl ObligationProvenance {
-    pub fn name(self) -> &'static str {
-        match self {
-            Self::Live => "LIVE",
-            Self::VerifiedLegacy => "VERIFIED_LEGACY",
-        }
-    }
-}
-
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PayoutObligation {
     pub payment_id: String,
@@ -4552,24 +4496,16 @@ impl MerchantRoom {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ObligationUnproven {
-    KeyNotOfAPayment,
-    NoDebitUnderThePayment,
-    DebitDoesNotBackThePayout,
-    CommandRecordedOtherwise,
+pub enum RefundLineUnproven {
     DebitOfAnotherObligation,
-    EntryNotAPayout,
+    PayoutWithoutAnObligation,
 }
 
-impl ObligationUnproven {
+impl RefundLineUnproven {
     pub fn name(self) -> &'static str {
         match self {
-            Self::KeyNotOfAPayment => "KEY_NOT_OF_A_PAYMENT",
-            Self::NoDebitUnderThePayment => "NO_DEBIT_UNDER_THE_PAYMENT",
-            Self::DebitDoesNotBackThePayout => "DEBIT_DOES_NOT_BACK_THE_PAYOUT",
-            Self::CommandRecordedOtherwise => "COMMAND_RECORDED_OTHERWISE",
             Self::DebitOfAnotherObligation => "DEBIT_OF_ANOTHER_OBLIGATION",
-            Self::EntryNotAPayout => "ENTRY_NOT_A_PAYOUT",
+            Self::PayoutWithoutAnObligation => "PAYOUT_WITHOUT_AN_OBLIGATION",
         }
     }
 }

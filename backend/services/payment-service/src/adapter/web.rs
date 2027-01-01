@@ -27,8 +27,8 @@ use crate::{
     application::{
         AdmissionRefused, ApprovalRefused, KeyRefused, LiftCommand, LiftRefused, MerchantRefused,
         MoneyRefusal, PaymentRefused, PaymentUseCases, ReconcileRefused, RefundRefused,
-        ReviewRefused, ScheduleRefused, SessionRefused, SettleAgainRefused, StaffRefundAction,
-        StatisticsRefused, StopRefused, Swept,
+        ReviewRefused, ScheduleRefused, SessionRefused, SettleAgainRefused, StatisticsRefused,
+        StopRefused, Swept,
     },
     domain::{
         AccountRefusal, AdmissionRequest, AdmittedBy, ApiKey, BatchPayout, BusinessNumber,
@@ -228,10 +228,6 @@ fn settlement_routes<S: PaymentUseCases>() -> Router<Arc<Web<S>>> {
         .route(
             "/settlement/refunds/{refundId}/ask-again",
             post(ask_refund_again::<S>),
-        )
-        .route(
-            "/settlement/refunds/{refundId}/close",
-            post(close_refund::<S>),
         )
         .route(
             "/settlement/refunds/{refundId}/approve",
@@ -3578,7 +3574,7 @@ async fn refunds_of_merchant<S: PaymentUseCases>(
 fn refund_status_unknown() -> Rejected {
     rejected(
         "REFUND_STATUS_UNKNOWN",
-        "Send the status REQUESTED, AWAITING_APPROVAL, SUCCEEDED, REFUSED or NO_WALLET_TO_RECEIVE as a query parameter.",
+        "Send the status REQUESTED, AWAITING_APPROVAL, SUCCEEDED or REFUSED as a query parameter.",
     )
 }
 
@@ -3620,25 +3616,7 @@ async fn ask_refund_again<S: PaymentUseCases>(
     act_on_refund(
         &web,
         &refund_id,
-        RefundStep::Action(StaffRefundAction::AskAgain),
-        &uri,
-        &headers,
-        &body,
-    )
-    .await
-}
-
-async fn close_refund<S: PaymentUseCases>(
-    State(web): State<Arc<Web<S>>>,
-    Path(refund_id): Path<String>,
-    uri: Uri,
-    headers: HeaderMap,
-    body: Bytes,
-) -> Response {
-    act_on_refund(
-        &web,
-        &refund_id,
-        RefundStep::Action(StaffRefundAction::Close),
+        RefundStep::AskAgain,
         &uri,
         &headers,
         &body,
@@ -3683,7 +3661,7 @@ async fn refuse_refund<S: PaymentUseCases>(
 }
 
 enum RefundStep {
-    Action(StaffRefundAction),
+    AskAgain,
     Decision(ApprovalDecision),
 }
 
@@ -3711,7 +3689,7 @@ async fn act_on_refund<S: PaymentUseCases>(
         return not_waiting.answer(StatusCode::CONFLICT);
     };
     let acted = match step {
-        RefundStep::Action(action) => web.payments.act_on_refund(id, action, reason).await,
+        RefundStep::AskAgain => web.payments.ask_refund_again(id, reason).await,
         RefundStep::Decision(decision) => web.payments.decide_approval(id, decision, reason).await,
     };
     match acted {
@@ -3719,26 +3697,11 @@ async fn act_on_refund<S: PaymentUseCases>(
         Err(RefundRefused::NotWaiting | RefundRefused::NotFound) => {
             not_waiting.answer(StatusCode::CONFLICT)
         }
-        Err(RefundRefused::EvidenceRequired) => Answer {
-            error: "REFUND_EVIDENCE_REQUIRED",
-            message: "A refund to a payer without a wallet is acted on with a reference to its evidence.",
-        }
-        .answer(StatusCode::CONFLICT),
         Err(RefundRefused::ApproverIsRequester) => Answer {
             error: "REFUND_APPROVER_IS_REQUESTER",
             message: "Another operator approves a refund than the one who asked for it.",
         }
         .answer(StatusCode::CONFLICT),
-        Err(RefundRefused::InTheLedger) => Answer {
-            error: "REFUND_IN_THE_LEDGER",
-            message: "The ledger recorded this refund, so it was not closed. Ask the ledger again to finish it, and do not refund the payer another way.",
-        }
-        .answer(StatusCode::CONFLICT),
-        Err(RefundRefused::NotVoided) => Answer {
-            error: "REFUND_NOT_VOIDED",
-            message: "The ledger did not say that this refund is void, so it was not closed. Send the same request again.",
-        }
-        .answer(StatusCode::SERVICE_UNAVAILABLE),
         Err(RefundRefused::StoreFailed) => {
             default_error(StatusCode::INTERNAL_SERVER_ERROR, uri.path())
         }

@@ -895,15 +895,6 @@ impl Money {
         body
     }
 
-    pub async fn prove_the_payouts_recorded_before(&self) -> (u64, u64) {
-        let round = self
-            .ledger
-            .prove_the_payouts_recorded_before(100)
-            .await
-            .unwrap();
-        (round.proved, round.unproven)
-    }
-
     pub async fn count(&self, sql: &'static str, bound: &str) -> i64 {
         sqlx::query_scalar(sql)
             .bind(bound)

@@ -8,6 +8,7 @@ Unreleased decisions stay here until their release ships. The release column nam
 
 | # | Decision | Release | Status | Evidence |
 | --- | --- | --- | --- | --- |
+| [0330](0330-the-proof-of-old-obligations-and-the-refund-without-a-wallet-are-removed.md) | The proof of old obligations and the refund without a wallet are removed, and each migration refuses a database that still needs them | 0.24.0 (unreleased) | accepted | [#963](https://github.com/chrysaor/jaypay-rs/issues/963) |
 | [0329](0329-money-service-reads-no-table-of-the-payouts-of-one-payment-and-refuses-a-database-where-one-still-decides.md) | money-service reads no table of the payouts of one payment and refuses a database where one still decides | 0.24.0 (unreleased) | accepted | [#963](https://github.com/chrysaor/jaypay-rs/issues/963) |
 | [0328](0328-payment-service-checks-the-old-payouts-once-in-a-migration-and-refuses-a-database-that-skipped-0-23-0-before-it-migrates.md) | payment-service checks the old payouts once in a migration, and refuses a database that skipped 0.23.0 before it migrates | 0.24.0 (unreleased) | accepted | [#963](https://github.com/chrysaor/jaypay-rs/issues/963) |
 | [0327](0327-the-old-tables-go-in-two-releases-and-each-drop-refuses-a-database-with-open-work.md) | The old tables go in two releases, and each drop refuses a database with open work | 0.24.0 (unreleased) | accepted | [#963](https://github.com/chrysaor/jaypay-rs/issues/963) |

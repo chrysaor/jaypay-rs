@@ -847,10 +847,9 @@ async fn payout_confirmed(money: &Money) {
 }
 
 async fn paid_twice(money: &Money, merchant: &str, transfer: &str) {
-    let body = json!({
-        "requestId": transfer, "paymentId": "71", "merchantId": merchant, "amount": SENT,
-    });
-    done(money, CALLER, "/ledger/bank-claims/paid-twice", &body).await;
+    money
+        .paid_twice_as_0_23_0_booked_it("71", merchant, transfer, SENT)
+        .await;
 }
 
 async fn payout(money: &Money) -> Value {

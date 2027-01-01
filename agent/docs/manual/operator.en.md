@@ -32,7 +32,7 @@ Source · [wallet-top-ups.md](../../../docs/runbooks/wallet-top-ups.md) · [erro
 
 ## operator-refunds | Where do I check a refund waiting for approval or a wallet?
 
-Open Settlement → `Refunds`. The list reads `GET /settlement/refunds` by status. `Waiting for the ledger` maps to `REQUESTED`. `The payer has no wallet to receive it` maps to `NO_WALLET_TO_RECEIVE`. For either state, the action panel can offer `Ask the ledger again` or `Close without a refund`. The missing-wallet case requires a reference. `Over the limit of a day of the merchant` is `AWAITING_APPROVAL`, with refund approval or refusal actions. Check your permissions and the evidence before deciding.
+Open Settlement → `Refunds`. The list reads `GET /settlement/refunds` by status. `Waiting for the ledger` maps to `REQUESTED`, and its action panel offers `Ask the ledger again`. `Over the limit of a day of the merchant` is `AWAITING_APPROVAL`, with refund approval or refusal actions. Check your permissions and the evidence before deciding.
 
 Source · [Refunds.tsx](../../../frontend/apps/settlement/src/screens/Refunds.tsx) · [refund.ts](../../../frontend/apps/settlement/src/api/refund.ts)
 

@@ -232,44 +232,12 @@ async fn a_refund_of_a_payment_whose_payout_stands_under_another_debit_is_not_re
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_refund_of_a_payout_of_an_earlier_release_is_one_after_it_once_the_ledger_proves_the_payout()
- {
+async fn a_refund_of_a_payout_that_has_no_obligation_is_not_recorded_and_no_obligation_is_made() {
     let money = Money::start().await;
     let paid = paid(&money).await;
     let (posted, payout) = payout(&money, &paid, PRICE).await;
     money
         .execute("DELETE FROM payout_batch_input; DELETE FROM payout_obligation")
-        .await;
-
-    let (status, recorded) = refund(&money, &paid, 1, 2_000, false).await;
-
-    assert_eq!(posted, StatusCode::OK, "{payout}");
-    assert_eq!(status, StatusCode::OK, "{recorded}");
-    assert_eq!(recorded["afterPayout"], true, "{recorded}");
-    assert_eq!(receivable_of(&money, &paid.merchant).await, 2_000);
-    assert_eq!(
-        money
-            .count(
-                "SELECT count(*) FROM payout_obligation \
-                 WHERE debit_request_id = $1 AND provenance = 'VERIFIED_LEGACY'",
-                &paid.debit
-            )
-            .await,
-        1
-    );
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn a_refund_of_a_payout_the_ledger_does_not_prove_is_not_recorded_and_the_payout_is_kept_apart()
- {
-    let money = Money::start().await;
-    let paid = paid(&money).await;
-    let (posted, payout) = payout(&money, &paid, PRICE).await;
-    money
-        .execute(
-            "DELETE FROM payout_batch_input; DELETE FROM payout_obligation; \
-             UPDATE ledger_command SET fingerprint = repeat('0', 64) WHERE operation = 'PAYOUT'",
-        )
         .await;
 
     let (status, answer) = refund(&money, &paid, 1, 2_000, true).await;
@@ -278,16 +246,22 @@ async fn a_refund_of_a_payout_the_ledger_does_not_prove_is_not_recorded_and_the_
     assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{answer}");
     assert_eq!(refunds_recorded(&money, &paid).await, 0);
     assert_eq!(money.balance_of(&paid.payer).await, 0);
-    assert_eq!(lines_unproven(&money, &paid).await, 1);
     assert_eq!(
         money
             .count(
-                "SELECT count(*) FROM payout_obligation_unproven WHERE entry_key = 'payout:' || $1",
+                "SELECT count(*) FROM refund_line_unproven \
+                 WHERE payment_id::text = $1 AND reason = 'PAYOUT_WITHOUT_AN_OBLIGATION'",
                 &paid.payment_id
             )
             .await,
-        0
+        1
     );
+    for kept in [
+        "SELECT count(*) FROM payout_obligation WHERE payment_id::text = $1",
+        "SELECT count(*) FROM payout_obligation_unproven WHERE entry_key = 'payout:' || $1",
+    ] {
+        assert_eq!(money.count(kept, &paid.payment_id).await, 0, "{kept}");
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]

@@ -68,17 +68,17 @@ use crate::{
     },
     application::{
         Asked, BalanceActFailed, BankBalances, Caller, ChangeFailed, ClaimFailed, Freshness, Held,
-        LedgerReconciliations, MoneyService, OldTopUpsAsked, OnDemand, Pace, PaidTwiceFailed,
-        PayoutFailed, PayoutRequest, ReadRefused, RefundFailed, RequestIdUse, RequestIdUsed,
-        StoreFailed, TopUpAnswer, TopUpCommand, TopUpStep, VoidFailed, WalletStep,
+        LedgerReconciliations, MoneyService, OldTopUpsAsked, OnDemand, Pace, PayoutFailed,
+        PayoutRequest, ReadRefused, RefundFailed, RequestIdUse, RequestIdUsed, StoreFailed,
+        TopUpAnswer, TopUpCommand, TopUpStep, VoidFailed, WalletStep,
     },
     domain::{
         Account, AccountBalanceMismatch, AccountType, BalanceDifference, BalanceDifferenceAction,
         BalanceDifferenceChange, ChangeType, Clearing, ComparedDay, DebitMismatch, Finding,
         KeptRun, LONGEST_HOLD_SECONDS, MerchantDifference, MerchantLedger, MerchantLedgerPage,
-        MerchantLedgers, NewHold, PaidTwice, Payee, PaymentRefund, PayoutFact, PayoutObligation,
-        Reason, ReasonCode, Reconciliation, RefundMismatch, Scoped, Wallet, WalletChange,
-        WalletMismatch, canonical_number,
+        MerchantLedgers, NewHold, Payee, PaymentRefund, PayoutFact, PayoutObligation, Reason,
+        ReasonCode, Reconciliation, RefundMismatch, Scoped, Wallet, WalletChange, WalletMismatch,
+        canonical_number,
         checkpoint::{Facts, LedgerVector, Standing},
         repair::{CheckpointView, IntegrityFinding, Owed, Owing, RepairView},
         steps::{
@@ -1873,7 +1873,6 @@ pub fn staff_routes(staff: Arc<StaffActions>) -> Router {
         )
         .route(ALONE_ROUTE, post(record_alone))
         .route("/ledger/bank-claims/answer", post(answer_bank_claim))
-        .route("/ledger/bank-claims/paid-twice", post(claim_paid_twice))
         .route("/ledger/bank-claims/recover", post(recover_bank_claim))
         .with_state(staff)
 }
@@ -2652,69 +2651,6 @@ async fn answer_bank_claim(
             ))),
             Err(ClaimFailed::NotPosted(defect)) => Err(Refused::Defect(defect)),
             Err(ClaimFailed::StoreFailed) => Err(Refused::Failed),
-        }
-    };
-    answered(uri.path(), answer.await)
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct PaidTwiceSent {
-    #[serde(default)]
-    request_id: Sent<String>,
-    #[serde(default)]
-    payment_id: Sent<String>,
-    #[serde(default)]
-    merchant_id: Sent<String>,
-    #[serde(default)]
-    amount: Sent<Whole>,
-}
-
-async fn claim_paid_twice(
-    State(staff): Staff,
-    uri: Uri,
-    headers: HeaderMap,
-    body: Bytes,
-) -> Response {
-    let answer = async {
-        let sent: PaidTwiceSent = body::read(&headers, &body)?;
-        let paid = PaidTwice {
-            debit_request_id: request_id(sent.request_id.read()?)?,
-            payment_id: payment_id(sent.payment_id.read()?)?,
-            merchant_id: member_number(sent.merchant_id.read()?, "merchantId")?,
-            amount: amount(sent.amount.read()?)?,
-        };
-        let refused = |error: &'static str, message: &'static str| {
-            Err(Refused::Conflict(Rejection::new(error, message)))
-        };
-        let caller = asked_by(&headers);
-        match staff
-            .money
-            .claim_payout_paid_twice(caller.as_deref(), &paid)
-            .await
-        {
-            Ok(status) => Ok(ClaimAnswered {
-                request_id: paid.debit_request_id,
-                status: status.name(),
-            }),
-            Err(PaidTwiceFailed::PayoutNotConfirmed) => refused(
-                "PAYOUT_NOT_CONFIRMED",
-                "The ledger holds no confirmed payout of this payment, so a second transfer is not booked yet.",
-            ),
-            Err(PaidTwiceFailed::NotTheAmount) => refused(
-                "NOT_THE_AMOUNT_OF_THE_PAYOUT",
-                "The amount is not what the payout of this payment sent to the bank.",
-            ),
-            Err(PaidTwiceFailed::NotTheMerchant) => refused(
-                "NOT_THE_MERCHANT_OF_THE_PAYOUT",
-                "The payout of this payment went to another merchant.",
-            ),
-            Err(PaidTwiceFailed::RecordedOtherwise) => refused(
-                "REQUEST_ID_REUSED",
-                "This requestId was already used for a different transfer.",
-            ),
-            Err(PaidTwiceFailed::NotPosted(defect)) => Err(Refused::Defect(defect)),
-            Err(PaidTwiceFailed::StoreFailed) => Err(Refused::Failed),
         }
     };
     answered(uri.path(), answer.await)

@@ -19,10 +19,10 @@ use tokio::time::sleep;
 
 const REFUND_OPEN: &str = "(payment.payout_owed IS NULL AND (EXISTS (SELECT 1 FROM refund \
      WHERE refund.payment_id = payment.payment_id \
-       AND refund.refund_status IN ('REQUESTED', 'AWAITING_APPROVAL', 'NO_WALLET_TO_RECEIVE')) \
+       AND refund.refund_status IN ('REQUESTED', 'AWAITING_APPROVAL')) \
      OR EXISTS (SELECT 1 FROM refund WHERE refund.merchant_id = payment.franchise_id \
        AND refund.after_payout \
-       AND refund.refund_status IN ('REQUESTED', 'AWAITING_APPROVAL', 'NO_WALLET_TO_RECEIVE'))))";
+       AND refund.refund_status IN ('REQUESTED', 'AWAITING_APPROVAL'))))";
 const OWES_A_PAYOUT: &str = "(payment.payout_owed IS NOT NULL \
      OR payment.payout - payment.refunded_amount + payment.refunded_fee > 0)";
 const NEGATIVE_PAYMENT_BY_PAYMENT: &str = "(payment.payout_owed IS NULL \
@@ -35,7 +35,7 @@ const NEGATIVE_PAYMENT_BY_PAYMENT: &str = "(payment.payout_owed IS NULL \
          < ((SELECT coalesce(sum(owed.merchant_share), 0) FROM refund owed \
              WHERE owed.merchant_id = payment.franchise_id AND owed.after_payout \
                AND owed.refund_status IN \
-                   ('REQUESTED', 'AWAITING_APPROVAL', 'SUCCEEDED', 'NO_WALLET_TO_RECEIVE')) \
+                   ('REQUESTED', 'AWAITING_APPROVAL', 'SUCCEEDED')) \
             - (SELECT coalesce(sum(kept.payout_offset), 0) FROM payment kept \
                WHERE kept.franchise_id = payment.franchise_id AND kept.payout_offset IS NOT NULL)) \
      ELSE false END)";
@@ -211,8 +211,8 @@ async fn every_read_finds_the_negative_merchants_that_the_sums_of_each_payment_f
                        FROM generate_series(1, 400) number) made; \
                  {REFUND} FROM (SELECT payment.*, floor(100 + random() * 3000) AS share, \
                       CASE WHEN franchise_id % 4 = 0 AND random() < 0.2 \
-                           THEN (ARRAY['REQUESTED', 'AWAITING_APPROVAL', 'NO_WALLET_TO_RECEIVE']) \
-                               [1 + floor(random() * 3)] \
+                           THEN (ARRAY['REQUESTED', 'AWAITING_APPROVAL']) \
+                               [1 + floor(random() * 2)] \
                            ELSE (ARRAY['SUCCEEDED', 'REFUSED']) \
                                [1 + floor(random() * 2)] END AS status, \
                       random() < 0.7 AS after_payout FROM payment WHERE franchise_id % 5 <> 0) made \

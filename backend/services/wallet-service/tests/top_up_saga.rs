@@ -2112,7 +2112,11 @@ async fn an_answer_that_does_not_say_there_is_no_account_starts_nothing_and_the_
     stack.stop().await;
 }
 
-async fn started_without_an_account_by_0_22_0(stack: &Stack, request_id: &str, member: &str) {
+async fn started_without_an_account_by_0_22_0_and_upgraded(
+    stack: &Stack,
+    request_id: &str,
+    member: &str,
+) {
     let order = json!({
         "request_id": request_id,
         "member": member,
@@ -2130,7 +2134,7 @@ async fn started_without_an_account_by_0_22_0(stack: &Stack, request_id: &str, m
         .unwrap();
     sqlx::query("INSERT INTO outlast_saga (kind, id, state, version) VALUES ('top-up', $1, $2, 1)")
         .bind(request_id)
-        .bind(json!({"order": order, "stage": {"Voiding": "NoBankAccount"}}))
+        .bind(json!({"order": order, "stage": {"Voiding": "BankAccountNotConfirmed"}}))
         .execute(&stack.pool)
         .await
         .unwrap();
@@ -2139,7 +2143,7 @@ async fn started_without_an_account_by_0_22_0(stack: &Stack, request_id: &str, m
     )
     .bind(Uuid::new_v4())
     .bind(request_id)
-    .bind(json!({"order": order, "step": "Void", "failure": "NoBankAccount"}))
+    .bind(json!({"order": order, "step": "Void", "failure": "BankAccountNotConfirmed"}))
     .execute(&stack.pool)
     .await
     .unwrap();
@@ -2296,7 +2300,7 @@ async fn a_top_up_without_a_code_of_the_bank_is_listed_with_none() {
     let member = new_member();
     let (by_0_22_0, copied) = (new_request_id(), new_request_id());
     let (refused, unsettled, charged) = (new_request_id(), new_request_id(), new_request_id());
-    started_without_an_account_by_0_22_0(&stack, &by_0_22_0, &member).await;
+    started_without_an_account_by_0_22_0_and_upgraded(&stack, &by_0_22_0, &member).await;
     stack
         .copied_by_the_release_before(&copied, &member, "FAILED")
         .await;
@@ -2440,12 +2444,13 @@ async fn a_refusal_kept_with_its_code_is_read_by_0_22_0_and_a_void_it_ends_stays
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_top_up_0_22_0_started_without_an_account_is_voided_to_its_end_and_stays_readable() {
+async fn a_top_up_0_22_0_started_without_an_account_is_voided_to_its_end_under_the_word_the_upgrade_wrote()
+ {
     let stack = Stack::start().await;
     let (voided, ended, member) = (new_request_id(), new_request_id(), new_member());
     let refused = new_request_id();
     for request_id in [&voided, &ended, &refused] {
-        started_without_an_account_by_0_22_0(&stack, request_id, &member).await;
+        started_without_an_account_by_0_22_0_and_upgraded(&stack, request_id, &member).await;
     }
     sqlx::query("DELETE FROM outlast_outbox WHERE key = $1")
         .bind(&ended)
@@ -2454,7 +2459,7 @@ async fn a_top_up_0_22_0_started_without_an_account_is_voided_to_its_end_and_sta
         .unwrap();
     sqlx::query(
         "UPDATE outlast_saga SET version = 2, ended_at = now(), \
-         state = jsonb_set(state, '{stage}', '{\"Failed\": \"NoBankAccount\"}') WHERE id = $1",
+         state = jsonb_set(state, '{stage}', '{\"Failed\": \"BankAccountNotConfirmed\"}') WHERE id = $1",
     )
     .bind(&ended)
     .execute(&stack.pool)

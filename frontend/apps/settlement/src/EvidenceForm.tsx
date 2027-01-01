@@ -2,7 +2,7 @@ import { useEvidence } from '@jaypay/ui/evidence'
 import { EvidenceFields } from '@jaypay/ui/EvidenceFields'
 import { reasonCodes, type Evidence, type ReasonCode } from './api/payout'
 
-export type EvidenceButton = { key: string; label: string; needsReference?: boolean }
+export type EvidenceButton = { key: string; label: string }
 
 export function EvidenceForm({
   subject,
@@ -24,7 +24,7 @@ export function EvidenceForm({
           <button
             key={button.key}
             type="button"
-            disabled={pending || !evidence.given || (button.needsReference === true && !evidence.referenced)}
+            disabled={pending || !evidence.given}
             onClick={() => {
               onAct(button.key, evidence.taken())
               evidence.clear()

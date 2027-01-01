@@ -100,4 +100,22 @@ impl Money {
     pub async fn payout_confirmed_as_0_22_0_did(&self, payment_id: &str) {
         as_0_22_0::confirmed_by_the_bank(&self.ledger, payment_id).await;
     }
+
+    pub async fn paid_twice_as_0_23_0_booked_it(
+        &self,
+        payment_id: &str,
+        merchant_id: &str,
+        transfer: &str,
+        amount: i64,
+    ) {
+        as_0_22_0::paid_twice(
+            &self.ledger,
+            self.owner.pool(),
+            payment_id,
+            merchant_id,
+            transfer,
+            amount,
+        )
+        .await;
+    }
 }

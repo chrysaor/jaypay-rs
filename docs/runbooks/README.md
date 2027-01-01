@@ -12,7 +12,7 @@ Start with the [alert catalog](../alerts.md) for severity and routing. Search th
 | A check must rest during work on the ledger, or run now | [Pause, resume or run a check](scheduled-jobs.md) · `JOB_PAUSED`, `JOB_RUNNING`, `JOB_NOT_PAUSED`, `PAUSE_TOO_LONG` |
 | A check stalls or a transaction stays open | [Check progress](payments-against-the-ledger.md) · `PaymentsNotCheckedAgainstTheLedger`, `PaymentLedgerWentBack`, `PaymentLedgerWalkHeldBack`, `PaymentStaysOpen`, `RefundStaysOpen` |
 | A merchant is on hold | [Merchant reconciliation](merchant-reconciliation.md) |
-| A payout has no proof or a refund is out of order | [Payout evidence](payout-obligation-unproven.md) · `PayoutObligationUnproven`, `RefundLineUnproven`, `RefundLineAskedOtherwise` |
+| A refund is not placed beside the payout or is out of order | [Refund line](refund-line-unproven.md) · `RefundLineUnproven`, `RefundLineAskedOtherwise` |
 | A refund needs approval or exceeds a limit | [Refund controls](refund-controls.md) · `REFUND_SENT_BEFORE_THE_TURN` |
 
 ## Check the books

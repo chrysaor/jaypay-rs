@@ -106,7 +106,6 @@ pub struct Pass {
     looked_until: Option<String>,
     asks_failed: i16,
     ledger_went_back: bool,
-    moved_by_another_build: bool,
     lap_id: Option<i64>,
     stop_asked: bool,
 }
@@ -262,16 +261,14 @@ impl<'a> Moving<'a> {
 macro_rules! leased {
     () => {
         "pass_id, phase, lease_id, entries_from, entries_until, entries_after, walked, entries_asked_after, \
-         looked_after, looked_until, asks_failed, ledger_went_back, \
-         moved_at <> coalesce(own_moved_at, started_at) AS moved_by_another_build, lap_id, \
+         looked_after, looked_until, asks_failed, ledger_went_back, lap_id, \
          stop_asked_by_change IS NOT NULL AS stop_asked"
     };
 }
 
 macro_rules! shown_whole {
     () => {
-        "pass.walked AND pass.entries_until <> pass.entries_from AND pass.entries_not_asked = 0 \
-         AND pass.moved_at = coalesce(pass.own_moved_at, pass.started_at)"
+        "pass.walked AND pass.entries_until <> pass.entries_from AND pass.entries_not_asked = 0"
     };
 }
 
@@ -559,13 +556,6 @@ impl LedgerPass {
             info!(
                 pass_id = pass.pass_id,
                 "A pause of the check asked this pass to stop, so the pass ends INCOMPLETE and the next one reads what it left"
-            );
-            return self.end(pass).await;
-        }
-        if pass.moved_by_another_build {
-            warn!(
-                pass_id = pass.pass_id,
-                "A build that does not keep the list of the top-ups moved this pass, so the pass ends INCOMPLETE"
             );
             return self.end(pass).await;
         }

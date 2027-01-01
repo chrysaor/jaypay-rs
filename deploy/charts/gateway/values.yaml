@@ -353,7 +353,6 @@ settlementSite:
     - { view: refunds, role: settlement-operator, service: payment, method: GET, path: /settlement/refunds }
     - { view: refunds, role: settlement-operator, service: payment, method: GET, path: /settlement/negative-balances }
     - { view: refunds, role: settlement-manager, service: payment, method: POST, path: "/settlement/refunds/[0-9]+/ask-again" }
-    - { view: refunds, role: settlement-manager, service: payment, method: POST, path: "/settlement/refunds/[0-9]+/close" }
     - { view: refunds, role: settlement-manager, service: payment, method: POST, path: "/settlement/refunds/[0-9]+/approve" }
     - { view: refunds, role: settlement-manager, service: payment, method: POST, path: "/settlement/refunds/[0-9]+/refuse" }
     - { view: webhook-deliveries, role: settlement-operator, service: payment, method: GET, path: /settlement/webhook-deliveries }

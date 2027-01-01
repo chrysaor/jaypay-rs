@@ -1269,24 +1269,6 @@ tests:
             exp_annotations:
               summary: 2 entries of money-service could not be posted because the code built them wrongly, and what they stand for is not in the ledger
 
-  - name: a payout without a proof of its obligation raises the alert
-    interval: 1m
-    input_series:
-      - series: 'jaypay_payout_obligations_unproven{instance="money-service:9080", job="jaypay", service="money-service"}'
-        values: '0x5 1x10'
-    alert_rule_test:
-      - eval_time: 4m
-        alertname: PayoutObligationUnproven
-        exp_alerts: []
-      - eval_time: 8m
-        alertname: PayoutObligationUnproven
-        exp_alerts:
-          - exp_labels:
-              severity: warning
-              service: money-service
-            exp_annotations:
-              summary: 1 payouts of money-service are recorded without a proof that each is the one payout of its payment, and a refund of such a payment is not recorded until a person proves it
-
   - name: a refund the ledger cannot place before or after the payout raises the alert
     interval: 1m
     input_series:
@@ -2451,24 +2433,6 @@ tests:
               service: payment-service
             exp_annotations:
               summary: A refund over the limit of a day of its merchant has waited 1h 1m 0s for an operator, who approves or refuses it from GET /settlement/refunds?status=AWAITING_APPROVAL
-
-  - name: a refund to a payer without a wallet raises the alert
-    interval: 1m
-    input_series:
-      - series: 'jaypay_refunds_no_wallet_to_receive{instance="payment-service:9080", job="jaypay", service="payment-service"}'
-        values: '0 0 1x10'
-    alert_rule_test:
-      - eval_time: 1m
-        alertname: RefundHasNoWalletToReceiveIt
-        exp_alerts: []
-      - eval_time: 3m
-        alertname: RefundHasNoWalletToReceiveIt
-        exp_alerts:
-          - exp_labels:
-              severity: warning
-              service: payment-service
-            exp_annotations:
-              summary: 1 refunds wait because the payer has no wallet to receive them, and an operator asks again or closes them from GET /settlement/refunds?status=NO_WALLET_TO_RECEIVE
 
   - name: a webhook delivery that failed after its last attempt raises the alert
     interval: 1m
