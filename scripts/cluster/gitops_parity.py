@@ -71,7 +71,7 @@ def compare_inventory(current, proposed, env):
 def snapshot(repo, commit="refs/remotes/origin/main", groups=GROUPS):
     def git(*args):
         return subprocess.check_output(["git", "-C", repo, *args], text=True,
-                                       env={"PATH": os.environ["PATH"], "GIT_NO_LAZY_FETCH": "1"})
+                                       env={"PATH": os.environ["PATH"], "GIT_NO_LAZY_FETCH": "1", "GIT_NO_REPLACE_OBJECTS": "1"})
 
     revision = git("rev-parse", "--verify", commit + "^{commit}").strip()
     entries = git("ls-tree", "-rz", revision, "--", *groups).split("\0")

@@ -172,3 +172,8 @@ class EnvironmentRevision(unittest.TestCase):
                     with self.assertRaises((ValueError, subprocess.CalledProcessError)):
                         dev_readiness.main()
                     check.assert_not_called()
+
+    def test_local_replacement_cannot_change_the_requested_tree(self):
+        self.git("replace", self.proposal, self.base)
+        contents = dev_readiness.git(self.repo, "cat-file", "commit", self.proposal)
+        self.assertIn(b"proposal\n", contents)

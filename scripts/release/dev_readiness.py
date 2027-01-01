@@ -23,7 +23,7 @@ PLATFORM = ("platform/dependency.yaml", "platform/dependency/prometheus.yaml",
 
 def git(repo, *args):
     return subprocess.check_output(["git", "-C", repo, *args], stderr=subprocess.DEVNULL,
-                                   env={"PATH": os.environ["PATH"], "GIT_NO_LAZY_FETCH": "1"}, timeout=60)
+                                   env={"PATH": os.environ["PATH"], "GIT_NO_LAZY_FETCH": "1", "GIT_NO_REPLACE_OBJECTS": "1"}, timeout=60)
 
 
 def stage(repo, commit, root, paths, candidate=False):

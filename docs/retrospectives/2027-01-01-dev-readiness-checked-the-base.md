@@ -10,7 +10,7 @@ Only the comparison read `PARITY_CANDIDATE`. Readiness always staged the local `
 
 ## Fix
 
-Both commands require a full commit ID when given a proposal. Omitting it keeps the original base check. Review inventory changes separately before relying on a readiness result.
+Both commands require a full commit ID when given a proposal. Git reads ignore local replacement objects so the reported commit identifies the tree being checked. Omitting the proposal keeps the original base check. Review inventory changes separately before relying on a readiness result.
 
 ## Why the checks missed it
 
