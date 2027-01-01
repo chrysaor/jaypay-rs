@@ -84,21 +84,36 @@ Release build and scan jobs have read-only repository access. A separate job rep
 
 From the release after 0.18.0, each image of a release candidate carries an attestation, signed through Sigstore with the identity of the workflow, that says `release.yml` of this repository built that digest from which commit. A tag `vX.Y.Z` gives its name to a candidate only after every image of the candidate has one, so a release without provenance is not published. The attestation is stored at GitHub and next to the image in the registry, as a tag `sha256-<digest>`.
 
-```
-gh attestation verify oci://ghcr.io/chrysaor/jaypay-rs-money-service:v0.19.0 --repo chrysaor/jaypay-rs --signer-workflow chrysaor/jaypay-rs/.github/workflows/release.yml
+Read the approved release manifest before checking an image. Match its name, image index digest, version and full source commit to the proposed deployment. For a candidate, use the manifest from its release run. For a published release, use the immutable release asset. Set `version` without the leading `v`, `commit` to the full commit and `index` to the digest including `sha256:`. For example, to check the money service, run
+
+```sh
+image=ghcr.io/chrysaor/jaypay-rs-money-service
+gh attestation verify "oci://$image@$index" --repo chrysaor/jaypay-rs \
+  --signer-workflow chrysaor/jaypay-rs/.github/workflows/release.yml \
+  --source-ref "refs/heads/release/$version" --source-digest "$commit" \
+  --predicate-type https://slsa.dev/provenance/v1 || exit 1
 ```
 
-Each platform of an image also carries two lists of what it holds, one in CycloneDX and one in SPDX, written by Trivy and attested the same way. A service is built with `cargo auditable build`, which writes its crates into the binary, so the lists and the image scan name them. A list belongs to the digest of a platform, not to the digest a tag names, so read that digest first:
+Keep the image index digest in the workload reference. A platform digest can have both SBOMs and still fail the provenance check because the workflow signs provenance for the index.
 
-```
-docker buildx imagetools inspect ghcr.io/chrysaor/jaypay-rs-money-service:v0.19.0
-gh attestation verify oci://ghcr.io/chrysaor/jaypay-rs-money-service@sha256:<digest of the platform> --repo chrysaor/jaypay-rs --predicate-type https://cyclonedx.org/bom
-gh attestation verify oci://ghcr.io/chrysaor/jaypay-rs-money-service@sha256:<digest of the platform> --repo chrysaor/jaypay-rs --predicate-type https://spdx.dev/Document/v2.3
+Each platform has two signed software bills of materials (SBOMs). Trivy writes both lists. Services built with `cargo auditable build` include crate information in the binary. Compare the registry index with the manifest and set `platform` to the matching platform digest including `sha256:`. Repeat the checks for both `linux/amd64` and `linux/arm64`.
+
+```sh
+docker manifest inspect "$image@$index" || exit 1
+for predicate in https://cyclonedx.org/bom https://spdx.dev/Document/v2.3
+do
+  gh attestation verify "oci://$image@$platform" --repo chrysaor/jaypay-rs \
+    --signer-workflow chrysaor/jaypay-rs/.github/workflows/release.yml \
+    --source-ref "refs/heads/release/$version" --source-digest "$commit" \
+    --predicate-type "$predicate" || exit 1
+done
 ```
 
 `make sboms IMAGE=<repository>@<digest> NAME=<file name>` writes both lists of an image to `build/sbom`.
 
-`make deploy-dev` and `make promote-prod` check the provenance of every digest they write into the environment repository, and write nothing when one has none. The cluster does not check it yet, [#588](https://github.com/chrysaor/jaypay-rs/issues/588). See decision [0133](docs/decisions/archive/0.19.0/0133-an-image-carries-its-provenance-and-two-sboms-and-a-tag-checks-the-provenance.md).
+`make deploy-dev` and `make promote-prod` verify the release workflow, branch and commit for the service and frontend image digests they write. A failed provenance check stops the write. See decision [0133](docs/decisions/archive/0.19.0/0133-an-image-carries-its-provenance-and-two-sboms-and-a-tag-checks-the-provenance.md).
+
+At Pod admission, [Kyverno](deploy/README.md#image-provenance) checks the signature of JayPay image provenance against the release workflow on a release branch. External workload namespaces use `deny`. Platform and local namespaces use `warn`. Unlabelled namespaces skip this check. Admission alone cannot establish that the image came from the intended release commit or that both platform SBOMs are present.
 
 ## Image findings
 
