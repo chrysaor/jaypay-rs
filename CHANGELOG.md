@@ -25,6 +25,8 @@ What each release adds and changes, newest first. Every PR into `main` that chan
 ### Fixed
 
 - A late answer of a close no longer blocks a payment that a staff member tried again since. Whether a close is pending is read from `payment.close_requested_at` and no longer from the last action of `review_action`. Payment migration `0089` fills it for the closes that were asked before 0.20.0 and still wait, 0.23.0 runs on the schema, and the gauge `jaypay_payment_close_rules_disagree` is gone ([#666](https://github.com/chrysaor/jaypay-rs/issues/666))
+- A registry response that ends early now holds only the affected image in the release proof rehearsal. Other verified images can proceed ([#1021](https://github.com/chrysaor/jaypay-rs/issues/1021))
+
 - `make cluster-up` now requires native Pod policies in both environments. On a new cluster it verifies enforcement before synchronizing workloads ([#194](https://github.com/chrysaor/jaypay-rs/issues/194))
 - The chart check now catches a Service port that differs from the port on any selected Pod template, even when the NetworkPolicy agrees with the Service ([#202](https://github.com/chrysaor/jaypay-rs/issues/202))
 

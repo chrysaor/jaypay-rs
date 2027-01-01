@@ -226,9 +226,10 @@ provenance for the index and CycloneDX and SPDX attestations for that child
 from the release workflow and candidate commit.
 
 Missing or conflicting proof holds the affected target, preserves its active
-findings and lets other verified targets proceed. A legacy tag without an
-approved manifest leaves release approval unconfirmed. Use the counts from
-`make runtime-image-evidence` for comparing supplied records.
+findings and lets other verified targets proceed. If the registry response
+ends early, expect the same hold until a complete response passes verification.
+A legacy tag without an approved manifest leaves release approval unconfirmed.
+Use the counts from `make runtime-image-evidence` to compare supplied records.
 
 Expect an accepted exception to suppress the simulated claim. After UTC
 expiry, require fresh scan evidence and release proof before a release claim.
