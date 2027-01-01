@@ -124,3 +124,4 @@ One file for each bug that was worth learning from, in the format of [the Java v
 | 2026-12-31 | [The rehearsal took the first attempt for the one that paid](2026-12-31-the-rehearsal-took-the-first-attempt-for-the-one-that-paid.md) | [#1073](https://github.com/chrysaor/jaypay-rs/issues/1073) |
 | 2027-01-01 | [The ZAP scan took a sentence of the developer guide for a comment](2027-01-01-the-zap-scan-took-a-sentence-of-the-guide-for-a-comment.md) | [#1222](https://github.com/chrysaor/jaypay-rs/issues/1222) |
 | 2027-01-01 | [The developer site described a checkout limit on Compose](2027-01-01-checkout-limit-on-compose.md) | [#1222](https://github.com/chrysaor/jaypay-rs/issues/1222) |
+| 2027-01-01 | [A held merchant waited for the schedule when no other merchant was due](2027-01-01-a-held-merchant-waited-for-the-schedule.md) | [#1073](https://github.com/chrysaor/jaypay-rs/issues/1073) |

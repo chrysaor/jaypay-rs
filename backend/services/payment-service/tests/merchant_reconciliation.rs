@@ -130,7 +130,6 @@ impl Merchants {
     }
 
     async fn pays_out_once_it_reconciles_again(&self) {
-        self.service.payments.reconcile_merchants().await.unwrap();
         self.service.settle().await;
 
         assert_eq!(self.service.status_of(self.off_payment).await, "SETTLED");
@@ -355,7 +354,7 @@ async fn the_run_that_first_sees_a_mismatch_holds_the_payouts_of_that_merchant()
 }
 
 #[tokio::test]
-async fn a_merchant_off_for_one_run_only_is_paid_out_by_the_run_after_the_next_check() {
+async fn a_merchant_off_for_one_run_only_is_paid_out_by_the_next_run() {
     let merchants = Merchants::paid().await;
     merchants
         .service
@@ -373,17 +372,6 @@ async fn a_merchant_off_for_one_run_only_is_paid_out_by_the_run_after_the_next_c
         .jaypay
         .with(|ledger| ledger.merchant_ledger_shifts.clear());
 
-    merchants.service.settle().await;
-    assert_eq!(
-        merchants.service.status_of(merchants.off_payment).await,
-        "PAID"
-    );
-    merchants
-        .service
-        .payments
-        .reconcile_merchants()
-        .await
-        .unwrap();
     merchants.service.settle().await;
 
     assert_eq!(

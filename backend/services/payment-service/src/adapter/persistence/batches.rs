@@ -763,4 +763,14 @@ impl PayoutBatches for PgStore {
         .await
         .map(drop)
     }
+
+    async fn a_merchant_is_held(&self) -> Result<bool, StoreFailed> {
+        sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM merchant_reconciliation_mismatch \
+             WHERE merchant_id IS NOT NULL AND resolved_at IS NULL)",
+        )
+        .fetch_one(self.database.pool())
+        .await
+        .map_err(failed)
+    }
 }

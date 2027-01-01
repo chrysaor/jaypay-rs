@@ -8,6 +8,10 @@ What each release adds and changes, newest first. Every PR into `main` that chan
 
 - The membership service can rehearse an injected key for AWS. It verifies a fixture from the original writer before opening the database. Deployed environments continue to use Vault ([#1232](https://github.com/chrysaor/jaypay-rs/issues/1232))
 
+### Fixed
+
+- A merchant whose payments did not reconcile for a while is paid by the next run of the batches again once they do. When no other merchant was due, the run ended before it reconciled, so the payout waited for the reconciliation on the schedule, an hour unless an operator changed it, and could slip to the next banking day ([#1073](https://github.com/chrysaor/jaypay-rs/issues/1073))
+
 ## [0.23.0] - 2027-01-01
 
 ### Added
