@@ -6,6 +6,8 @@ use uuid::Uuid;
 mod adoption;
 mod batches;
 mod exports;
+mod payout_control;
+mod settlement;
 mod webhooks;
 
 pub use adoption::{
@@ -13,6 +15,7 @@ pub use adoption::{
 };
 pub use batches::{HeldRun, PayoutBatches};
 pub use exports::{ExportUseCases, Exports};
+pub use settlement::SettlementUseCases;
 pub use webhooks::{
     AttemptResult, ClaimedDelivery, Encryption, EndpointActed, OutgoingWebhook, ResendActed,
     SendOutcome, StatementRefused, WebhookBacklog, WebhookRefused, WebhookSender, WebhookStore,
@@ -27,8 +30,8 @@ use crate::domain::{
     IssuedKey, JournalRead, KeyChange, KeyDigest, KeyHolder, KeyScope, LONGEST_STATISTICS,
     LedgerAnswer, LedgerBooks, Listed, Membership, MembershipId, Merchant, MerchantLedger,
     MerchantPayout, MerchantReconciliation, MerchantStanding, Mismatch, MoneyControl,
-    NEGATIVE_BALANCE_OVERDUE_AFTER, NegativeBalance, NewPayment, NewPayoutsHeldBy, NewSession,
-    OpenPermit, OpenRefunds, Page, Payment, PaymentBooks, PaymentMethod, PaymentStatus, Payout,
+    NEGATIVE_BALANCE_OVERDUE_AFTER, NegativeBalance, NewPayment, NewSession, OpenPermit,
+    OpenRefunds, Page, Payment, PaymentBooks, PaymentMethod, PaymentStatus, Payout,
     PayoutAccountId, PayoutAuthorityNow, PayoutPage, PayoutStatus, PayoutsListed, Period, Posted,
     QuoteDiscard, RECONCILIATION_UNREAD, REFUND_SENT_BEFORE_THE_TURN, Reason, ReceivedFilter,
     ReceivedPayment, ReconcileEvery, ReconcileSchedule, Reconciliation, RecordedChange, Refund,
@@ -995,7 +998,7 @@ impl UnpaidPage {
 }
 
 pub trait PaymentUseCases:
-    WebhookUseCases + ExportUseCases + AdoptionUseCases + Send + Sync + 'static
+    WebhookUseCases + ExportUseCases + SettlementUseCases + Send + Sync + 'static
 {
     fn review_after_attempts(&self) -> i32;
 
@@ -1209,17 +1212,6 @@ pub trait PaymentUseCases:
         page: Page,
     ) -> impl Future<Output = Result<Listed<RefundControlChange>, StoreFailed>> + Send;
 
-    fn stop_payouts(
-        &self,
-        merchant: Option<MembershipId>,
-        reason: Reason,
-        command_key: Option<String>,
-    ) -> impl Future<Output = Result<ControlReceipt, StopRefused>> + Send;
-
-    fn payout_control_now(
-        &self,
-    ) -> impl Future<Output = Result<Option<MoneyControl>, StoreFailed>> + Send;
-
     fn merchant_mismatches(
         &self,
     ) -> impl Future<Output = Result<MerchantReconciliation, StoreFailed>> + Send;
@@ -1256,17 +1248,6 @@ pub trait PaymentUseCases:
         before: Option<(OffsetDateTime, i64)>,
         limit: i64,
     ) -> impl Future<Output = Result<Vec<ScheduleChange>, StoreFailed>> + Send;
-
-    fn lift_payout_stop(
-        &self,
-        merchant: Option<MembershipId>,
-        reason: Reason,
-        command: LiftCommand,
-    ) -> impl Future<Output = Result<ControlReceipt, LiftRefused>> + Send;
-
-    fn payout_authority(
-        &self,
-    ) -> impl Future<Output = Result<(PayoutAuthorityNow, Vec<OpenPermit>), StoreFailed>> + Send;
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1288,11 +1269,6 @@ impl Default for PayoutPolicy {
             unanswered_confirmations: Duration::from_secs(30),
         }
     }
-}
-
-struct SendHeld {
-    by: NewPayoutsHeldBy,
-    for_every_merchant: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1897,129 +1873,6 @@ where
             "The ledger went back, so the place settlement kept in its journal is given up for good and the next run reads the returns of payouts from the first entry"
         );
         Ok(false)
-    }
-
-    pub async fn authority_after_its_first_control(
-        &self,
-    ) -> Result<PayoutAuthorityNow, StoreFailed> {
-        let now = self.store.authority().await?;
-        if let Some(left) = now.left_before_the_handover() {
-            let left = left.as_str();
-            error!(
-                authority = now.state.as_str(),
-                left,
-                "The database of this service holds payouts of before the handover, for {left}, so nothing new of a payout starts here. This service does not start again on it until 0.21.0 ended the handover"
-            );
-        }
-        if !now.awaits_its_first_control() {
-            return Ok(now);
-        }
-        if let Some(first) = self.first_control().await
-            && let Adopted::Now(activation) = self.store.adopt(&first).await?
-        {
-            info!(
-                incarnation = activation.incarnation,
-                revision = activation.activation_revision,
-                "This service adopted the payout control that money-service enforces since its database was made, so the stops of the payouts are those of money-service from now on"
-            );
-        }
-        let now = self.store.authority().await?;
-        if now.awaits_its_first_control() {
-            self.store.every_payout_stopped_by_money(true);
-        }
-        Ok(now)
-    }
-
-    async fn first_control(&self) -> Option<FirstControl> {
-        match self.money.control().await {
-            Asked::Answered(control) => match control.of_a_new_database() {
-                Ok(first) => Some(first),
-                Err(why) => {
-                    let why = why.as_str();
-                    error!(
-                        incarnation = control.incarnation,
-                        enforced = control.enforced,
-                        why,
-                        "This service never decided a payout, and the payout control that money-service answered is not the one of a new database, for {why}, so it is not adopted and nothing of a payout starts here until the stops are handed over"
-                    );
-                    None
-                }
-            },
-            Asked::NotAnswered | Asked::Refused { .. } => {
-                warn!(
-                    "This service never decided a payout, and money-service did not answer its payout control in a form that is read, so no control is adopted and nothing of a payout starts here"
-                );
-                None
-            }
-        }
-    }
-
-    async fn control_now(&self) -> Result<Option<MoneyControl>, StoreFailed> {
-        let authority = self.authority_after_its_first_control().await?;
-        Ok(self.control_in_force(&authority).await)
-    }
-
-    async fn control_in_force(&self, authority: &PayoutAuthorityNow) -> Option<MoneyControl> {
-        let control = self.control_read(authority).await;
-        self.store.every_payout_stopped_by_money(
-            control
-                .as_ref()
-                .is_none_or(MoneyControl::stops_every_merchant),
-        );
-        if let Some(read) = &control
-            && self.store.blocks_read(read).await.is_err()
-        {
-            warn!(
-                revision = read.revision,
-                "The blocks of the merchants that money-service answered were not kept, so the reason of an unpaid payment shows the blocks of the read before until the next one"
-            );
-        }
-        control
-    }
-
-    async fn control_or_what_holds_the_send(
-        &self,
-        merchant: &MembershipId,
-    ) -> Result<Result<MoneyControl, SendHeld>, StoreFailed> {
-        failpoint!(self, SETTLEMENT_BEFORE_CONTROL_OF_THE_SEND);
-        let authority = self.store.authority().await?;
-        let control = self.control_read(&authority).await;
-        let held = |by, for_every_merchant| SendHeld {
-            by,
-            for_every_merchant,
-        };
-        Ok(
-            match (
-                NewPayoutsHeldBy::of(control.as_ref(), OffsetDateTime::now_utc()),
-                control,
-            ) {
-                (Some(by), _) => Err(held(by, true)),
-                (None, Some(control)) if !control.stops(merchant) => Ok(control),
-                (None, _) => Err(held(NewPayoutsHeldBy::Block, false)),
-            },
-        )
-    }
-
-    async fn control_read(&self, authority: &PayoutAuthorityNow) -> Option<MoneyControl> {
-        let activation = authority.adopted()?;
-        match self.money.control().await {
-            Asked::Answered(control) if control.in_force(activation) => Some(control),
-            Asked::Answered(control) => {
-                error!(
-                    incarnation = control.incarnation,
-                    enforced = control.enforced,
-                    activated_incarnation = activation.incarnation,
-                    "money-service answered a payout control that is not the one this service handed its stops over to, or does not enforce it, so nothing new of a payout starts here"
-                );
-                None
-            }
-            Asked::NotAnswered | Asked::Refused { .. } => {
-                warn!(
-                    "money-service did not answer the payout control in a form that is read, so nothing new of a payout starts here"
-                );
-                None
-            }
-        }
     }
 
     async fn resume(&self, payment: &Payment) -> Result<Option<Payment>, StoreFailed> {
@@ -2779,47 +2632,6 @@ where
         Ok(page.cut(found, |change| change.id))
     }
 
-    async fn stop_payouts(
-        &self,
-        merchant: Option<MembershipId>,
-        reason: Reason,
-        command_key: Option<String>,
-    ) -> Result<ControlReceipt, StopRefused> {
-        let authority = self.authority_after_its_first_control().await?;
-        if authority.adopted().is_none() {
-            return Err(StopRefused::ControlNotRead);
-        }
-        let key = command_key.ok_or(StopRefused::CommandNotNamed)?;
-        match self.money.stop(&key, merchant.as_ref(), &reason).await {
-            Asked::Answered(receipt) if receipt.outcome == "OPENED" => {
-                warn!(
-                    merchant_id = merchant.as_ref().map(MembershipId::as_str),
-                    staff = reason.staff,
-                    block_id = receipt.block_id,
-                    "{} stopped payouts in money-service, which opened block {} for it",
-                    reason.staff,
-                    receipt.block_id
-                );
-                Ok(receipt)
-            }
-            Asked::Answered(_) => Err(StopRefused::AlreadyStopped),
-            Asked::NotAnswered => Err(StopRefused::ControlNotRead),
-            Asked::Refused {
-                status,
-                error,
-                message,
-            } => Err(StopRefused::RefusedByMoney(MoneyRefusal {
-                status,
-                error,
-                message,
-            })),
-        }
-    }
-
-    async fn payout_control_now(&self) -> Result<Option<MoneyControl>, StoreFailed> {
-        self.control_now().await
-    }
-
     async fn merchant_mismatches(&self) -> Result<MerchantReconciliation, StoreFailed> {
         self.store.merchant_reconciliation(None).await
     }
@@ -2928,80 +2740,5 @@ where
         limit: i64,
     ) -> Result<Vec<ScheduleChange>, StoreFailed> {
         self.store.schedule_changes(before, limit).await
-    }
-
-    async fn lift_payout_stop(
-        &self,
-        merchant: Option<MembershipId>,
-        reason: Reason,
-        command: LiftCommand,
-    ) -> Result<ControlReceipt, LiftRefused> {
-        let authority = self.authority_after_its_first_control().await?;
-        if authority.adopted().is_none() {
-            return Err(LiftRefused::ControlNotRead);
-        }
-        let (Some(key), Some(block_id)) = (command.key, command.block_id) else {
-            return Err(LiftRefused::CommandNotNamed);
-        };
-        let control = self
-            .control_in_force(&authority)
-            .await
-            .ok_or(LiftRefused::ControlNotRead)?;
-        let Some(block) = control.blocks.iter().find(|block| {
-            block.block_id == block_id
-                && match &merchant {
-                    Some(merchant) => block.of_merchant(merchant),
-                    None => block.of_every_merchant(),
-                }
-        }) else {
-            return match self.money.receipt(&key).await {
-                Asked::Answered(Some(receipt))
-                    if receipt.block_id == block_id && receipt.outcome == "LIFTED" =>
-                {
-                    Ok(receipt)
-                }
-                Asked::NotAnswered => Err(LiftRefused::ControlNotRead),
-                _ => Err(LiftRefused::NotStopped),
-            };
-        };
-        let seen = match (block.by_staff(), command.seen) {
-            (true, None) => return Err(LiftRefused::CommandNotNamed),
-            (true, seen) => seen,
-            (false, _) => None,
-        };
-        match self
-            .money
-            .lift(&key, block_id, seen.as_ref(), &reason)
-            .await
-        {
-            Asked::Answered(receipt) => {
-                info!(
-                    lifted_by = reason.staff,
-                    block_id,
-                    cause = receipt.cause,
-                    "{} lifted block {} of the payouts in money-service",
-                    reason.staff,
-                    block_id
-                );
-                Ok(receipt)
-            }
-            Asked::NotAnswered => Err(LiftRefused::ControlNotRead),
-            Asked::Refused {
-                status,
-                error,
-                message,
-            } => Err(LiftRefused::RefusedByMoney(MoneyRefusal {
-                status,
-                error,
-                message,
-            })),
-        }
-    }
-
-    async fn payout_authority(&self) -> Result<(PayoutAuthorityNow, Vec<OpenPermit>), StoreFailed> {
-        Ok((
-            self.store.authority().await?,
-            self.store.open_permits().await?,
-        ))
     }
 }
