@@ -1322,6 +1322,7 @@ fn payout_control_not_read() -> Rejection {
 
 mod direct_call;
 mod payout_batch;
+mod payout_limit;
 mod payout_progress;
 pub use payout_batch::batch_routes;
 pub use payout_progress::payout_progress_routes;
@@ -1401,7 +1402,15 @@ fn payout_command(headers: &HeaderMap, body: &Bytes) -> Result<PayoutCommand, Re
                 "Send a commandKey of 1 to 64 letters, digits, '-' or '_'.",
             )
         })?;
-    let staff = std::mem::take(&mut sent.staff)
+    let by = named_reason(
+        std::mem::take(&mut sent.staff),
+        std::mem::take(&mut sent.reason),
+    )?;
+    Ok(PayoutCommand { key, by, sent })
+}
+
+fn named_reason(staff: Sent<String>, reason: ReasonSent) -> Result<StaffReason, Refused> {
+    let staff = staff
         .read()
         .ok()
         .flatten()
@@ -1409,9 +1418,7 @@ fn payout_command(headers: &HeaderMap, body: &Bytes) -> Result<PayoutCommand, Re
         .filter(|staff| {
             !staff.is_empty() && staff.chars().count() <= jaypay_common::staff::LONGEST_STAFF
         });
-    let by =
-        reason_of(std::mem::take(&mut sent.reason), staff.as_deref()).map_err(Refused::Answered)?;
-    Ok(PayoutCommand { key, by, sent })
+    reason_of(reason, staff.as_deref()).map_err(Refused::Answered)
 }
 
 #[derive(Serialize)]

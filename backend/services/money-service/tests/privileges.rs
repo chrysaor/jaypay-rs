@@ -53,6 +53,7 @@ const INSERT_ONLY: &[&str] = &[
     "payout_cancellation",
     "payout_control_activation",
     "payout_evidence_hold",
+    "payout_merchant_limit_change",
     "payout_movement",
     "payout_obligation",
     "payout_reservation",
@@ -108,9 +109,13 @@ const READ_ONLY: &[&str] = &[
     "_sqlx_migrations",
     "bank_balance_checkpoint_activation",
     "merchant_receivable_check",
+    "payout_batch_limit_receipt",
+    "payout_batch_limit_request",
     "payout_merchant_limit",
     "payout_total_limit",
 ];
+
+const LIMIT_OF_ONE_MERCHANT: &str = "payout_limit_of_one_merchant";
 
 const COLUMNS: &[(&str, &str, &[&str])] = &[
     ("ledger_entry", "INSERT", &["entry_key", "recorded_at"]),
@@ -294,12 +299,17 @@ fn listed() -> BTreeSet<String> {
             DELETED_FROM,
             READ_ONLY,
             SELECTED_WITH_COLUMNS,
-            &["payout_batch_limit_receipt", "payout_batch_limit_request"],
+            &[LIMIT_OF_ONE_MERCHANT],
         ]
         .concat()
         .iter()
         .map(|relation| format!("relation {relation}")),
     );
+    list.extend(tables(
+        &[LIMIT_OF_ONE_MERCHANT],
+        &["SELECT", "INSERT", "DELETE"],
+    ));
+    list.insert(format!("column {LIMIT_OF_ONE_MERCHANT}.maximum UPDATE"));
     list.insert("sequence payout_batch_order USAGE".to_owned());
     list.insert("schema public USAGE".to_owned());
     list.insert("database money CONNECT".to_owned());
@@ -547,4 +557,130 @@ async fn the_service_posts_an_entry_without_naming_what_the_server_gives() {
     .unwrap();
 
     assert_eq!(given, (2, true));
+}
+
+const LIMITS_KEPT: &str = "SELECT jsonb_build_array(
+    (SELECT jsonb_object_agg(coalesce(merchant_id::text, 'default'), maximum) FROM payout_merchant_limit),
+    (SELECT jsonb_build_array(round_amount, unresolved_amount, largest_by_one_person) FROM payout_total_limit),
+    (SELECT jsonb_agg(jsonb_build_array(command_key, own_before, own_after)) FROM payout_merchant_limit_change))";
+
+#[tokio::test]
+async fn the_service_writes_the_limit_of_a_merchant_and_never_the_default_a_total_or_what_was_kept()
+{
+    let postgres = Postgres::start().await;
+    let mut owner = PgConnection::connect(&postgres.owner_url).await.unwrap();
+    let mut service = PgConnection::connect(&postgres.url).await.unwrap();
+    let as_the_default =
+        sqlx::raw_sql("INSERT INTO payout_limit_of_one_merchant VALUES ('KRW', NULL, 1)")
+            .execute(&mut service)
+            .await
+            .unwrap_err();
+    assert_eq!(code_of(as_the_default), "44000");
+    sqlx::raw_sql(
+        "INSERT INTO payout_total_limit VALUES ('KRW', 900, 800, 700);
+         INSERT INTO payout_merchant_limit VALUES ('KRW', NULL, 500)",
+    )
+    .execute(&mut owner)
+    .await
+    .unwrap();
+
+    for allowed in [
+        "INSERT INTO payout_limit_of_one_merchant VALUES ('KRW', 42, 100)",
+        "UPDATE payout_limit_of_one_merchant SET maximum = 200 WHERE merchant_id = 42",
+        "INSERT INTO payout_limit_of_one_merchant VALUES ('KRW', 42, 300)
+             ON CONFLICT (currency, merchant_id) DO UPDATE SET maximum = excluded.maximum",
+        "INSERT INTO payout_limit_of_one_merchant VALUES ('KRW', 43, 100)",
+        "DELETE FROM payout_limit_of_one_merchant WHERE merchant_id = 43",
+        "INSERT INTO payout_merchant_limit_change
+             (command_key, merchant_id, currency, own_before, own_after, default_then, staff, reason_code, reason)
+             VALUES ('kept', 42, 'KRW', NULL, 300, 500, 'kim', 'OTHER', 'Sales grew')",
+    ] {
+        sqlx::raw_sql(allowed)
+            .execute(&mut service)
+            .await
+            .unwrap_or_else(|failure| panic!("{allowed}: {failure}"));
+    }
+    let kept: serde_json::Value = sqlx::query_scalar(LIMITS_KEPT)
+        .fetch_one(&mut owner)
+        .await
+        .unwrap();
+    assert_eq!(
+        kept,
+        serde_json::json!([{"default": 500, "42": 300}, [900, 800, 700], [["kept", null, 300]]])
+    );
+
+    let not_allowed = "42501";
+    let attempts = [
+        (
+            "UPDATE payout_limit_of_one_merchant SET merchant_id = NULL WHERE merchant_id = 42",
+            not_allowed,
+        ),
+        (
+            "UPDATE payout_limit_of_one_merchant SET currency = 'KRW' WHERE merchant_id = 42",
+            not_allowed,
+        ),
+        (
+            "INSERT INTO payout_merchant_limit VALUES ('KRW', 44, 1)",
+            not_allowed,
+        ),
+        ("UPDATE payout_merchant_limit SET maximum = 1", not_allowed),
+        ("DELETE FROM payout_merchant_limit", not_allowed),
+        ("TRUNCATE payout_merchant_limit", not_allowed),
+        (
+            "UPDATE payout_total_limit SET largest_by_one_person = 1",
+            not_allowed,
+        ),
+        (
+            "UPDATE payout_total_limit SET round_amount = 1",
+            not_allowed,
+        ),
+        (
+            "UPDATE payout_total_limit SET unresolved_amount = 1",
+            not_allowed,
+        ),
+        (
+            "INSERT INTO payout_total_limit VALUES ('KRW', 1, 1, 1)",
+            not_allowed,
+        ),
+        ("DELETE FROM payout_total_limit", not_allowed),
+        (
+            "UPDATE payout_merchant_limit_change SET staff = 'lee'",
+            not_allowed,
+        ),
+        ("DELETE FROM payout_merchant_limit_change", not_allowed),
+        ("TRUNCATE payout_merchant_limit_change", not_allowed),
+        (
+            "INSERT INTO payout_batch_limit_receipt VALUES ('kept', 1, 'kim', 10)",
+            not_allowed,
+        ),
+        ("DELETE FROM payout_batch_limit_request", not_allowed),
+    ];
+    let mut answered = Vec::new();
+    for (attempt, code) in attempts {
+        let mut alone = service.begin().await.unwrap();
+        let failure = sqlx::raw_sql(attempt).execute(&mut *alone).await.err();
+        answered.push((attempt, code, failure.map(code_of)));
+    }
+    let not_refused: Vec<_> = answered
+        .iter()
+        .filter(|(_, code, answered)| answered.as_deref() != Some(*code))
+        .collect();
+    assert!(not_refused.is_empty(), "{not_refused:#?}");
+
+    for through_the_view in [
+        "UPDATE payout_limit_of_one_merchant SET maximum = 1 WHERE merchant_id IS NULL",
+        "DELETE FROM payout_limit_of_one_merchant WHERE merchant_id IS NULL",
+    ] {
+        let touched = sqlx::raw_sql(through_the_view)
+            .execute(&mut service)
+            .await
+            .unwrap()
+            .rows_affected();
+        assert_eq!(touched, 0, "{through_the_view}");
+    }
+    let after: serde_json::Value = sqlx::query_scalar(LIMITS_KEPT)
+        .fetch_one(&mut owner)
+        .await
+        .unwrap();
+    assert_eq!(after, kept);
 }
