@@ -2,7 +2,10 @@ use std::time::Duration;
 
 use sqlx::{Row, postgres::PgRow};
 
-use super::{PAID_AND_NOT_PAID_OUT, PgStore, failed, unpaid_payment};
+use super::{
+    PgStore, failed,
+    payouts::{PAID_AND_NOT_PAID_OUT, unpaid_payment},
+};
 use crate::{
     application::{Exports, StoreFailed},
     domain::{
