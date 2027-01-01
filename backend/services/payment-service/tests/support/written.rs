@@ -723,8 +723,13 @@ fn statements(text: &str) -> Result<Vec<Statement>, String> {
                 }
                 keep(table, columns);
             }
-            "update" if matches!(before, Some("for" | "key" | "then")) => {}
-            "delete" if before == Some("then") => {}
+            "merge" if read.is(at + 1, &["into"]) || read.open_ended(at + 1) => {
+                return Err("a MERGE is not read, so write it as other statements".to_owned());
+            }
+            "insert" | "update" | "delete" if before == Some("then") => {
+                return Err("it is an action of a MERGE".to_owned());
+            }
+            "update" if matches!(before, Some("for" | "key")) => {}
             "update" if before == Some("do") => {
                 if !of_a_conflict.contains(&at) {
                     return Err("DO UPDATE follows no INSERT".to_owned());
@@ -738,9 +743,6 @@ fn statements(text: &str) -> Result<Vec<Statement>, String> {
             "delete" if read.is(at + 1, &["from"]) => {
                 keep(read.name(at + 2)?.0, vec![row("removed")]);
             }
-            "merge" if read.is(at + 1, &["into"]) => {
-                keep(read.name(at + 2)?.0, vec![row("merged")]);
-            }
             "truncate" => {
                 let mut next = at + 1 + usize::from(read.is(at + 1, &["table"]));
                 loop {
@@ -752,7 +754,7 @@ fn statements(text: &str) -> Result<Vec<Statement>, String> {
                     next = after + 1;
                 }
             }
-            "insert" | "delete" | "merge" if read.open_ended(at + 1) => {
+            "insert" | "delete" if read.open_ended(at + 1) => {
                 return Err("the statement is cut off".to_owned());
             }
             "copy" => {
