@@ -14,8 +14,8 @@ use crate::domain::{
     Entry, Finding, KeptRun, LedgerRead, LiftOf, MerchantLedgerPage, MerchantLedgers, MerchantRoom,
     NotPosted, NotRefundable, OpenedTopUp, Payee, PaymentRefund, PayoutGate, PayoutObligation,
     Posting, Reason, Reconciliation, RefundLineUnproven, RefundMismatch, ReviewAction,
-    ReviewActionKind, RunOutcome, RunReason, Scoped, SumsRun, VerifyWhen, Voiding, Wallet,
-    WalletChange, WalletEvent, WalletEventMismatches, debit_of_the_remittance,
+    ReviewActionKind, RoundSeen, RunOutcome, RunReason, Scoped, SumsRun, VerifyWhen, Voiding,
+    Wallet, WalletChange, WalletEvent, WalletEventMismatches, debit_of_the_remittance,
     holds_the_recharge_of,
 };
 use crate::domain::{
@@ -2455,7 +2455,6 @@ pub struct Claim {
     pub started: Instant,
     pub budget: Duration,
     pub lift: Option<LiftOf>,
-    pub decides_payout_round: bool,
 }
 
 impl Claim {
@@ -2471,6 +2470,7 @@ pub struct Read {
     pub read_at: OffsetDateTime,
     pub snapshot_xmin: i64,
     pub control: Option<ControlSeen>,
+    pub round: Option<RoundSeen>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -2484,13 +2484,6 @@ pub enum Unread {
 pub enum Ended {
     Kept(RunOutcome, ControlResult),
     Fenced,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum SlotRun {
-    Published(i64),
-    NoDecision,
-    Ended(Ended),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -2525,23 +2518,13 @@ pub enum ReadRefused {
     Overloaded(Duration),
 }
 
-pub trait PayoutRounds {
-    fn deciding_owner(&self) -> impl Future<Output = Result<Option<i64>, StoreFailed>> + Send;
-
-    fn claim_round_or_monitor(
+pub trait ReconciliationBooks: Send + Sync + 'static {
+    fn claim_slot(
         &self,
-        previous: Option<i64>,
         every: Duration,
         budget: Duration,
     ) -> impl Future<Output = Result<Option<Claim>, StoreFailed>> + Send;
 
-    fn publish_deciding_round(
-        &self,
-        run_id: i64,
-    ) -> impl Future<Output = Result<bool, StoreFailed>> + Send;
-}
-
-pub trait ReconciliationBooks: PayoutRounds + Send + Sync + 'static {
     fn sweep(
         &self,
         abandoned_after: Duration,
@@ -2800,32 +2783,17 @@ impl<S: ReconciliationBooks> LedgerReconciliations<S> {
         Ok(())
     }
 
-    pub async fn run_slot(&self) -> Result<SlotRun, StoreFailed> {
+    pub async fn run_slot(&self) -> Result<Option<Ended>, StoreFailed> {
         self.sweep().await?;
-        let every = self.timing.every;
-        let budget = self.timing.scheduled_budget;
-        let owner = self.store.deciding_owner().await?;
-        if let Some(run_id) = owner
-            && self.store.publish_deciding_round(run_id).await?
-        {
-            return Ok(SlotRun::Published(run_id));
-        }
         let Some(claim) = self
             .store
-            .claim_round_or_monitor(owner, every, budget)
+            .claim_slot(self.timing.every, self.timing.scheduled_budget)
             .await?
         else {
-            return Ok(SlotRun::NoDecision);
+            return Ok(None);
         };
         failpoint_in!(self.failpoints, RECONCILE_AFTER_CLAIM);
-        let ended = self.read_and_keep(&claim).await?.0;
-        if claim.decides_payout_round
-            && ended == Ended::Kept(RunOutcome::Completed, ControlResult::Pass)
-            && self.store.publish_deciding_round(claim.run_id).await?
-        {
-            return Ok(SlotRun::Published(claim.run_id));
-        }
-        Ok(SlotRun::Ended(ended))
+        Ok(Some(self.read_and_keep(&claim).await?.0))
     }
 
     pub async fn recount(&self) -> Result<(), StoreFailed> {
