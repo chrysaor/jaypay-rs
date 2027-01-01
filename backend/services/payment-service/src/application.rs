@@ -451,20 +451,6 @@ pub trait Payments {
         reason: &Reason,
     ) -> impl Future<Output = Result<bool, StoreFailed>> + Send;
 
-    fn payable_after(
-        &self,
-        after: Option<(OffsetDateTime, i64)>,
-        limit: i64,
-    ) -> impl Future<Output = Result<Vec<Payment>, StoreFailed>> + Send;
-
-    fn payable_count(&self) -> impl Future<Output = Result<i64, StoreFailed>> + Send;
-
-    fn discard_quote(
-        &self,
-        id: i64,
-        quote: i64,
-    ) -> impl Future<Output = Result<QuoteDiscard, StoreFailed>> + Send;
-
     fn received(
         &self,
         filter: &ReceivedFilter,
@@ -551,11 +537,25 @@ pub trait Payouts {
         hold: SettlementHold,
     ) -> impl Future<Output = Result<bool, StoreFailed>> + Send;
 
+    fn discard_quote(
+        &self,
+        id: i64,
+        quote: i64,
+    ) -> impl Future<Output = Result<QuoteDiscard, StoreFailed>> + Send;
+
     fn note_settle_again(
         &self,
         payment_id: i64,
         reason: &Reason,
     ) -> impl Future<Output = Result<Option<Payment>, StoreFailed>> + Send;
+
+    fn payable_after(
+        &self,
+        after: Option<(OffsetDateTime, i64)>,
+        limit: i64,
+    ) -> impl Future<Output = Result<Vec<Payment>, StoreFailed>> + Send;
+
+    fn payable_count(&self) -> impl Future<Output = Result<i64, StoreFailed>> + Send;
 
     fn unpaid_by_reason(
         &self,

@@ -4,18 +4,14 @@ use jaypay_id::PaymentPublicId;
 use sqlx::{Row, postgres::PgRow};
 use time::OffsetDateTime;
 
-use super::{
-    PgStore, failed, member, payment,
-    refunds::{QuoteDroppedFor, discard_the_quote},
-    swept, unreadable, waiting,
-};
+use super::{PgStore, failed, member, payment, swept, unreadable, waiting};
 use crate::{
     application::{Claimed, Payments, Sessions, StoreFailed, Swept},
     domain::{
         Bucket, Charge, CheckoutSession, DebitVoiding, FeeRate, KeyDigest, KeyScope, MembershipId,
-        NewPayment, NewSession, OrderId, Payment, PaymentStatus, Period, Price, QuoteDiscard,
-        Reason, ReceivedFilter, ReceivedPayment, RequestId, ReturnUrl, Sales, SessionId,
-        StatisticsUnit, TimeZoneName,
+        NewPayment, NewSession, OrderId, Payment, PaymentStatus, Period, Price, Reason,
+        ReceivedFilter, ReceivedPayment, RequestId, ReturnUrl, Sales, SessionId, StatisticsUnit,
+        TimeZoneName,
     },
 };
 
@@ -543,61 +539,6 @@ impl Payments for PgStore {
             })
         })
         .transpose()
-    }
-
-    async fn payable_after(
-        &self,
-        after: Option<(OffsetDateTime, i64)>,
-        limit: i64,
-    ) -> Result<Vec<Payment>, StoreFailed> {
-        self.payments(
-            sqlx::query(concat!(
-                "SELECT ",
-                columns!(),
-                " FROM payment WHERE ",
-                payable_where!(),
-                " AND ($1::timestamptz IS NULL OR (requested_at, payment_id) > ($1, $2)) \
-                 ORDER BY requested_at, payment_id LIMIT $3"
-            ))
-            .bind(after.map(|(since, _)| since))
-            .bind(after.map(|(_, id)| id))
-            .bind(limit),
-        )
-        .await
-    }
-
-    async fn payable_count(&self) -> Result<i64, StoreFailed> {
-        let mut connection = self.database.acquire().await.map_err(failed)?;
-        sqlx::query_scalar(concat!(
-            "SELECT count(*) FROM payment WHERE ",
-            payable_where!()
-        ))
-        .fetch_one(&mut *connection)
-        .await
-        .map_err(failed)
-    }
-
-    async fn discard_quote(&self, id: i64, quote: i64) -> Result<QuoteDiscard, StoreFailed> {
-        let mut transaction = self.database.begin().await.map_err(failed)?;
-        let held: Option<Option<i64>> = sqlx::query_scalar(
-            "SELECT CASE WHEN payout_owed IS NOT NULL THEN payout_quote END FROM payment \
-             WHERE payment_id = $1 FOR UPDATE",
-        )
-        .bind(id)
-        .fetch_optional(&mut *transaction)
-        .await
-        .map_err(failed)?;
-        if held.flatten() != Some(quote) {
-            return Ok(QuoteDiscard::Replaced);
-        }
-        let discarded =
-            discard_the_quote(&mut transaction, id, QuoteDroppedFor::StaleAnswer).await?;
-        transaction.commit().await.map_err(failed)?;
-        Ok(if discarded {
-            QuoteDiscard::Discarded
-        } else {
-            QuoteDiscard::Kept
-        })
     }
 
     async fn received(

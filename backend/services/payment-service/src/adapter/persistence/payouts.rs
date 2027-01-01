@@ -2,14 +2,14 @@ use jaypay_id::PaymentPublicId;
 use sqlx::{Row, postgres::PgRow};
 use time::OffsetDateTime;
 
-use super::{PgStore, batches, failed, member, payment, unreadable, waiting};
+use super::{PgStore, Transaction, batches, failed, member, payment, unreadable, waiting};
 use crate::{
     application::{Payouts, StoreFailed, UnpaidPage},
     domain::{
         BankAccount, BankRefusal, BatchPayout, CloseOutcome, CoveredPayment, MembershipId,
         MerchantPayout, Payment, PaymentStatus, Payout, PayoutAttempt, PayoutStatus, Period,
-        Reason, ReturnWalkPlace, ReturnsTold, SettlementHold, UnpaidOfReason, UnpaidPayment,
-        UnpaidReason, WaitingAlike, ledger_check::cut, payout_batch::BatchOutcome,
+        QuoteDiscard, Reason, ReturnWalkPlace, ReturnsTold, SettlementHold, UnpaidOfReason,
+        UnpaidPayment, UnpaidReason, WaitingAlike, ledger_check::cut, payout_batch::BatchOutcome,
         unpaid_by_reason,
     },
 };
@@ -61,6 +61,28 @@ macro_rules! what_a_reason_is_read_from {
     () => {
         "settlement_hold, prepared, quoted_outside_the_batches, merchant_is_paid, merchant_held, \
          merchant_stopped, refund_open, balance_negative"
+    };
+}
+
+macro_rules! discard_the_quote_where {
+    ($never_tried:literal) => {
+        concat!(
+            "UPDATE payment SET payout_owed = NULL, payout_offset = NULL, payout_fee = NULL, \
+                                payout_started_at = NULL, \
+                                settlement_hold = CASE WHEN $2 AND settlement_hold = 'ENTRY_NOT_POSTABLE' THEN settlement_hold END, \
+                                settlement_held_at = CASE WHEN $2 AND settlement_hold = 'ENTRY_NOT_POSTABLE' THEN settlement_held_at END, \
+                                payout_stale_owed = payout_owed, payout_quote = payout_quote + 1 \
+             WHERE payment_id = $1 AND payment_status = 'PAID' AND payout_owed IS NOT NULL \
+               AND payout_posted_at IS NULL AND ($2 OR payout_stale_owed IS DISTINCT FROM payout_owed) \
+               AND ",
+            $never_tried,
+            " AND NOT EXISTS (SELECT 1 FROM refund WHERE refund.payment_id = payment.payment_id \
+                                AND refund.after_payout \
+                                AND refund.refund_status IN ('REQUESTED', 'AWAITING_APPROVAL', 'SUCCEEDED') \
+                                AND (NOT $2 OR refund.refund_status = 'SUCCEEDED' \
+                                     OR refund.line_mode = 'LEGACY' \
+                                     OR (refund.line_mode IS NULL AND refund.ledger_attempts > 0)))"
+        )
     };
 }
 
@@ -117,6 +139,16 @@ pub const OLD_PAYOUTS_OF_A_MERCHANT: &str = "SELECT payout_id, public_id, reques
                    AND ($3::timestamptz IS NULL OR requested_at < $3) \
                    AND ($4::bigint IS NULL OR payout_id < $4) \
                  ORDER BY payout_id DESC LIMIT $5";
+
+const QUOTE_OF_A_PAYMENT_THAT_WAS_PAID_OUT: &str = "UPDATE payment SET payout_owed = payout - refunded_amount + refunded_fee, payout_offset = 0, \
+                                payout_fee = fee - refunded_fee, payout_quote = payout_quote + 1 \
+             WHERE payment_id = $1 AND payout_owed IS NULL \
+               AND (payout_started_at IS NOT NULL OR payment_status = 'SETTLED' \
+                    OR EXISTS (SELECT 1 FROM old_payout WHERE old_payout.payment_id = payment.payment_id))";
+
+const DISCARD_THE_QUOTE_OF_NO_BATCH: &str = discard_the_quote_where!(
+    "NOT EXISTS (SELECT 1 FROM old_payout WHERE old_payout.payment_id = payment.payment_id)"
+);
 
 impl PgStore {
     fn report_unpaid(&self, counted: &[CountedAlike]) -> Vec<UnpaidOfReason> {
@@ -263,6 +295,73 @@ fn payout(row: &PgRow) -> Result<Payout, StoreFailed> {
     })
 }
 
+pub(super) async fn quote_what_was_paid_out(
+    transaction: &mut Transaction<'_>,
+    payment_id: i64,
+) -> Result<(), StoreFailed> {
+    sqlx::query(QUOTE_OF_A_PAYMENT_THAT_WAS_PAID_OUT)
+        .bind(payment_id)
+        .execute(&mut **transaction)
+        .await
+        .map(drop)
+        .map_err(failed)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum QuoteDroppedFor {
+    StaleAnswer,
+    RefundBeforeThePayout,
+}
+
+pub(super) async fn discard_the_quote(
+    transaction: &mut Transaction<'_>,
+    payment_id: i64,
+    dropped_for: QuoteDroppedFor,
+) -> Result<bool, StoreFailed> {
+    let by_refund = dropped_for == QuoteDroppedFor::RefundBeforeThePayout;
+    let of_the_batches: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM payout_preparation \
+                        WHERE payment_id = $1 AND claimed_at IS NULL AND batch_source IS NOT NULL)",
+    )
+    .bind(payment_id)
+    .fetch_one(&mut **transaction)
+    .await
+    .map_err(failed)?;
+    sqlx::query(if of_the_batches {
+        discard_the_quote_where!(
+            "EXISTS (SELECT 1 FROM payout_preparation started \
+                     WHERE started.payment_id = payment.payment_id AND started.claimed_at IS NULL \
+                       AND started.batch_source IN ('QUOTE', 'RAISE'))"
+        )
+    } else {
+        DISCARD_THE_QUOTE_OF_NO_BATCH
+    })
+    .bind(payment_id)
+    .bind(by_refund)
+    .execute(&mut **transaction)
+    .await
+    .map(|done| done.rows_affected() == 1)
+    .map_err(failed)
+}
+
+pub(super) async fn hold_for_the_side_of_a_refund(
+    transaction: &mut Transaction<'_>,
+    payment_id: i64,
+) -> Result<bool, StoreFailed> {
+    sqlx::query(
+        "UPDATE payment SET settlement_hold = $2, settlement_held_at = now() \
+         WHERE payment_id = $1 AND payment_status = 'PAID' \
+           AND settlement_hold IS DISTINCT FROM $2 AND settlement_hold IS DISTINCT FROM $3",
+    )
+    .bind(payment_id)
+    .bind(SettlementHold::LedgerRefused.as_str())
+    .bind(SettlementHold::EntryNotPostable.as_str())
+    .execute(&mut **transaction)
+    .await
+    .map(|done| done.rows_affected() == 1)
+    .map_err(failed)
+}
+
 impl Payouts for PgStore {
     async fn return_walk_place(&self) -> Result<ReturnWalkPlace, StoreFailed> {
         let (revision, after, until, incarnation) = sqlx::query_as(
@@ -376,6 +475,29 @@ impl Payouts for PgStore {
         .map_err(failed)
     }
 
+    async fn discard_quote(&self, id: i64, quote: i64) -> Result<QuoteDiscard, StoreFailed> {
+        let mut transaction = self.database.begin().await.map_err(failed)?;
+        let held: Option<Option<i64>> = sqlx::query_scalar(
+            "SELECT CASE WHEN payout_owed IS NOT NULL THEN payout_quote END FROM payment \
+             WHERE payment_id = $1 FOR UPDATE",
+        )
+        .bind(id)
+        .fetch_optional(&mut *transaction)
+        .await
+        .map_err(failed)?;
+        if held.flatten() != Some(quote) {
+            return Ok(QuoteDiscard::Replaced);
+        }
+        let discarded =
+            discard_the_quote(&mut transaction, id, QuoteDroppedFor::StaleAnswer).await?;
+        transaction.commit().await.map_err(failed)?;
+        Ok(if discarded {
+            QuoteDiscard::Discarded
+        } else {
+            QuoteDiscard::Kept
+        })
+    }
+
     async fn note_settle_again(
         &self,
         payment_id: i64,
@@ -428,6 +550,38 @@ impl Payouts for PgStore {
         .map_err(failed)?;
         transaction.commit().await.map_err(failed)?;
         Ok(Some(payment(&released)?))
+    }
+
+    async fn payable_after(
+        &self,
+        after: Option<(OffsetDateTime, i64)>,
+        limit: i64,
+    ) -> Result<Vec<Payment>, StoreFailed> {
+        self.payments(
+            sqlx::query(concat!(
+                "SELECT ",
+                columns!(),
+                " FROM payment WHERE ",
+                payable_where!(),
+                " AND ($1::timestamptz IS NULL OR (requested_at, payment_id) > ($1, $2)) \
+                 ORDER BY requested_at, payment_id LIMIT $3"
+            ))
+            .bind(after.map(|(since, _)| since))
+            .bind(after.map(|(_, id)| id))
+            .bind(limit),
+        )
+        .await
+    }
+
+    async fn payable_count(&self) -> Result<i64, StoreFailed> {
+        let mut connection = self.database.acquire().await.map_err(failed)?;
+        sqlx::query_scalar(concat!(
+            "SELECT count(*) FROM payment WHERE ",
+            payable_where!()
+        ))
+        .fetch_one(&mut *connection)
+        .await
+        .map_err(failed)
     }
 
     async fn unpaid_by_reason(&self) -> Result<Vec<UnpaidOfReason>, StoreFailed> {

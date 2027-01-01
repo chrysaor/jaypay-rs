@@ -142,6 +142,13 @@ fn nothing_but_the_check_and_its_list_reads_what_the_check_of_the_payments_or_it
     );
 }
 
+#[test]
+fn the_stores_of_the_payouts_and_the_batches_name_nothing_of_the_store_of_the_refunds() {
+    for file in [PAYOUTS, BATCHES] {
+        assert!(!source(file).contains("refunds::"), "{file}");
+    }
+}
+
 struct Boundary {
     name: &'static str,
     files: &'static [&'static str],
@@ -314,7 +321,7 @@ const WRITTEN_BY_NOBODY: [&str; 6] = [
 
 type Crossing = (String, String, BTreeSet<String>);
 
-const LEFT_TO_CROSS: [(&str, &str, &[&str]); 9] = [
+const LEFT_TO_CROSS: [(&str, &str, &[&str]); 6] = [
     (
         BATCHES,
         "payment",
@@ -366,57 +373,6 @@ const LEFT_TO_CROSS: [(&str, &str, &[&str]); 9] = [
             "UPDATE merchant SET negative_balance_since = CASE WHEN owing.negative THEN now() END \
          FROM owing WHERE owing.merchant_id = merchant.merchant_id AND owing.negative <> \
          (merchant.negative_balance_since IS NOT NULL)",
-        ],
-    ),
-    (
-        REFUNDS,
-        "payment",
-        &[
-            "UPDATE payment SET payout_owed = NULL, payout_offset = NULL, payout_fee = NULL, \
-         payout_started_at = NULL, settlement_hold = CASE WHEN $2 AND settlement_hold = \
-         'ENTRY_NOT_POSTABLE' THEN settlement_hold END, settlement_held_at = CASE WHEN $2 AND \
-         settlement_hold = 'ENTRY_NOT_POSTABLE' THEN settlement_held_at END, \
-         payout_stale_owed = payout_owed, payout_quote = payout_quote + 1 WHERE payment_id = \
-         $1 AND payment_status = 'PAID' AND payout_owed IS NOT NULL AND payout_posted_at IS \
-         NULL AND ($2 OR payout_stale_owed IS DISTINCT FROM payout_owed) AND EXISTS (SELECT 1 \
-         FROM payout_preparation started WHERE started.payment_id = payment.payment_id AND \
-         started.claimed_at IS NULL AND started.batch_source IN ('QUOTE', 'RAISE')) AND NOT \
-         EXISTS (SELECT 1 FROM refund WHERE refund.payment_id = payment.payment_id AND \
-         refund.after_payout AND refund.refund_status IN ('REQUESTED', 'AWAITING_APPROVAL', \
-         'SUCCEEDED') AND (NOT $2 OR refund.refund_status = 'SUCCEEDED' OR refund.line_mode = \
-         'LEGACY' OR (refund.line_mode IS NULL AND refund.ledger_attempts > 0)))",
-            "UPDATE payment SET payout_owed = NULL, payout_offset = NULL, payout_fee = NULL, \
-         payout_started_at = NULL, settlement_hold = CASE WHEN $2 AND settlement_hold = \
-         'ENTRY_NOT_POSTABLE' THEN settlement_hold END, settlement_held_at = CASE WHEN $2 AND \
-         settlement_hold = 'ENTRY_NOT_POSTABLE' THEN settlement_held_at END, \
-         payout_stale_owed = payout_owed, payout_quote = payout_quote + 1 WHERE payment_id = \
-         $1 AND payment_status = 'PAID' AND payout_owed IS NOT NULL AND payout_posted_at IS \
-         NULL AND ($2 OR payout_stale_owed IS DISTINCT FROM payout_owed) AND NOT EXISTS \
-         (SELECT 1 FROM old_payout WHERE old_payout.payment_id = payment.payment_id) AND NOT \
-         EXISTS (SELECT 1 FROM refund WHERE refund.payment_id = payment.payment_id AND \
-         refund.after_payout AND refund.refund_status IN ('REQUESTED', 'AWAITING_APPROVAL', \
-         'SUCCEEDED') AND (NOT $2 OR refund.refund_status = 'SUCCEEDED' OR refund.line_mode = \
-         'LEGACY' OR (refund.line_mode IS NULL AND refund.ledger_attempts > 0)))",
-        ],
-    ),
-    (
-        REFUNDS,
-        "payment",
-        &[
-            "UPDATE payment SET payout_owed = payout - refunded_amount + refunded_fee, \
-         payout_offset = 0, payout_fee = fee - refunded_fee, payout_quote = payout_quote + 1 \
-         WHERE payment_id = $1 AND payout_owed IS NULL AND (payout_started_at IS NOT NULL OR \
-         payment_status = 'SETTLED' OR EXISTS (SELECT 1 FROM old_payout WHERE \
-         old_payout.payment_id = payment.payment_id))",
-        ],
-    ),
-    (
-        REFUNDS,
-        "payment",
-        &[
-            "UPDATE payment SET settlement_hold = $2, settlement_held_at = now() WHERE payment_id \
-         = $1 AND payment_status = 'PAID' AND settlement_hold IS DISTINCT FROM $2 AND \
-         settlement_hold IS DISTINCT FROM $3",
         ],
     ),
 ];
