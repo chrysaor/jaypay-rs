@@ -37,7 +37,7 @@ For ending the wait, the time could be cleared or a second column set. Clearing 
 ## Decision
 
 - Migration `0089` fills `close_requested_at` of each `REQUESTED`, `PAID` or `SETTLED` payment that has none and has a `CLOSE` row with the outcome `STARTED` and no later `RETRY`. The time is that of the first such row, as 0.23.0 would have written it. So what was paid before this release despite a close is listed too. A `CLOSE` row with an answer does not count, because it can be the late answer of a close that was retried since.
-- The migration takes `payment` in `EXCLUSIVE` mode first. 0.23.0 locks the row of the payment before it writes a retry or a close, so the lock of the table waits for each one under way and holds back the next, and the statement after it reads what they committed. Without it the fill waits for the row of a retry and then overwrites it, which a test shows. Reads go on. The lock waits at most five seconds, and it is held for as long as it takes to read `review_action`, which has one row for each action of a person, and to change the payments it names by their key. No payment is read that no person acted on.
+- The migration takes those payments one by one in the order of their id, locks the row and reads `review_action` again after that. 0.23.0 locks the row of the payment before it writes a retry or a close, so the lock waits for the one under way and the next statement reads what it committed. Without it the fill waits for the row of a retry and then overwrites it, which a test shows. The table is not locked, so every other payment is written while the migration runs, which another test shows. A lock waits at most five seconds, and the rows stay locked until the migration commits.
 - While 0.23.0 and 0.24.0 run together both write the column, so nothing is left to fill after the migration. 0.23.0 still decides by the history until it is gone.
 - A repeated request, the approval of a checkout session and the Reviews list read the column. So does the sweep: it leaves a payment whose close is pending alone also when a release allows more sweeps than the payment used, and such a payment stays on the list.
 - Only the start of a close sets the time in a running payment. An answer that arrives after a retry keeps its row in `review_action` and blocks nothing.
@@ -53,7 +53,7 @@ For ending the wait, the time could be cleared or a second column set. Clearing 
 
 - A paid payment says that a close was asked for good, also after the acknowledgement.
 - The alert no longer says how many payments wait. The page does.
-- Writes to `payment` wait while the migration runs. A request that waits longer than its limit for a lock fails and is sent again.
+- Writes to a payment that a person asked to close and that the migration fills wait until it commits. A request that waits longer than its limit for a lock fails and is sent again.
 
 ## When to decide again
 
