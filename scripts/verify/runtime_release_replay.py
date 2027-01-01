@@ -39,9 +39,10 @@ def synthetic(db):
         check.assertFalse(db(f"SELECT claim(1,'lab','{category}')"))
     check.assertFalse(pending(db))
 
-    observe(1, "absent")
-    check.assertEqual(tick(db), "evaluated")
-    check.assertEqual((count("held"), count("blocked")), (1, 1))
+    for index, fault in enumerate(("absent", "truncated")):
+        observe(index, fault)
+        check.assertEqual(tick(db), "evaluated")
+        check.assertEqual((count("held"), count("blocked")), (1, 1))
     other, = pending(db)
     check.assertFalse(db(f"SELECT claim(1,'{other}','release')"))
     drain(db, provider)
