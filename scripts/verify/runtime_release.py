@@ -1,4 +1,5 @@
 from hashlib import sha256
+from http.client import HTTPException
 import json
 import re
 
@@ -48,7 +49,7 @@ def proof(target, evidence, releases, api, manifest, verifier=release_candidate.
             signatures.verify(repo, child, predicate)
         return dict(target=target, evidence=evidence, version=version, commit=commit, approved=approved,
                     index=index, source=SOURCE, predicates=[provenance, *SBOMS])
-    except INVALID + (ReleaseError, PromotionError, OSError):
+    except INVALID + (ReleaseError, PromotionError, OSError, HTTPException):
         return None
 
 

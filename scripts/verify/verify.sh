@@ -76,8 +76,9 @@ step_models() {
   scripts/verify/pull-image.sh "$JAVA_IMAGE" || return
   rm -rf "$work" && python3 scripts/verify/models.py prepare docs/models "$work" || return
   docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp \
-    -v "$jar:/tla2tools.jar:ro" -v "$work:/work" -w /work "$JAVA_IMAGE" \
-    sh -c 'for run in */*/; do (cd "$run" && java -XX:+UseParallelGC -Xmx960m -cp /tla2tools.jar tlc2.TLC -workers 1 -deadlock -metadir "/tmp/tlc/$run" "$(cat module)" >log.txt 2>&1); done; true' || return
+    -e MODEL_JOBS -v "$jar:/tla2tools.jar:ro" -v "$work:/work" -w /work \
+    -v "$root/scripts/verify/run-models.sh:/run-models.sh:ro" "$JAVA_IMAGE" \
+    sh /run-models.sh || return
   python3 scripts/verify/models.py judge docs/models "$work" &&
     python3 docs/models/settlement-gate/dispatch_policy.py
 }
