@@ -572,6 +572,8 @@ The ledger had one million entries of two lines each for 1,000 merchants, made b
 | Grant at the ledger, p99 and maximum, refusals among them | 29.852 and 82.743 |
 | Batches that left once | 720 |
 
+Measured on 0.23.0, whose reconciliation held the payouts while it read. Since 0.24.0 nothing is refused for a reading, decision [0339](decisions/0339-a-round-opens-at-the-end-of-a-clean-reading-less-what-the-reading-saw-and-nothing-holds-the-payouts-while-it-reads.md), and the test now counts the rounds that were opened and that every batch left once. The numbers above were not measured again.
+
 The limit held: 1.3 seconds of the 25. A batch waits as long as the reconciliation runs, and no longer. The 60 are the batches of 10 a second that were asked in the 1.1 seconds of five reconciliations. Here the test asked again after 50 ms. In the product a refused batch is asked again by the next run of `pay-merchants-by-batch`, so a batch that meets the reconciliation of its minute leaves a run later, and how long that is was not measured.
 
 ### Batches the bank did not answer for

@@ -38,7 +38,7 @@ A settlement manager stops every payout on the Payout stop page, with the refere
 
 ## 3. Let a reconciliation of the new incarnation complete
 
-Follow [the reconciliation of the ledger](ledger-reconciliation.md) until `GET /ledger/reconciliation/runs` shows a completed scheduled run that began after step 1. It closes an evidence gap of the old life, and it opens the block of the ledger when the restored ledger does not reconcile, which is then handled as [the payout stop](payout-stop.md) says. Until a run of the new incarnation completed, step 5 answers 409 `NO_RECONCILIATION_OF_THE_INCARNATION`.
+Follow [the reconciliation of the ledger](ledger-reconciliation.md) until `GET /ledger/reconciliation/runs` shows a completed scheduled run that began after step 1. It closes an evidence gap that 0.23.0 left in the old life, and it opens the block of the ledger when the restored ledger does not reconcile, which is then handled as [the payout stop](payout-stop.md) says. Until a run of the new incarnation completed, step 5 answers 409 `NO_RECONCILIATION_OF_THE_INCARNATION`.
 
 ## 4. Put back the stops of the merchants that the backup lost
 
