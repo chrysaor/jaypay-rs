@@ -106,7 +106,7 @@ impl Batches {
     async fn start_on(postgres: Postgres) -> Self {
         let clock = Clock::at_noon(&postgres.owner().await).await;
         let money = Money::start_with_rounds_left_to_the_test(postgres).await;
-        let (status, read) = money.get("/ledger/reconciliation").await;
+        let (status, read) = money.get("/ledger/reconciliation?freshness=strict").await;
         assert_eq!(status, StatusCode::OK, "{read}");
         money
             .execute(

@@ -4,7 +4,10 @@ use std::{
 };
 
 use jaypay_common::database::Database;
-use sqlx::{FromRow, PgConnection, PgPool, Postgres, Transaction, postgres::PgPoolOptions};
+use serde::{Deserialize, Serialize};
+use sqlx::{
+    FromRow, PgConnection, PgPool, Postgres, Transaction, postgres::PgPoolOptions, types::Json,
+};
 use time::OffsetDateTime;
 use tracing::{error, warn};
 
@@ -15,14 +18,14 @@ use crate::{
         payout_control::{self, Completed},
     },
     application::{
-        Claim, Ended, Freshness, MISMATCHES_SHOWN, PayoutRounds, Read, ReadRefused,
-        ReconciliationBooks, StoreFailed, Unread,
+        Begun, Claim, Ended, Freshness, MISMATCHES_SHOWN, OnDemand, PayoutRounds, Read,
+        ReadRefused, ReconciliationBooks, RunningRun, StoreFailed, Unread,
     },
     domain::{
         AccountBalanceMismatch, AccountTotal, AccountType, BalanceDifferences, ControlResult,
         Finding, HoldsReserved, Invariant, KeptRun, LedgerRead, MERCHANT_STOP_LIMIT,
-        MerchantDifference, Mismatches, RECONCILIATION_ALGORITHM, ReservedMismatch, RunOutcome,
-        RunReason, RunScope, Scoped, UnbalancedEntry, UnknownTotal, WalletMismatch,
+        MerchantDifference, Mismatch, Mismatches, RECONCILIATION_ALGORITHM, ReservedMismatch,
+        RunOutcome, RunReason, RunScope, Scoped, UnbalancedEntry, UnknownTotal, WalletMismatch,
     },
 };
 
@@ -57,6 +60,31 @@ INSERT INTO ledger_reconciliation_run \
 VALUES ('ON_DEMAND', $1, $2, 'RUNNING', clock_timestamp(), clock_timestamp() + make_interval(secs => $3)) \
 RETURNING run_id";
 
+const ONE_REQUEST_STARTS_AT_A_TIME: &str =
+    "SELECT pg_advisory_xact_lock(hashtext('ledger-reconciliation-asked'))";
+
+const SHARED_RUN: &str = "\
+SELECT newest.run_id FROM ( \
+  SELECT run_id, algorithm_version, observed_incarnation, ended_at FROM ledger_reconciliation_run \
+  WHERE outcome = 'COMPLETED' AND ($1::bigint IS NULL OR run_id = $1) \
+  ORDER BY read_at DESC, run_id DESC LIMIT 1 \
+) newest JOIN payout_control control ON control.incarnation = newest.observed_incarnation \
+WHERE newest.algorithm_version = $2 \
+  AND newest.ended_at BETWEEN clock_timestamp() - make_interval(secs => $3) AND clock_timestamp() \
+  AND NOT EXISTS (SELECT 1 FROM ledger_reconciliation_finding finding \
+    WHERE finding.run_id = newest.run_id AND finding.shown IS NULL AND finding.invariant = ANY($4))";
+
+const RUNNING_RUN: &str = "\
+SELECT run_id, extract(epoch FROM deadline_at - clock_timestamp())::float8 AS ends_within \
+FROM ledger_reconciliation_run \
+WHERE outcome = 'RUNNING' AND algorithm_version = $1 \
+  AND started_at <= clock_timestamp() AND deadline_at > clock_timestamp() \
+ORDER BY started_at DESC, run_id DESC LIMIT 1";
+
+const OUTCOME_BY_NOW: &str = "\
+SELECT CASE WHEN outcome = 'RUNNING' AND deadline_at < clock_timestamp() THEN 'TIMED_OUT' ELSE outcome END \
+FROM ledger_reconciliation_run WHERE run_id = $1";
+
 const COMPLETED: &str = "\
 UPDATE ledger_reconciliation_run SET outcome = 'COMPLETED', result = $2, read_at = $3, snapshot_xmin = $4, \
   ended_at = greatest(clock_timestamp(), started_at), entries_counted = $5, lines_counted = $6, wallet_balances = $7, bank_claims = $8, \
@@ -77,8 +105,12 @@ UPDATE ledger_reconciliation_run SET outcome = $2, result = 'INCOMPLETE', ended_
 WHERE run_id = $1 AND outcome = 'RUNNING'";
 
 const FOUND: &str = "\
-INSERT INTO ledger_reconciliation_finding (run_id, invariant, currency, gating, counted, amount, sample) \
-VALUES ($1, $2, $3, $4, $5, $6, $7)";
+INSERT INTO ledger_reconciliation_finding (run_id, invariant, currency, gating, counted, amount, sample, shown) \
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8)";
+
+const SHOWN: &str = "\
+SELECT currency, shown FROM ledger_reconciliation_finding \
+WHERE run_id = $1 AND invariant = ANY($2) ORDER BY invariant, currency";
 
 const MERCHANTS_DIFFERING: &str = "\
 INSERT INTO ledger_reconciliation_merchant_difference (run_id, merchant_id, currency, booked, ledger_balance, reserved, open_holds) \
@@ -104,10 +136,11 @@ SELECT run_id, reason, slot, algorithm_version, instance, outcome, result, start
   scope, merchant_overflow, merchant_differences \
 FROM ledger_reconciliation_run WHERE run_id = $1";
 
-const LATEST_COMPLETED: &str = "\
-SELECT run_id, ended_at, entries_counted, lines_counted, wallet_balances::bigint AS wallet_balances, \
-  bank_claims::bigint AS bank_claims \
-FROM ledger_reconciliation_run WHERE outcome = 'COMPLETED' ORDER BY read_at DESC, run_id DESC LIMIT 1";
+const LEDGER_OF_A_RUN: &str = "\
+SELECT run_id, read_at, ended_at, result, scope, merchant_overflow, merchant_differences, entries_counted, \
+  wallet_balances::bigint AS wallet_balances, bank_claims::bigint AS bank_claims \
+FROM ledger_reconciliation_run WHERE outcome = 'COMPLETED' AND ($1::bigint IS NULL OR run_id = $1) \
+ORDER BY read_at DESC, run_id DESC LIMIT 1";
 
 const STATE: &str = "\
 WITH since AS ( \
@@ -385,12 +418,166 @@ struct FindingRow {
 }
 
 #[derive(FromRow)]
-struct LatestRow {
+struct CompletedRow {
     run_id: i64,
+    read_at: OffsetDateTime,
     ended_at: OffsetDateTime,
+    result: String,
+    scope: Option<String>,
+    merchant_overflow: Option<bool>,
+    merchant_differences: Option<i64>,
     entries_counted: i64,
     wallet_balances: i64,
     bank_claims: i64,
+}
+
+#[derive(FromRow)]
+struct ShownRow {
+    currency: String,
+    shown: Json<Vec<Shown>>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(untagged, rename_all_fields = "camelCase")]
+enum Shown {
+    Wallet {
+        membership_id: String,
+        wallet_balance: i64,
+        ledger_balance: i64,
+    },
+    Reserved {
+        membership_id: String,
+        reserved: i64,
+        open_holds: i64,
+    },
+    AccountBalance {
+        account_type: String,
+        account_owner: String,
+        booked: i64,
+        ledger_balance: i64,
+        reserved: i64,
+        open_holds: i64,
+    },
+}
+
+const SHOWN_IN_ROWS: [Invariant; 3] = [
+    Invariant::WalletDiffers,
+    Invariant::AccountBalanceDiffers,
+    Invariant::ReservedDiffers,
+];
+
+fn shown_in_rows() -> Vec<String> {
+    SHOWN_IN_ROWS
+        .iter()
+        .map(|invariant| invariant.name().to_owned())
+        .collect()
+}
+
+fn shown(ledger: &LedgerRead, finding: &Finding) -> Option<Json<Vec<Shown>>> {
+    fn of<T: Mismatch>(
+        found: &Mismatches<T>,
+        currency: &str,
+        shown: impl Fn(&T) -> Shown,
+    ) -> Option<Json<Vec<Shown>>> {
+        let rows = found.shown.iter().filter(|row| row.currency() == currency);
+        Some(Json(rows.map(shown).collect()))
+    }
+    match finding.invariant {
+        Invariant::WalletDiffers => of(&ledger.mismatched_wallets, &finding.currency, |row| {
+            Shown::Wallet {
+                membership_id: row.membership_id.clone(),
+                wallet_balance: row.wallet_balance,
+                ledger_balance: row.ledger_balance,
+            }
+        }),
+        Invariant::ReservedDiffers => of(&ledger.mismatched_reserved, &finding.currency, |row| {
+            Shown::Reserved {
+                membership_id: row.membership_id.clone(),
+                reserved: row.reserved,
+                open_holds: row.open_holds,
+            }
+        }),
+        Invariant::AccountBalanceDiffers => of(
+            &ledger.mismatched_account_balances,
+            &finding.currency,
+            |row| Shown::AccountBalance {
+                account_type: row.account_type.clone(),
+                account_owner: row.account_owner.clone(),
+                booked: row.booked,
+                ledger_balance: row.ledger_balance,
+                reserved: row.reserved,
+                open_holds: row.open_holds,
+            },
+        ),
+        Invariant::DifferenceNotZero
+        | Invariant::UnbalancedEntry
+        | Invariant::BankClaimsDiffer
+        | Invariant::JournalNotZero
+        | Invariant::EmptyEntry
+        | Invariant::UnknownAccountType => None,
+    }
+}
+
+fn show(ledger: &mut LedgerRead, currency: &str, row: Shown) {
+    let currency = currency.to_owned();
+    match row {
+        Shown::Wallet {
+            membership_id,
+            wallet_balance,
+            ledger_balance,
+        } => ledger.mismatched_wallets.shown.push(WalletMismatch {
+            membership_id,
+            currency,
+            wallet_balance,
+            ledger_balance,
+        }),
+        Shown::Reserved {
+            membership_id,
+            reserved,
+            open_holds,
+        } => ledger.mismatched_reserved.shown.push(ReservedMismatch {
+            membership_id,
+            currency,
+            reserved,
+            open_holds,
+        }),
+        Shown::AccountBalance {
+            account_type,
+            account_owner,
+            booked,
+            ledger_balance,
+            reserved,
+            open_holds,
+        } => ledger
+            .mismatched_account_balances
+            .shown
+            .push(AccountBalanceMismatch {
+                account_type,
+                account_owner,
+                currency,
+                booked,
+                ledger_balance,
+                reserved,
+                open_holds,
+            }),
+    }
+}
+
+fn scoped(
+    scope: Option<String>,
+    overflow: Option<bool>,
+    differences: Option<i64>,
+    merchants: Vec<MerchantDifference>,
+) -> Result<Option<Scoped>, StoreFailed> {
+    let (Some(scope), Some(overflow), Some(differences)) = (scope, overflow, differences) else {
+        return Ok(None);
+    };
+    Ok(Some(Scoped {
+        scope: RunScope::named(&scope).ok_or_else(|| unknown("scope", &scope))?,
+        overflow,
+        differences,
+        merchants,
+    }))
 }
 
 #[derive(FromRow)]
@@ -837,17 +1024,13 @@ impl PgReconciliations {
         let mut merchants = self.merchants_of(&ids).await?;
         rows.into_iter()
             .map(|row| {
-                let scoped = match (row.scope, row.merchant_overflow, row.merchant_differences) {
-                    (Some(scope), Some(overflow), Some(differences)) => Some(Scoped {
-                        scope: RunScope::named(&scope).ok_or_else(|| unknown("scope", &scope))?,
-                        overflow,
-                        differences,
-                        merchants: merchants.remove(&row.run_id).unwrap_or_default(),
-                    }),
-                    _ => None,
-                };
                 Ok(KeptRun {
-                    scoped,
+                    scoped: scoped(
+                        row.scope,
+                        row.merchant_overflow,
+                        row.merchant_differences,
+                        merchants.remove(&row.run_id).unwrap_or_default(),
+                    )?,
                     run_id: row.run_id,
                     reason: RunReason::named(&row.reason)
                         .ok_or_else(|| unknown("reason", &row.reason))?,
@@ -876,10 +1059,12 @@ impl PgReconciliations {
             .collect()
     }
 
-    async fn latest_ledger(
+    async fn kept_ledger(
         &self,
-    ) -> Result<Option<(LedgerRead, Vec<Finding>, OffsetDateTime)>, StoreFailed> {
-        let Some(latest) = sqlx::query_as::<_, LatestRow>(LATEST_COMPLETED)
+        run_id: Option<i64>,
+    ) -> Result<Option<(CompletedRow, LedgerRead, Vec<Finding>)>, StoreFailed> {
+        let Some(run) = sqlx::query_as::<_, CompletedRow>(LEDGER_OF_A_RUN)
+            .bind(run_id)
             .fetch_optional(&self.writes)
             .await
             .map_err(failed)?
@@ -890,15 +1075,15 @@ impl PgReconciliations {
             "SELECT account_type, currency, total::bigint AS total, lines, open_items, oldest_item_age_seconds \
              FROM ledger_reconciliation_total WHERE run_id = $1",
         )
-        .bind(latest.run_id)
+        .bind(run.run_id)
         .fetch_all(&self.writes)
         .await
         .map_err(failed)?;
         let (totals, unknown_totals) = totals(kept);
         let findings = self
-            .findings_of(&[latest.run_id])
+            .findings_of(&[run.run_id])
             .await?
-            .remove(&latest.run_id)
+            .remove(&run.run_id)
             .unwrap_or_default();
         let counted = |invariant| {
             findings
@@ -910,9 +1095,9 @@ impl PgReconciliations {
         let ledger = LedgerRead {
             totals,
             unknown_totals,
-            entries: latest.entries_counted,
-            wallet_balances: latest.wallet_balances,
-            bank_claims: latest.bank_claims,
+            entries: run.entries_counted,
+            wallet_balances: run.wallet_balances,
+            bank_claims: run.bank_claims,
             empty_entries: counted(Invariant::EmptyEntry).values().sum(),
             empty_entries_shown: Vec::new(),
             unbalanced_entries: Mismatches {
@@ -933,7 +1118,82 @@ impl PgReconciliations {
             },
             balance_differences: BalanceDifferences::default(),
         };
-        Ok(Some((ledger, findings, latest.ended_at)))
+        Ok(Some((run, ledger, findings)))
+    }
+
+    async fn shared_by(
+        &self,
+        connection: &mut PgConnection,
+        run_id: Option<i64>,
+        shared_for: Duration,
+    ) -> Result<Option<i64>, StoreFailed> {
+        sqlx::query_scalar(SHARED_RUN)
+            .bind(run_id)
+            .bind(RECONCILIATION_ALGORITHM)
+            .bind(seconds(shared_for))
+            .bind(shown_in_rows())
+            .fetch_optional(connection)
+            .await
+            .map_err(failed)
+    }
+
+    async fn answer_of(&self, run_id: i64) -> Result<OnDemand, StoreFailed> {
+        let Some((run, mut ledger, findings)) = self.kept_ledger(Some(run_id)).await? else {
+            return Err(unknown("run", &run_id.to_string()));
+        };
+        let rows = sqlx::query_as::<_, ShownRow>(SHOWN)
+            .bind(run_id)
+            .bind(shown_in_rows())
+            .fetch_all(&self.writes)
+            .await
+            .map_err(failed)?;
+        for ShownRow { currency, shown } in rows {
+            for row in shown.0 {
+                show(&mut ledger, &currency, row);
+            }
+        }
+        let merchants = self.merchants_of(&[run_id]).await?.remove(&run_id);
+        Ok(OnDemand {
+            run_id,
+            read_at: run.read_at,
+            result: ControlResult::named(&run.result)
+                .ok_or_else(|| unknown("result", &run.result))?,
+            reconciliation: ledger.reconciliation(),
+            scoped: scoped(
+                run.scope,
+                run.merchant_overflow,
+                run.merchant_differences,
+                merchants.unwrap_or_default(),
+            )?
+            .ok_or_else(|| unknown("scope", "none"))?,
+            findings,
+            freshness: Freshness::Shared,
+        })
+    }
+
+    fn claimed(&self, run_id: i64, started: Instant, budget: Duration) -> Claim {
+        Claim {
+            run_id,
+            reason: RunReason::OnDemand,
+            started,
+            budget,
+            lift: None,
+            decides_payout_round: false,
+        }
+    }
+
+    async fn run_started(
+        &self,
+        connection: &mut PgConnection,
+        budget: Duration,
+    ) -> Result<i64, StoreFailed> {
+        sqlx::query_scalar(STARTED)
+            .bind(RECONCILIATION_ALGORITHM)
+            .bind(&self.instance)
+            .bind(seconds(budget))
+            .fetch_one(connection)
+            .await
+            .map_err(failed)
     }
 }
 
@@ -1239,7 +1499,7 @@ async fn keep_within_the_deadline(
         .bind(claim.run_id)
         .execute(&mut **transaction)
         .await?;
-    keep_findings(transaction, claim.run_id, findings).await?;
+    keep_findings(transaction, claim.run_id, findings, &read.ledger).await?;
     keep_totals(transaction, claim.run_id, &read.ledger).await?;
     keep_merchants(transaction, claim.run_id, &scoped.merchants).await?;
     sqlx::query(WITHIN_THE_DEADLINE)
@@ -1291,6 +1551,7 @@ async fn keep_findings(
     connection: &mut PgConnection,
     run_id: i64,
     findings: &[Finding],
+    ledger: &LedgerRead,
 ) -> Result<(), sqlx::Error> {
     for finding in findings {
         sqlx::query(FOUND)
@@ -1301,6 +1562,7 @@ async fn keep_findings(
             .bind(finding.counted)
             .bind(finding.amount)
             .bind(&finding.sample)
+            .bind(shown(ledger, finding))
             .execute(&mut *connection)
             .await?;
     }
@@ -1508,21 +1770,67 @@ impl ReconciliationBooks for PgReconciliations {
 
     async fn start(&self, budget: Duration) -> Result<Claim, StoreFailed> {
         let started = Instant::now();
-        let run_id: i64 = sqlx::query_scalar(STARTED)
+        let mut connection = self.writes.acquire().await.map_err(failed)?;
+        let run_id = self.run_started(&mut connection, budget).await?;
+        Ok(self.claimed(run_id, started, budget))
+    }
+
+    async fn start_unless_shared(
+        &self,
+        budget: Duration,
+        shared_for: Duration,
+    ) -> Result<Begun, StoreFailed> {
+        let mut transaction = self.writes.begin().await.map_err(failed)?;
+        payout_control::wait_at_most(&mut transaction, payout_control::WAIT_OF_A_COMMAND)
+            .await
+            .map_err(failed)?;
+        sqlx::query(ONE_REQUEST_STARTS_AT_A_TIME)
+            .execute(&mut *transaction)
+            .await
+            .map_err(failed)?;
+        if let Some(run_id) = self.shared_by(&mut transaction, None, shared_for).await? {
+            transaction.commit().await.map_err(failed)?;
+            return Ok(Begun::Kept(Box::new(self.answer_of(run_id).await?)));
+        }
+        let running = sqlx::query_as::<_, (i64, f64)>(RUNNING_RUN)
             .bind(RECONCILIATION_ALGORITHM)
-            .bind(&self.instance)
-            .bind(seconds(budget))
+            .fetch_optional(&mut *transaction)
+            .await
+            .map_err(failed)?;
+        if let Some((run_id, ends_within)) = running {
+            transaction.commit().await.map_err(failed)?;
+            return Ok(Begun::Running(RunningRun {
+                run_id,
+                ends_within: Duration::try_from_secs_f64(ends_within).unwrap_or_default(),
+            }));
+        }
+        let started = Instant::now();
+        let run_id = self.run_started(&mut transaction, budget).await?;
+        transaction.commit().await.map_err(failed)?;
+        Ok(Begun::Claimed(self.claimed(run_id, started, budget)))
+    }
+
+    async fn shared(
+        &self,
+        run_id: Option<i64>,
+        shared_for: Duration,
+    ) -> Result<Option<OnDemand>, StoreFailed> {
+        let mut connection = self.writes.acquire().await.map_err(failed)?;
+        let shared = self.shared_by(&mut connection, run_id, shared_for).await?;
+        drop(connection);
+        match shared {
+            Some(run_id) => self.answer_of(run_id).await.map(Some),
+            None => Ok(None),
+        }
+    }
+
+    async fn outcome_by_now(&self, run_id: i64) -> Result<RunOutcome, StoreFailed> {
+        let outcome: String = sqlx::query_scalar(OUTCOME_BY_NOW)
+            .bind(run_id)
             .fetch_one(&self.writes)
             .await
             .map_err(failed)?;
-        Ok(Claim {
-            run_id,
-            reason: RunReason::OnDemand,
-            started,
-            budget,
-            lift: None,
-            decides_payout_round: false,
-        })
+        RunOutcome::named(&outcome).ok_or_else(|| unknown("outcome", &outcome))
     }
 
     async fn read(&self, claim: &Claim) -> Result<Read, Unread> {
@@ -1593,9 +1901,9 @@ impl ReconciliationBooks for PgReconciliations {
     }
 
     async fn recount(&self, every: Duration) -> Result<(), StoreFailed> {
-        if let Some((ledger, findings, ended_at)) = self.latest_ledger().await? {
+        if let Some((run, ledger, findings)) = self.kept_ledger(None).await? {
             self.ledger
-                .reconciled(ledger.reconciliation(), ended_at.into());
+                .reconciled(ledger.reconciliation(), run.ended_at.into());
             self.metrics.found(&findings);
         }
         let state = sqlx::query_as::<_, StateRow>(STATE)

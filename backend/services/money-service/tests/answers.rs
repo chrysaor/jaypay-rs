@@ -284,7 +284,7 @@ fn reads() -> Vec<Ask> {
             "/money/member-money",
             r#"{"targetMembershipIds":["1","2","12"]}"#,
         ),
-        get("/ledger/reconciliation"),
+        get("/ledger/reconciliation?freshness=strict"),
     ]
 }
 
