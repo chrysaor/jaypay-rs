@@ -22,6 +22,63 @@ def cron_job(name, env, account):
 PLATFORM = [service("otel-collector", 4318, "otlp-http")]
 
 
+class ServicePortsTest(unittest.TestCase):
+    def setUp(self):
+        self.service = service("api", 8080, "http")
+        self.port = self.service["spec"]["ports"][0]
+        self.pod = deployment("api", {})
+        self.container = {"name": "http", "containerPort": 8080}
+        self.pod["spec"]["template"]["spec"]["containers"].append({"ports": [self.container]})
+
+    def problems(self, *others):
+        return network_policy.service_port_problems([self.service, self.pod, *others], "dev")
+
+    def test_the_name_number_and_protocol_must_match_on_the_same_port(self):
+        self.assertEqual([], self.problems())
+        for change in ({"name": "web"}, {"containerPort": 8081}, {"protocol": "UDP"}):
+            with self.subTest(change=change):
+                self.pod["spec"]["template"]["spec"]["containers"][1]["ports"] = [self.container | change]
+                self.assertEqual(["Service api port 8080 does not match a container port of Deployment api"], self.problems())
+
+    def test_a_named_target_must_also_be_the_service_port_name(self):
+        self.port["name"] = "web"
+        self.assertTrue(self.problems())
+        self.port.update(name="http", targetPort="web")
+        self.assertTrue(self.problems())
+
+    def test_a_numeric_or_omitted_target_must_keep_the_service_port_number(self):
+        del self.port["targetPort"]
+        self.assertEqual([], self.problems())
+        self.port["targetPort"] = 8080
+        self.assertEqual([], self.problems())
+        self.port["targetPort"] = self.container["containerPort"] = 8081
+        self.assertTrue(self.problems())
+
+    def test_an_unnamed_port_can_use_an_explicit_protocol(self):
+        del self.port["name"], self.port["targetPort"], self.container["name"]
+        self.port["protocol"] = self.container["protocol"] = "UDP"
+        self.assertEqual([], self.problems())
+
+    def test_every_selected_template_in_the_namespace_must_declare_the_port(self):
+        self.service["spec"]["selector"]["tier"] = "web"
+        self.pod["spec"]["template"]["metadata"]["labels"]["tier"] = "web"
+        worker = deployment("worker", {})
+        labels = worker["spec"]["template"]["metadata"]["labels"]
+        labels[network_policy.NAME] = "api"
+        self.assertEqual([], self.problems(worker))
+        labels["tier"] = "web"
+        worker["metadata"]["namespace"] = "prod"
+        self.assertEqual([], self.problems(worker))
+        worker["metadata"]["namespace"] = "dev"
+        self.assertEqual(["Service api port 8080 does not match a container port of Deployment worker"], self.problems(worker))
+
+    def test_a_selector_without_a_workload_is_an_error_but_a_service_without_a_selector_is_external(self):
+        self.service["spec"]["selector"]["tier"] = "missing"
+        self.assertEqual(["Service api selects no workload in dev"], self.problems())
+        del self.service["spec"]["selector"]
+        self.assertEqual([], self.problems())
+
+
 class CronJobTest(unittest.TestCase):
     def test_the_pod_of_a_cron_job_calls_under_its_own_label_and_runs_as_the_account_of_its_service(self):
         forgets = cron_job("query-forget", {"DATABASE_URL": "postgres://jaypay@postgres:5432/query"}, "query")
@@ -78,6 +135,27 @@ class CallerProblemsTest(unittest.TestCase):
 
 
 class DerivedCallsTest(unittest.TestCase):
+    def test_a_tcp_call_cannot_use_a_udp_port_even_if_the_container_agrees(self):
+        kafka = service("kafka", 9092, "kafka")
+        kafka["spec"]["ports"][0]["protocol"] = "UDP"
+        broker = deployment("kafka", {})
+        broker["spec"]["template"]["spec"]["containers"][0]["ports"] = [{"name": "kafka", "containerPort": 9092, "protocol": "UDP"}]
+        for address in ("kafka:9092", "kafka"):
+            with self.subTest(address=address):
+                manifests = [kafka, broker, deployment("producer", {"BROKER": address})]
+                self.assertEqual([], network_policy.service_port_problems(manifests, "dev"))
+                edges, problems = network_policy.derived_calls([("dev", manifests, {})])
+                self.assertEqual(set(), edges)
+                self.assertIn("TCP", problems[0])
+
+    def test_a_udp_port_does_not_hide_the_tcp_port_with_the_same_number(self):
+        api = service("api", 8080, "http")
+        api["spec"]["ports"].append({"name": "other", "port": 8080, "targetPort": "other", "protocol": "UDP"})
+        manifests = [api, deployment("client", {"API": "api:8080"})]
+        edges, problems = network_policy.derived_calls([("dev", manifests, {})])
+        self.assertEqual([], problems)
+        self.assertEqual({("dev", "api", "http", "client")}, edges)
+
     def test_a_call_into_another_namespace_names_the_caller_with_its_namespace(self):
         jaypay = [deployment("money-service", {"OTEL_EXPORTER_OTLP_ENDPOINT": "http://otel-collector.platform:4318"})]
 
