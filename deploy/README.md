@@ -681,11 +681,19 @@ The counts come from the file names matched by the current layout. Each group ne
 
 Run `make verify-dev-readiness PARITY_REPO=/path/to/clone` with Docker and the Helm image pinned in `scripts/verify/verify.sh` already cached. The command stages charts from the application repository's committed `HEAD` and values from the environment clone's local `origin/main`. It reports both commits. Check out the proposed chart revision before running it.
 
+To check proposed values, fetch the base and the proposal into the same clone. Run both checks with the same full environment commit ID. Use the commit itself, not an annotated tag object. A missing or invalid candidate stops the check.
+
+```sh
+make verify-gitops-parity verify-dev-readiness PARITY_REPO=/path/to/clone PARITY_CANDIDATE="$environment_commit"
+```
+
+If the inventory changed, the first check stops for review. Run the second target separately to diagnose the proposed values. Passing readiness alone does not approve an inventory change.
+
 The check reports missing service and platform inputs, including `wallet-service`, and rejects the obsolete `scrapeNamespaces` setting. It renders the selected inputs offline and compares the identities of Dev services and their job deployments with the candidate. It also checks Dev Prometheus scrape targets and seven-day retention, the Alertmanager workload and Service, and the ingress rule that lets Prometheus reach Alertmanager.
 
 The external Dev check requires both `databases` and `settlement-clickhouse` release values. It compares the rendered database address, verified TLS with the same mounted CA, and the required copy password Secret reference. It rejects the in-cluster address for an external candidate.
 
-Use the reported check to correct the inputs in a rehearsal clone and rerun against the resulting commit at its local `origin/main`. The check covers these rendered objects. Release evidence, existing volume ownership and notification delivery need separate verification before a rollout.
+Use the reported check to correct the inputs in a rehearsal clone and rerun with the resulting commit as `PARITY_CANDIDATE`. The check covers these rendered objects. Release evidence, existing volume ownership and notification delivery need separate verification before a rollout.
 
 ### Local OCI chart rehearsal
 
