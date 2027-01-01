@@ -131,3 +131,61 @@ async fn the_existing_vault_configuration_still_reaches_the_database_step() {
         rejected(command, &vault.key, &vault.token, "DATABASE_URL is not set").await;
     }
 }
+
+#[tokio::test]
+async fn kubernetes_needs_projected_credentials_and_accepts_no_second_source() {
+    let key = generated(32);
+    for environment in ["dev", "prod"] {
+        let fixture = Aes::new(&key)
+            .unwrap()
+            .seal(&format!("jaypay:membership-key:v1:{environment}"));
+        let named = || {
+            let mut command = base_command();
+            command
+                .env("MEMBERSHIP_KEY_SOURCE", "kubernetes")
+                .env("MEMBERSHIP_KEY_ENVIRONMENT", environment)
+                .env("MEMBERSHIP_KEY_FIXTURE", &fixture)
+                .env("MEMBERSHIP_KEY_NAME", "membership-key-v1")
+                .env("MEMBERSHIP_KEY_UID", uuid::Uuid::new_v4().to_string());
+            command
+        };
+        for name in ["VAULT_TOKEN", "VAULT_ADDR", "MEMBERSHIP_ENCRYPTION_KEY"] {
+            let mut mixed = named();
+            mixed.env(name, &key);
+            rejected(
+                mixed,
+                &key,
+                &fixture,
+                "invalid or conflicting membership key sources",
+            )
+            .await;
+        }
+        rejected(
+            named(),
+            &key,
+            &fixture,
+            "membership key verification failed",
+        )
+        .await;
+    }
+}
+
+#[tokio::test]
+async fn kubernetes_settings_conflict_with_injected_and_vault_sources() {
+    let key = generated(32);
+    let fixture = Aes::new(&key).unwrap().seal("jaypay:membership-key:v1:dev");
+    let conflict = "invalid or conflicting membership key sources";
+    for name in ["MEMBERSHIP_KEY_NAME", "MEMBERSHIP_KEY_UID"] {
+        let mut injected = service(&key, &fixture);
+        injected.env(name, "");
+        rejected(injected, &key, &fixture, conflict).await;
+        for source in [None, Some("vault")] {
+            let mut vault = base_command();
+            if let Some(source) = source {
+                vault.env("MEMBERSHIP_KEY_SOURCE", source);
+            }
+            vault.env(name, "");
+            rejected(vault, &key, &fixture, conflict).await;
+        }
+    }
+}

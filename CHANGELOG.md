@@ -6,6 +6,8 @@ What each release adds and changes, newest first. Every PR into `main` that chan
 
 ### Added
 
+- The membership service can read its AWS encryption key from one named, immutable Kubernetes Secret at startup. It validates the approved Secret UID and the original writer fixture before opening the database. Deployed configurations still use Vault ([#1232](https://github.com/chrysaor/jaypay-rs/issues/1232))
+
 - The membership service can rehearse an injected key for AWS. It verifies a fixture from the original writer before opening the database. Deployed environments continue to use Vault ([#1232](https://github.com/chrysaor/jaypay-rs/issues/1232))
 
 ### Changed
