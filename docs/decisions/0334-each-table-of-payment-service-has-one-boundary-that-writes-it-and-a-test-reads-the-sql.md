@@ -41,12 +41,14 @@ The owner of a table is the boundary whose code writes it today. A boundary is a
 
 Every boundary adds to `review_action` and none changes it. Six tables are written by shared libraries only, and six by nobody.
 
-The test expands the macros and `concat!`, reads every string, and takes each `INSERT`, `UPDATE`, `DELETE`, `TRUNCATE` and `COPY`, also in a common table expression and after `ON CONFLICT`. It fails for:
+The test expands the macros and `concat!`, reads every string, and takes each `INSERT`, `UPDATE`, `DELETE` and `TRUNCATE`, also in a common table expression and after `ON CONFLICT`. It fails for:
 
 - a write of a table or column the boundary of the file does not own,
 - a table or a column of a split table that the migrations leave and the list does not name, and the reverse,
 - a write it cannot read whole, such as one without a list of columns or with a name that is put in at run time,
-- a `MERGE`. Its actions write columns of their own, and no statement here uses one.
+- a `MERGE` or a `COPY` into a table. Both write columns of their own, and no statement here uses one,
+- `AssertSqlSafe` with anything but a `format!` that puts in constants by their name,
+- a macro that holds text and has more than one rule, because the test does not choose between rules as the compiler does.
 
 ### The statements left to cross
 
@@ -62,7 +64,7 @@ Four more were in the file of the refunds. Three wrote the progress of a payout 
 
 ## What we gave up
 
-The test reads text and not what runs. It does not see:
+The test is there for a mistake, not for a person who hides a write. It reads text and not what runs. Where it cannot follow a form it refuses the form, and it is not taught to follow more of them than the source uses. It does not see:
 
 - a status that is bound as a parameter, such as `payment_status = $2`,
 - who calls a function or runs a constant of another boundary. The refunds call three functions of settlement that write the progress of a payout. Another test holds that the stores of the payouts, the batches and the exports name nothing of the store of the refunds,
