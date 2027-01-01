@@ -594,6 +594,10 @@ expect_later charts fail "$dir" "workloads can hold"
 
 expect_run "the realm check against a fake Keycloak" pass "^OK$" python3 -m unittest discover -s "$root/scripts/stack" -p test_realm_check.py
 
+dir=$(copy_repo charts-policy-port)
+perl -pi -e 's/containerPort: 9092$/containerPort: 9093/' "$dir/deploy/charts/dependency/templates/kafka.yaml"
+expect_later charts fail "$dir" "Service kafka port 9092 does not match a container port of StatefulSet kafka"
+
 dir=$(copy_repo charts-policy-extra)
 perl -0pi -e 's/(\n  banking-service:\n    http: \[)/$1event-flow-service, /' "$dir/deploy/envs/local/network-policy/calls.yaml"
 expect_later charts fail "$dir" "lets event-flow-service reach banking-service on port http, but nothing"
