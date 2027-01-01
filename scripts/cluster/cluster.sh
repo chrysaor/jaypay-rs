@@ -76,6 +76,7 @@ read_repository() {
       fail "remove scrapeNamespaces from the platform values and pin charts that use the cluster environment"
     fi
     require_released_environment "$clone" "$env" "$(env_setting "$env" chartRepoURL)"
+    python3 scripts/cluster/cluster_inventory.py expected "$clone" "$env" "$(chart_revision "$env")" >"$state/$env-expected.json"
     if [ "$env" = platform ]; then
       git show "$(chart_revision platform):deploy/charts/dependency/values.schema.json" |
         python3 -c 'import json, sys
@@ -150,16 +151,8 @@ secrets_operator() {
 }
 
 converged() {
-  local listing env clone expected=0 ready=0 total=0
-  listing=$(applications "")
-  for env in "${envs[@]}"; do
-    clone=$environments/$env
-    expected=$((expected + $(find "$clone/$env" -mindepth 2 -maxdepth 2 -name '*.yaml' | wc -l | tr -d ' ')))
-    ready=$((ready + $(grep -c "^$env-[^ ]* $(chart_revision "$env") $(git -C "$clone" rev-parse HEAD) Synced Healthy$" <<<"$listing" || true)))
-    total=$((total + $(grep -c "^$env-" <<<"$listing" || true)))
-  done
-  echo "$ready of $expected applications of ${envs[*]} synced and healthy, $total generated" >"$state/last"
-  [ "$total" -eq "$expected" ] && [ "$ready" -eq "$expected" ]
+  argocd get applications --selector app.kubernetes.io/part-of=jaypay --output json |
+    python3 scripts/cluster/cluster_inventory.py converged "$state" "${envs[@]}" >"$state/last"
 }
 
 load_balancers() {

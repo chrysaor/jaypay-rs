@@ -26,7 +26,7 @@ flowchart LR
 | 매일 | `images.yml`이 `main`이나 최신 릴리스가 쓰는 외부 이미지와 최신 릴리스 이미지를 스캔하고, 열린 알림의 요약이 채널로 감 | 릴리스 뒤에 공개된 취약점 |
 
 - **브랜치**: 장기 브랜치는 `main` 하나이고, 모든 변경은 pull request로 들어옵니다. 릴리스 브랜치는 `main`에서 잘라 내고, 백포트만 받으며, 다시 머지하지 않습니다. 태그는 소유자의 확인을 기다립니다. 절차는 [Release Flow](../../runbooks/release-flow.md)에 있습니다.
-- **배포**: Argo CD가 환경 저장소를 읽어 스스로 맞추고, 사라진 것은 지우고, 달라진 것은 되돌립니다. 배포는 환경 저장소의 pull request 하나이고, 차트 버전과 workload마다의 digest를 고정합니다. `make deploy-dev`가 후보에서 그 내용을 써 주고, `make promote-prod`는 그 버전이 정식으로 나온 뒤에 `dev`가 실행 중인 것을 복사합니다. Dev 명령은 변경을 쓰기 전에 렌더링한 매니페스트로 서비스 ID 호환성을 검사합니다. [배포, 승격 및 롤백](../../../deploy/README.md#deploy-promote-and-roll-back)을 참고하세요.
+- **배포**: Argo CD는 차트에 맞춰 리소스를 동기화하고 차트에서 빠진 리소스를 삭제하며 설정 차이를 복구합니다. 외부 환경 저장소에서 입력 파일이 사라져도 ApplicationSet은 기존 Application을 유지합니다. 배포는 환경 저장소의 pull request 하나이고, 차트 버전과 workload마다의 digest를 고정합니다. `make deploy-dev`가 후보에서 그 내용을 써 주고, `make promote-prod`는 그 버전이 정식으로 나온 뒤에 `dev`가 실행 중인 것을 복사합니다. Dev 명령은 변경을 쓰기 전에 렌더링한 매니페스트로 서비스 ID 호환성을 검사합니다. [배포, 승격 및 롤백](../../../deploy/README.md#deploy-promote-and-roll-back)을 참고하세요.
 - **릴리스 되돌리기**: 그 pull request를 revert합니다. 스키마는 되돌리지 않습니다. 이전 릴리스가 새 스키마에서 돌아야 하는 이유입니다. [되돌아갈 수 있는 가장 오래된 릴리스](../../runbooks/release-flow.md#the-oldest-release-to-go-back-to)인 0.23.0보다 앞으로는 되돌리지 않습니다.
 - **환경**: 클러스터마다 `platform`과 업무 환경 하나를 실행합니다. [kind](../../../deploy/README.md#local-cluster)는 작업 폴더의 `local` 또는 환경 저장소의 `dev`를 선택합니다. [외부 클러스터](../../../deploy/README.md#a-cluster-that-exists)는 `K8S_ENVIRONMENT`를 `dev` 또는 `prod`로 지정해야 합니다.
 

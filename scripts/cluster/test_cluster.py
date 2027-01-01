@@ -1,4 +1,5 @@
 import fcntl
+import json
 import os
 import pathlib
 import shutil
@@ -64,6 +65,7 @@ class AClusterThatExists(unittest.TestCase):
         self.work = pathlib.Path(directory.name)
         self.root = self.work / "jaypay"
         copied = ["scripts/cluster/cluster.sh", "scripts/cluster/enforcement.py", "infra/docker/otel-collector/Dockerfile", "scripts/cluster/k8s-lib.sh", "scripts/verify/verify.sh", "scripts/cluster/pod_restarts.py",
+                  "scripts/cluster/gitops_parity.py", "scripts/cluster/cluster_inventory.py",
                   "deploy/cluster/ebs-storage-class.yaml",
                   *[str(p.relative_to(ROOT)) for p in ROOT.glob("deploy/envs/*/gitops.yaml")]]
         for path in copied:
@@ -95,6 +97,7 @@ class AClusterThatExists(unittest.TestCase):
         git(self.root, "commit", "--quiet", "-m", "cluster-specific chart")
         self.revision = git(self.root, "rev-parse", "HEAD")
         self.write("platform/charts.yaml", f"chartRevision: {self.revision}\n")
+        self.write("platform/dependency.yaml", "{}\n")
         self.write("platform/dependency/grafana.yaml", "replicas: 1\n")
         self.write("dev/charts.yaml", f"chartRevision: {self.revision}\n")
         self.write("dev/service.yaml", f"image:\n  tag: 0.13.0-rc.5d04166\n  digests:\n    first-service: {DIGEST}\n")
@@ -110,8 +113,16 @@ class AClusterThatExists(unittest.TestCase):
 
     def synced(self, state="Synced Healthy", more=()):
         head = git(self.environments, "rev-parse", "HEAD")
-        (self.work / "applications").write_text("".join(
-            f"{name} {self.revision} {head} {state}\n" for name in ("platform-grafana", "dev-first-service", *more)))
+        applications = []
+        for name in ("platform-grafana", "dev-first-service", *more):
+            group = {"platform-grafana": "dependency", "dev-first-service": "service"}.get(name, "secrets")
+            sync, health = state.split()
+            env, release = name.split("-", 1)
+            helm = {"releaseName": release, "valueFiles": [f"$values/{env}/{group}.yaml", f"$values/{env}/{group}/{release}.yaml"]}
+            sources = [{"path": f"deploy/charts/{group}", "helm": helm}, {"ref": "values"}]
+            applications.append({"metadata": {"name": name}, "spec": {"project": env, "sources": sources},
+                                 "status": {"sync": {"revisions": [self.revision, head], "status": sync}, "health": {"status": health}}})
+        (self.work / "applications").write_text(json.dumps({"items": applications}))
 
     def stored_secrets(self, *envs):
         for env in envs:
@@ -241,7 +252,8 @@ class AClusterThatExists(unittest.TestCase):
         self.write("prod/service/first-service.yaml", "replicas: 1\n")
         self.synced()
         listing = self.work / "applications"
-        listing.write_text(listing.read_text().replace("dev-first-service", "prod-first-service"))
+        listing.write_text(listing.read_text().replace("dev-first-service", "prod-first-service")
+                           .replace("$values/dev/", "$values/prod/").replace('"project": "dev"', '"project": "prod"'))
         result, calls = self.handed_over(K8S_ENVIRONMENT="prod")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("get namespace local dev staging ", calls)
@@ -460,6 +472,58 @@ class AClusterThatExists(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("platform", result.stderr)
         self.assertNotIn("apply", calls)
+
+    def test_a_healthy_application_of_the_same_count_cannot_replace_the_expected_one(self):
+        listing = self.work / "applications"
+        listing.write_text(listing.read_text().replace("dev-first-service", "dev-former-service"))
+
+        result, _ = self.handed_over(K8S_TIMEOUT="0")
+
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("1 of 2", result.stderr)
+
+    def test_healthy_apps_from_a_different_chart_or_revision_do_not_count(self):
+        listing = self.work / "applications"
+        current = listing.read_text()
+        for expected, replaced in (("deploy/charts/service", "deploy/charts/frontend"), (self.revision, "0" * 40),
+                                   (git(self.environments, "rev-parse", "HEAD"), "1" * 40)):
+            with self.subTest(changed=expected):
+                listing.write_text(current.replace(expected, replaced, 1))
+
+                result, _ = self.handed_over(K8S_TIMEOUT="0")
+
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("1 of 2", result.stderr)
+
+    def test_the_expected_chart_must_read_the_right_values(self):
+        listing = self.work / "applications"
+        listing.write_text(listing.read_text().replace("first-service.yaml", "other-service.yaml"))
+
+        result, _ = self.handed_over(K8S_TIMEOUT="0")
+
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("1 of 2", result.stderr)
+
+    def test_an_ambiguous_application_name_is_refused_before_cluster_access(self):
+        self.write("platform/other.yaml", "{}\n")
+        self.write("platform/other/grafana.yaml", "{}\n")
+        self.synced(more=["platform-grafana"])
+
+        result, calls = self.handed_over(K8S_TIMEOUT="0")
+
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("duplicate application name", result.stderr)
+        self.assertEqual(calls, "")
+
+    def test_missing_shared_values_are_refused_before_cluster_access(self):
+        self.write("platform/other/cache.yaml", "{}\n")
+        self.synced(more=["platform-cache"])
+
+        result, calls = self.handed_over(K8S_TIMEOUT="0")
+
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("missing shared values", result.stderr)
+        self.assertEqual(calls, "")
 
     def test_it_waits_until_every_application_runs_what_the_repository_holds(self):
         self.synced("OutOfSync Progressing")

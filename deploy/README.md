@@ -506,7 +506,11 @@ The [server patch](examples/argocd/server-patch.json) is a strategic merge patch
 | `environmentRepoURL` | Empty in every file. `make k8s-up` sets it for `dev` from `K8S_ENV_REPO`. |
 
 - The AppProject allows only that repository and only that namespace in the same cluster. Of the cluster-scoped resources it allows two kinds, ValidatingAdmissionPolicy and ValidatingAdmissionPolicyBinding, and of those only the names `jaypay-<namespace>-*`, so an environment cannot change the rules of another.
-- The ApplicationSet generates one Application per workload file. Every Application syncs automatically, prunes what Git no longer has and heals what someone changed in the cluster.
+- The ApplicationSet generates one Application per workload file. With an external environment repository, `applicationsSync: create-update` keeps existing Applications if the generator loses some or all inputs. The local mirror still removes Applications. Each surviving Application continues to sync, self-heal and prune individual resources that its chart no longer renders.
+
+Apply the updated ApplicationSet through the normal reviewed handover before relying on this protection. Check the controller has no policy override and verify the live ApplicationSet policy. A merge of the chart alone does not update an installed ApplicationSet. Deleting the ApplicationSet itself can still cascade to its Applications.
+
+If an input disappears, restore the reviewed files in Git first. Check the chart path, values files, both revisions and health of each Application. Reconcile the full inventory before resuming deployments. For a planned removal, identify dependent resources and persistent data, prepare recovery and get approval for the deletion. Remove the input, then retire the retained Application separately. Do not delete an ApplicationSet to clear a failed handover.
 
 Another environment uses the same chart with its own `gitops.yaml`.
 
@@ -668,6 +672,8 @@ The check exercises new Dev logins with the reader and unmapped groups. Operator
 Run `make verify-gitops-parity PARITY_REPO=/path/to/environment-clone` with Docker and the Helm image pinned in `scripts/verify/verify.sh` already cached. The command uses the local clone's `origin/main` commit. It prints the commit prefix and reads file names only. It does not fetch or contact a cluster.
 
 The check renders the GitOps chart for Dev and its platform with the default 180 second poll interval. It compares the full AppProject and ApplicationSet objects with the [inactive copies](../scripts/cluster/argocd-parity/), including the ordered values files, permissions, destination, pruning and self-healing. Both sides use the same placeholder repository URL. The copies retain the automated sync settings for comparison. **Never apply them.** Investigate the first differing field before changing a copy.
+
+Before merging an environment change, fetch its proposed commit and the latest base into that clone. Add `PARITY_CANDIDATE=<full environment commit SHA>` to the command above. It compares application names and chart paths against the local `origin/main` for Dev and platform. Review additions, moves and removals separately. A move can repoint an existing Application even if its name stays the same. This comparison runs when invoked. Argo CD does not run it when polling Git.
 
 The counts come from the file names matched by the current layout. Each group needs `charts.yaml`, a shared values file for each chart and unique application names. Matching rules can still select outdated values. The check does not run the ApplicationSet controller, validate an image release or cover staging and production. It keeps the current Git chart source. The OCI rehearsal below tests a separate change.
 
