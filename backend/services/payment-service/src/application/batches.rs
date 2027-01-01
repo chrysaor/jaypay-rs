@@ -8,12 +8,13 @@ use time::{Date, OffsetDateTime};
 use tracing::{error, info, warn};
 
 use super::{
-    Bank, BankNotAnswered, Encryption, FlowSteps, LedgerTook, Members, MoneyLedger, PaymentService,
-    PayoutBank, PayoutControl, RefundLedger, RepeatedRequests, SettlementRun, Store, StoreFailed,
-    Wallet, WebhookSender,
+    Bank, BankNotAnswered, Encryption, FlowSteps, Members, MoneyLedger, PaymentService, PayoutBank,
+    PayoutControl, RefundLedger, RepeatedRequests, SettlementRun, Store, StoreFailed, Wallet,
+    WebhookSender, ledger_answers::LedgerTook,
 };
 use crate::domain::{
     LedgerAnswer, MembershipId, MoneyControl, Payment, PayoutAccountId, PayoutStatus,
+    RECONCILIATION_UNREAD,
     payout_batch::{
         ACCOUNT_NOT_ANSWERED, ACCOUNT_NOT_REGISTERED, BALANCE_NEGATIVE, BLOCKED, BatchAnswer,
         BatchAsked, BatchFollowed, BatchKept, BatchOutcome, BatchStage, BatchTold, BatchWait,
@@ -278,6 +279,24 @@ where
         } else {
             SettlementRun::PaidOut
         })
+    }
+
+    async fn what_the_books_hold(&self) -> Result<Option<SettlementRun>, StoreFailed> {
+        match self.ledger_reconciles().await? {
+            Some(true) => {}
+            Some(false) => return Ok(Some(SettlementRun::LedgerNotReconciled)),
+            None => {
+                warn!("Settlement pays nothing out in this run, because {RECONCILIATION_UNREAD}");
+                return Ok(Some(SettlementRun::LedgerUnread));
+            }
+        }
+        if self.reconcile_merchants().await?.is_none() {
+            warn!(
+                "Settlement pays nothing out in this run, because the ledger of each merchant could not be read"
+            );
+            return Ok(Some(SettlementRun::MerchantLedgersUnread));
+        }
+        Ok(None)
     }
 
     async fn waits(&self, of: &MerchantDue, reason: &'static str) -> Result<(), StoreFailed> {
