@@ -12,6 +12,7 @@ const topUps = {
   'GET /api/wallet/wallet/reviews?size=50': { body: { reviews: [], nextAfter: null, total: 0 } },
   'GET /api/money/ledger/clearing/direct-top-ups?size=50': { body: { directTopUps: [], nextAfter: null, total: 0 } },
   'GET /api/payment/payment/reviews?size=50': { body: queued([]) },
+  'GET /api/payment/payment/reviews/paid-despite-close?size=50': { body: { payments: [], nextAfter: null, total: 0 } },
   'GET /api/membership/memberships/pending-accounts?size=50': { body: { pendingAccounts: [], nextAfter: null, total: 0 } },
 }
 const listRoute = 'GET /api/remittance/remittance/reviews?size=50'

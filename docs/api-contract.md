@@ -209,6 +209,7 @@ The two endpoints under `/banking/firmbanking/recharge` are the charge and the r
 | payment-service | GET | `/payment/payout-progress/batches` |
 | payment-service | GET | `/payment/payout-progress/waits` |
 | payment-service | GET | `/payment/reviews` |
+| payment-service | GET | `/payment/reviews/paid-despite-close` |
 | payment-service | GET | `/payments/{paymentId}/refunds` |
 | payment-service | GET | `/settlement/payout-authority` |
 | payment-service | GET | `/settlement/approvals` |
@@ -255,6 +256,7 @@ The two endpoints under `/banking/firmbanking/recharge` are the charge and the r
 | payment-service | POST | `/payment/ledger-findings/{findingId}/withdraw` |
 | payment-service | POST | `/payment/payout-accounts/seed` |
 | payment-service | POST | `/payment/request` |
+| payment-service | POST | `/payment/reviews/{paymentId}/acknowledge-paid-despite-close` |
 | payment-service | POST | `/payment/reviews/{paymentId}/close` |
 | payment-service | POST | `/payment/reviews/{paymentId}/retry` |
 | payment-service | POST | `/payments/{paymentId}/refunds` |
@@ -3807,7 +3809,7 @@ A 200 carries `decision`:
 | `NEW_ACCOUNT_NEEDED` | The merchant changes its payout account to another one than the bank refused. After a return the payout account has to be another one than the money came back from, whenever it was designated |
 | `RETURN_NOT_ON_THE_STATEMENT` | The bank sent a batch of the merchant back, its payments are in no later batch, and no line of a bank statement agrees with the return, or the line that agreed was changed. The statement of that day ends it. See [money that came back](flow-states.md#money-that-came-back-leaves-again) |
 | `OWES_MORE` | Later sales bring what is sent up to what the merchant owes |
-| `LIMIT_NOT_APPROVED`, `OVER_THE_MAXIMUM` | Two people approve a larger batch, see [the runbook](runbooks/payout-budget-limits.md#the-limits-of-a-batch) |
+| `LIMIT_NOT_APPROVED`, `OVER_THE_MAXIMUM` | [One person](#post-settlementpayout-limits) sets a larger limit for the merchant up to the most one person may set, or two people approve one, see [the runbook](runbooks/payout-budget-limits.md) |
 | `OF_ANOTHER_INCARNATION` | A payout was recorded before the ledger was restored. Nothing yet, see [#911](https://github.com/chrysaor/jaypay-rs/issues/911) |
 
 `draft` has `batchId`, the number the batch will have, `merchantId`, `currency`, `payoutDay`, `state`, `payments` and `amount` as far as they are in, `ofPayments` and `ofAmount`, the target, `queuedAt`, `servedAt`, when the job last worked on it, and `droppedBecause`. `state` is `FILLING`, or `EMPTYING` after the draft was dropped for the reason in `droppedBecause`. A dropped draft is emptied, and the request after that closes a new target or says why the merchant waits.
@@ -6063,7 +6065,7 @@ Response body: `object`
 
 ### GET `/payment/reviews`
 
-`GET /payment/reviews` lists the payments the sweep gave up on, the `REQUESTED` ones that used all their sweeps, oldest first, each with `paymentId`, `publicId`, `requestId`, `requestMembershipId`, `franchiseId`, `amount`, `state`, `requestedAt`, `ageSeconds`, `attempts` and `lastError`. `lastError` says that the debit is not confirmed, or, when the last action of a staff member on the payment is a close, that the close did not finish.
+`GET /payment/reviews` lists the payments the sweep gave up on, the `REQUESTED` ones that used all their sweeps, oldest first, each with `paymentId`, `publicId`, `requestId`, `requestMembershipId`, `franchiseId`, `amount`, `state`, `requestedAt`, `ageSeconds`, `attempts` and `lastError`. `lastError` says that the debit is not confirmed, or, when a staff member started to close the payment and nobody tried it again since, that the close did not finish.
 
 It pages as every queue of work does, by `requestedAt` and then `paymentId`, the oldest first so the payment that waited longest is on the first page: `size`, 1 to 200 and 50 when it is not sent, and `after`, the `nextAfter` of the page before, an opaque mark of the time and the id of the last payment. It answers `reviews`, `nextAfter`, null on the last page, and `total`, the payments of the whole queue. Another `size` or `after`, one sent twice, or `before` answers 400 `INVALID_QUEUE_PAGE`.
 
@@ -6093,6 +6095,43 @@ Response body: `object`
 | `reviews[].requestMembershipId` | `string` |
 | `reviews[].requestedAt` | `instant` |
 | `reviews[].state` | `one of REQUESTED` |
+| `total` | `int64` |
+
+### GET `/payment/reviews/paid-despite-close`
+
+`GET /payment/reviews/paid-despite-close` lists the payments that were paid although a staff member had started to close them, also after their payout, until the refunds that succeeded add up to the price or a staff member [acknowledges them](#post-paymentreviewspaymentidacknowledge-paid-despite-close). `closeRequestedAt` is when the close was first asked, and `closedBy`, `closeReason` and `closeReference` are who asked for it last and why, null when no row of it is kept. `refundedAmount` is what refunds that succeeded gave back, and `refundOpen` is true while a refund of the payment is `REQUESTED` or `AWAITING_APPROVAL`.
+
+It pages as `GET /payment/reviews` does, by `closeRequestedAt` and then `paymentId`, the oldest close first.
+
+Query parameters:
+
+| Name | Type | Required |
+| --- | --- | --- |
+| `after` | `string` | no |
+| `size` | `int32` | no |
+
+Request body: none
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `nextAfter` | `string, null` |
+| `payments` | `list of object` |
+| `payments[].amount` | `int64` |
+| `payments[].closeReason` | `string, null` |
+| `payments[].closeReference` | `string, null` |
+| `payments[].closeRequestedAt` | `instant` |
+| `payments[].closedBy` | `string, null` |
+| `payments[].franchiseId` | `string` |
+| `payments[].paidAt` | `instant` |
+| `payments[].paymentId` | `int64` |
+| `payments[].publicId` | `string` |
+| `payments[].refundOpen` | `boolean` |
+| `payments[].refundedAmount` | `int64` |
+| `payments[].requestId` | `string` |
+| `payments[].requestMembershipId` | `string` |
+| `payments[].state` | `one of PAID, SETTLED` |
 | `total` | `int64` |
 
 ### GET `/payments/{paymentId}/refunds`
@@ -7274,7 +7313,7 @@ The fee is `floor(requestPrice * basis points / 10000)` won, so any fraction of 
 
 A debit that succeeds moves the payment to `PAID`, and a balance lower than the price moves it to `FAILED`. Both answer 200 with the payment. Each move is one `UPDATE ... WHERE payment_status = 'REQUESTED'`.
 
-A repeated request with the same id and the same payer, merchant and price answers with the stored payment. A payment that is still `REQUESTED` calls money-service again with the same debit id, even when the payer or the merchant changed since the first request, so a payment whose debit landed ends `PAID` and one whose debit was refused ends `FAILED`. A request that reuses an id for another payment answers 409 with `{"error":"REQUEST_ID_REUSED"}`. When the last action of a staff member on a `REQUESTED` payment in review is a close, which did not finish, the repeated request does not call money-service and answers 409 with `{"error":"PAYMENT_BEING_CLOSED"}`, so a repeated request does not pay a payment once a staff member has started to close it. A request that read the payment before the close started still sends its debit. When that debit is applied and the close did not finish, payment-service logs an error with the payment id, see [limitations](limitations.md). A second close finishes it, and a retry by a staff member after it lets the request call money-service again ([#656](https://github.com/chrysaor/jaypay-rs/issues/656)).
+A repeated request with the same id and the same payer, merchant and price answers with the stored payment. A payment that is still `REQUESTED` calls money-service again with the same debit id, even when the payer or the merchant changed since the first request, so a payment whose debit landed ends `PAID` and one whose debit was refused ends `FAILED`. A request that reuses an id for another payment answers 409 with `{"error":"REQUEST_ID_REUSED"}`. When a staff member started to close a `REQUESTED` payment in review and nobody tried it again since, the repeated request does not call money-service and answers 409 with `{"error":"PAYMENT_BEING_CLOSED"}`, so a repeated request does not pay a payment once a staff member has started to close it. A request that read the payment before the close started still sends its debit. When that debit is applied, the payment is [listed as paid despite a close](#get-paymentreviewspaid-despite-close). A second close finishes it, and a retry by a staff member after it lets the request call money-service again ([#656](https://github.com/chrysaor/jaypay-rs/issues/656)).
 
 When money-service gives no answer, the request answers 503 with `{"error":"PAYMENT_NOT_CONFIRMED"}` and the payment stays `REQUESTED` until the same request is sent again or the sweep finishes it.
 
@@ -7288,6 +7327,37 @@ Request body: `object`
 | `requestId` | `string` |
 | `requestMembershipId` | `string` |
 | `requestPrice` | `decimal` |
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `approvedAt` | `instant` |
+| `confirmation` | `one of CONFIRMING, RETRYING, IN_REVIEW` |
+| `fee` | `int64` |
+| `feeRateBasisPoints` | `int32` |
+| `franchiseId` | `string` |
+| `paymentId` | `int64` |
+| `paymentStatus` | `one of REQUESTED, PAID, FAILED, SETTLED` |
+| `payout` | `int64` |
+| `publicId` | `string` |
+| `requestId` | `string` |
+| `requestMembershipId` | `string` |
+| `requestPrice` | `int64` |
+| `requestedAt` | `instant` |
+| `sweepAttempts` | `int32` |
+
+### POST `/payment/reviews/{paymentId}/acknowledge-paid-despite-close`
+
+`POST /payment/reviews/{paymentId}/acknowledge-paid-despite-close` takes a payment off [the list of those paid despite a close](#get-paymentreviewspaid-despite-close) and leaves it paid. It reads the same body as `retry` and needs `reference` too: without one it answers 400 `REVIEW_REFERENCE_REQUIRED`. It writes a row `ACKNOWLEDGE_PAID_DESPITE_CLOSE` to `review_action` in the transaction that marks the payment, moves no money and answers the payment. A payment that is not on the list, because it was acknowledged, refunded in full or never paid despite a close, answers 409 `NOT_IN_REVIEW`.
+
+Request body: `object`
+
+| Field | Type |
+| --- | --- |
+| `reason` | `string` |
+| `reasonCode` | `one of SYSTEM_FAULT, CONFIRMED_WITH_THE_OTHER_SIDE, CUSTOMER_REQUEST, OTHER` |
+| `reference` | `string` |
 
 Response body: `object`
 

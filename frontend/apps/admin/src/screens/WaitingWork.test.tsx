@@ -12,6 +12,7 @@ const topUpsRoute = 'GET /api/wallet/wallet/reviews?size=50'
 const directRoute = 'GET /api/money/ledger/clearing/direct-top-ups?size=50'
 const remittancesRoute = 'GET /api/remittance/remittance/reviews?size=50'
 const paymentsRoute = 'GET /api/payment/payment/reviews?size=50'
+const paidDespiteCloseRoute = 'GET /api/payment/payment/reviews/paid-despite-close?size=50'
 const pendingRoute = 'GET /api/membership/memberships/pending-accounts?size=50'
 const settleRoute = 'POST /api/money/ledger/clearing/direct-top-ups/t-9/settle'
 
@@ -24,6 +25,7 @@ const nothingWaits = {
   [directRoute]: { body: openDirect([]) },
   [remittancesRoute]: { body: queued([]) },
   [paymentsRoute]: { body: queued([]) },
+  [paidDespiteCloseRoute]: { body: { payments: [], nextAfter: null, total: 0 } },
   [pendingRoute]: { body: { pendingAccounts: [], nextAfter: null, total: 0 } },
 }
 
@@ -168,7 +170,7 @@ describe('waiting work', () => {
     await user.click(screen.getByRole('button', { name: 'Refresh' }))
 
     await waitFor(() => {
-      expect(Object.keys(nothingWaits).map(reads)).toEqual([2, 2, 2, 2, 2])
+      expect(Object.keys(nothingWaits).map(reads)).toEqual([2, 2, 2, 2, 2, 2])
     })
     expect(screen.getByRole('button', { name: 'Sign out' })).toBeInTheDocument()
   })

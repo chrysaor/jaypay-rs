@@ -159,7 +159,7 @@ export type PayoutStop = z.output<typeof payoutStopSchema>
 export type ControlBlock = z.output<typeof controlBlockSchema>
 export type ControlSeen = { incarnation: string; revision: number }
 
-function bodyOf({ reasonCode, reason, reference }: Evidence) {
+export function bodyOf({ reasonCode, reason, reference }: Evidence) {
   return reference === '' ? { reasonCode, reason } : { reasonCode, reason, reference }
 }
 

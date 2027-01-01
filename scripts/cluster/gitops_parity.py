@@ -71,7 +71,7 @@ def compare_inventory(current, proposed, env):
 def snapshot(repo, commit="refs/remotes/origin/main", groups=GROUPS):
     def git(*args):
         return subprocess.check_output(["git", "-C", repo, *args], text=True,
-                                       env={"PATH": os.environ["PATH"], "GIT_NO_LAZY_FETCH": "1"})
+                                       env={"PATH": os.environ["PATH"], "GIT_NO_LAZY_FETCH": "1", "GIT_NO_REPLACE_OBJECTS": "1"})
 
     revision = git("rev-parse", "--verify", commit + "^{commit}").strip()
     entries = git("ls-tree", "-rz", revision, "--", *groups).split("\0")
@@ -125,7 +125,9 @@ def main():
     if candidate is not None:
         if not re.fullmatch("[0-9a-f]{40}", candidate):
             raise ValueError("PARITY_CANDIDATE must be a full environment commit")
-        _, proposed = snapshot(repo, candidate)
+        resolved, proposed = snapshot(repo, candidate)
+        if resolved != candidate:
+            raise ValueError("PARITY_CANDIDATE must name the commit itself")
         for group in GROUPS:
             compare_inventory(files, proposed, group)
         revision, files = candidate, proposed

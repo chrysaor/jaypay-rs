@@ -3,7 +3,7 @@ import { formatDateTime, formatWon } from '@jaypay/ui/format'
 import { useQuery } from '@tanstack/react-query'
 import { findOpenDirectTopUps } from '../api/directTopUp'
 import { findPendingAccounts } from '../api/membership'
-import { findPaymentReviews } from '../api/paymentReview'
+import { findPaidDespiteClose, findPaymentReviews } from '../api/paymentReview'
 import { findRemittanceReviews, reviewReasons } from '../api/remittanceReview'
 import { findTopUpReviews, whyTopUpWaits } from '../api/topUpReview'
 import { Paged } from './Paged'
@@ -42,11 +42,16 @@ export function WaitingWork() {
     queryKey: ['payment-reviews', null],
     queryFn: () => findPaymentReviews(null),
   })
+  const paidDespiteClose = useQuery({
+    queryKey: ['paid-despite-close', null],
+    queryFn: () => findPaidDespiteClose(null),
+  })
   const [, setParams] = useSearchParams()
   const marks: Partial<Record<string, string>> = {
     [sections.pendingAccounts]: 'pendingAfter',
     [sections.remittances]: 'remittanceAfter',
     [sections.payments]: 'paymentAfter',
+    [sections.paidDespiteClose]: 'paidDespiteCloseAfter',
     [sections.directTopUps]: 'directAfter',
     [sections.topUps]: 'topUpAfter',
   }
@@ -63,7 +68,7 @@ export function WaitingWork() {
     queryKey: ['pending-accounts', null],
     queryFn: () => findPendingAccounts(null),
   })
-  const sources = [topUps, directTopUps, remittances, payments, pendingAccounts]
+  const sources = [topUps, directTopUps, remittances, payments, paidDespiteClose, pendingAccounts]
   const merged = oldestFirst([
     ...(topUps.data?.reviews ?? []).map((review) => ({
       key: `top-up ${review.requestId}`,
@@ -105,6 +110,16 @@ export function WaitingWork() {
       since: review.requestedAt,
       section: sections.payments,
     })),
+    ...(paidDespiteClose.data?.payments ?? []).map((payment) => ({
+      key: `paid ${String(payment.paymentId)}`,
+      kind: 'Payment paid despite a close',
+      id: String(payment.paymentId),
+      member: payment.requestMembershipId,
+      amount: payment.amount,
+      why: 'Refund it or keep it as paid',
+      since: payment.closeRequestedAt,
+      section: sections.paidDespiteClose,
+    })),
     ...(pendingAccounts.data?.pendingAccounts ?? []).map((account) => ({
       key: `account ${account.membershipId}`,
       kind: 'Pending account',
@@ -121,6 +136,7 @@ export function WaitingWork() {
     { rows: pendingAccounts.data?.pendingAccounts.map((account) => account.pendingSince), more: pendingAccounts.data?.nextAfter },
     { rows: remittances.data?.reviews.map((review) => review.requestedAt), more: remittances.data?.nextAfter },
     { rows: payments.data?.reviews.map((review) => review.requestedAt), more: payments.data?.nextAfter },
+    { rows: paidDespiteClose.data?.payments.map((payment) => payment.closeRequestedAt), more: paidDespiteClose.data?.nextAfter },
     { rows: directTopUps.data?.directTopUps.map((item) => item.openedAt), more: directTopUps.data?.nextAfter },
   ]
   const cuts = queues.flatMap((queue) => (queue.more ? [Date.parse(queue.rows?.at(-1) ?? '')] : []))
@@ -131,6 +147,7 @@ export function WaitingWork() {
     { shown: pendingAccounts.data?.pendingAccounts.length ?? 0, total: pendingAccounts.data?.total ?? 0 },
     { shown: remittances.data?.reviews.length ?? 0, total: remittances.data?.total ?? 0 },
     { shown: payments.data?.reviews.length ?? 0, total: payments.data?.total ?? 0 },
+    { shown: paidDespiteClose.data?.payments.length ?? 0, total: paidDespiteClose.data?.total ?? 0 },
     { shown: directTopUps.data?.directTopUps.length ?? 0, total: directTopUps.data?.total ?? 0 },
   ]
   const total = counted.reduce((sum, queue) => sum - queue.shown + queue.total, merged.length)

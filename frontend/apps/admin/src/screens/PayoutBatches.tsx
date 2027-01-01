@@ -16,9 +16,10 @@ import {
   findSettlements,
   type MerchantWait,
 } from '../api/payoutBatches'
+import { payoutLimitPage } from '../settlementSite'
 import { CancelAtTheBank, Holds, PayoutHoldRelease } from './PayoutHoldRelease'
 import { PayoutRecheck, Rechecks } from './PayoutRecheck'
-import { paymentStateOf, reasonOf, stageOf, stepsOf, troubleOf, troubleOfWait, type Settlement, type Trouble } from './payoutBatchSteps'
+import { limitReasons, paymentStateOf, reasonOf, stageOf, stepsOf, troubleOf, troubleOfWait, type Settlement, type Trouble } from './payoutBatchSteps'
 
 const readEvery = 15_000
 
@@ -173,6 +174,15 @@ function BatchCard({ batchId }: { batchId: string }) {
   )
 }
 
+function PayoutLimitLink({ wait: { merchantId, reason } }: { wait: MerchantWait }) {
+  if (!limitReasons.includes(reason)) return null
+  return (
+    <a href={payoutLimitPage(merchantId)} aria-label={`Payout limit of merchant ${merchantId}`}>
+      Payout limit
+    </a>
+  )
+}
+
 function WaitCard({ merchantId, wait, read }: { merchantId: string; wait: MerchantWait | undefined; read: boolean }) {
   const [params] = useSearchParams()
   return (
@@ -184,6 +194,7 @@ function WaitCard({ merchantId, wait, read }: { merchantId: string; wait: Mercha
           <TroubleBox trouble={troubleOfWait(wait)} />
           <p className="amount">{formatWon(wait.amount)}</p>
           <p className="muted">There is no batch yet. The last run looked {formatDateTime(wait.notedAt)}.</p>
+          <PayoutLimitLink wait={wait} />
           {wait.waitsFor === null ? null : (
             <p>
               <Link to={withParams(params, { merchant: null, batch: wait.waitsFor, payments: null, paymentsAfter: null, rechecks: null, holds: null })}>
@@ -283,7 +294,7 @@ export function PayoutBatches() {
                           <td className="only-wide">–</td>
                           <td>{formatWon(wait.amount)}</td>
                           <td>
-                            <StatusBadge tone={tone}>{label}</StatusBadge>
+                            <StatusBadge tone={tone}>{label}</StatusBadge> <PayoutLimitLink wait={wait} />
                           </td>
                           <td>{formatDateTime(wait.since)}</td>
                         </tr>

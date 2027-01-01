@@ -289,6 +289,7 @@ const BOUNDARIES: [Boundary; 4] = [
             &[
                 A_ROW,
                 "approved_at",
+                "close_acknowledged_at",
                 "close_requested_at",
                 "currency",
                 "fee",
@@ -677,6 +678,18 @@ fn a_write_over_a_boundary_is_found_however_it_is_spelled() {
             "payment",
         ),
         (
+            "a line after a comment",
+            PAYMENTS,
+            r#"sqlx::query("-- the write\nUPDATE payment SET payout_owed = 1")"#,
+            "payment",
+        ),
+        (
+            "a comment that a carriage return ends",
+            PAYMENTS,
+            r#"sqlx::query("-- the write\rUPDATE payment SET payout_owed = 1")"#,
+            "payment",
+        ),
+        (
             "columns set together",
             REFUNDS,
             r#"sqlx::query("UPDATE payment SET (refund_count, payout_fee) = (1, 2)")"#,
@@ -764,18 +777,6 @@ fn a_write_over_a_boundary_is_found_however_it_is_spelled() {
             "a truncate",
             PAYOUTS,
             r#"sqlx::query("TRUNCATE TABLE payout_batch, refund")"#,
-            "refund",
-        ),
-        (
-            "a merge",
-            PAYOUTS,
-            r#"sqlx::query("MERGE INTO refund USING given ON true WHEN MATCHED THEN DELETE")"#,
-            "refund",
-        ),
-        (
-            "a copy into a table",
-            PAYOUTS,
-            r#"connection.copy_in_raw("COPY refund (refund_id) FROM STDIN")"#,
             "refund",
         ),
         (
@@ -933,6 +934,21 @@ fn what_a_boundary_owns_and_what_only_reads_or_locks_crosses_nothing() {
             0,
         ),
         (
+            PAYOUTS,
+            r#"sqlx::query(sqlx::AssertSqlSafe(format!("SELECT {COLUMNS} FROM payment WHERE {STILL_OPEN_2}")))"#,
+            0,
+        ),
+        (
+            PAYOUTS,
+            r#"macro_rules! point { ($name:ident) => { stop($name) }; ($name:literal) => {}; } point!("a word");"#,
+            0,
+        ),
+        (
+            "domain.rs",
+            r#"const SAID: &str = "a copy of the report from the day";"#,
+            0,
+        ),
+        (
             "domain.rs",
             r#"fn of<'a>(quote: char) -> bool { quote == '"' } const SAID: &str = "the payout is updated later";"#,
             0,
@@ -964,24 +980,48 @@ fn a_write_that_cannot_be_read_whole_is_reported_and_not_passed_over() {
         r#""INSERT INTO payment SELECT * FROM payment""#,
         r#""INSERT INTO payment ({columns}) VALUES (1)""#,
         r#""TRUNCATE ""#,
+        r#""TRUNCATE payment CASCADE""#,
+        r#""TRUNCATE TABLE payment_sweep, payment RESTART IDENTITY CASCADE""#,
+        r#"sqlx::query(concat!(include_str!("one.sql")))"#,
+        r#"sqlx::query(concat!("SELECT 1; ", include_str!("one.sql")))"#,
+        r#"sqlx::query(concat!("SELECT 1; ", stringify!(more)))"#,
         r#""MERGE INTO ""#,
+        r#""MERGE INTO payment USING given ON true WHEN MATCHED THEN UPDATE SET payout_owed = 1""#,
+        r#""MERGE INTO payment USING given ON true WHEN MATCHED THEN DELETE""#,
+        r#""MERGE INTO payment USING given ON true WHEN NOT MATCHED THEN INSERT (payout_owed) VALUES (1)""#,
+        r#"query.push(" WHEN MATCHED THEN UPDATE SET payout_owed = 1")"#,
+        r#"query.push(" WHEN MATCHED THEN DELETE")"#,
         r#""ALTER TABLE payment ADD COLUMN colour text""#,
         r#""DROP TABLE payment""#,
+        r#"connection.copy_in_raw("COPY refund (refund_id) FROM STDIN")"#,
+        r#"connection.copy_in_raw("COPY payment FROM STDIN")"#,
+        r#"connection.copy_in_raw("COPY payment (payment_id, payout_owed) FROM STDIN")"#,
+        r#"connection.copy_in_raw(concat!("COPY pay", "ment FROM STDIN"))"#,
+        r#"format!("COPY {table} FROM STDIN")"#,
+        r#"format!("COPY payment ({columns}) FROM STDIN")"#,
         r#"sqlx::query(sqlx::AssertSqlSafe(statement))"#,
+        r#"sqlx::query(sqlx::AssertSqlSafe(format!("{statement}")))"#,
+        r#"sqlx::query(sqlx::AssertSqlSafe(format!("{}", statement)))"#,
+        r#"sqlx::query(sqlx::AssertSqlSafe(format!("{STATEMENT}", STATEMENT = statement)))"#,
+        r#"sqlx::query(sqlx::AssertSqlSafe(format!("SELECT 1 {more}")))"#,
+        r#"sqlx::query(sqlx::AssertSqlSafe(format!("SELECT 1 {{ {more}")))"#,
+        r#"macro_rules! pick { ($column:ident) => { "SELECT 1" }; ($column:literal) => { concat!("SELECT ", $column) }; }"#,
+        r#"macro_rules! pick { ($column:ident) => { "SELECT 1" }; } macro_rules! pick { ($column:literal) => { concat!("SELECT ", $column) }; }"#,
         r#"use sqlx::AssertSqlSafe as Safe;"#,
         r#"sqlx::QueryBuilder::new("SELECT 1")"#,
         r#"sqlx::query_file!("one.sql")"#,
         r#"sqlx::query(include_str!("one.sql"))"#,
     ] {
         let found = written_by(&[(PAYMENTS, source)]);
-        assert_eq!(
-            found.unread.len(),
-            1,
-            "{source}: {:?} {:?}",
-            found.unread,
-            found.writes
+        assert!(!found.unread.is_empty(), "{source}: {:?}", found.writes);
+        assert!(
+            found
+                .unread
+                .iter()
+                .all(|unread| unread.starts_with(PAYMENTS)),
+            "{:?}",
+            found.unread
         );
-        assert!(found.unread[0].starts_with(PAYMENTS), "{:?}", found.unread);
     }
 }
 

@@ -23,11 +23,12 @@ use jaypay_common::{
     service_identity::{Guard, TOKEN_HEADER, guard},
 };
 use payment_service::{
-    Neighbours, Payments, Policy, SettlementGauges,
+    Neighbours, Payments, PayoutsRunIn, Policy, Settlement,
     adapter::{
         batch_payouts::{BatchPayouts, JOB, Pace},
         encryption::Aes,
         ledger_pass::PassTiming,
+        metrics::SettlementRuns,
     },
     application::SettlementRun,
 };
@@ -175,7 +176,8 @@ pub(super) struct Paying {
 }
 
 pub(super) struct Instance {
-    pub(super) payments: Arc<Payments>,
+    payments: Arc<Payments>,
+    pub(super) settlement: Arc<Settlement>,
     pub(super) payouts: BatchPayouts,
     _flow: WaitingSteps,
 }
@@ -319,7 +321,7 @@ impl Paying {
         };
         let first = paying.instance().await;
         first
-            .payments
+            .settlement
             .authority_after_its_first_control()
             .await
             .unwrap();
@@ -344,12 +346,12 @@ impl Paying {
         )
         .unwrap();
         let payouts = payment_service::adapter::batch_payouts::BatchPayouts::new(
-            of.payments.clone(),
+            of.settlement.clone(),
             self.pay.pool().clone(),
             jaypay_business_zone::BusinessZone::named("Asia/Tokyo").unwrap(),
             "payment-service-under-test".to_owned(),
             payment_service::adapter::batch_payouts::Pace::default(),
-            payment_service::adapter::metrics::SettlementRuns::default(),
+            SettlementRuns::default(),
         );
         let read = payment_service::read_model(
             &metrics,
@@ -359,6 +361,7 @@ impl Paying {
         .unwrap();
         let address = serve(payment_service::router(
             of.payments.clone(),
+            of.settlement.clone(),
             payment_service::AMOUNT_MAX,
             approvals,
             read,
@@ -385,9 +388,25 @@ impl Paying {
         policy.payouts.payouts_a_request = at_once.min(policy.payouts.payouts_a_request);
         let neighbours = self.neighbours.clone();
         let database = payment_database(&self.joined).await;
+        let store = payment_service::store(
+            database.clone(),
+            &metrics,
+            business_zone(),
+            PayoutsRunIn::Service,
+        );
+        let settlement = Arc::new(
+            payment_service::settlement(
+                store.clone(),
+                neighbours.of_the_payouts(),
+                flow.clone(),
+                metrics.clone(),
+                &policy,
+            )
+            .unwrap(),
+        );
         let payments = Arc::new(
             payment_service::payments(
-                database.clone(),
+                store,
                 neighbours,
                 flow,
                 metrics.clone(),
@@ -398,13 +417,14 @@ impl Paying {
         );
         Instance {
             payouts: payment_service::batch_payouts(
-                &payments,
+                &settlement,
                 &database,
                 business_zone(),
-                &SettlementGauges::new(&metrics),
+                SettlementRuns::default(),
                 pace,
             ),
             payments,
+            settlement,
             _flow: events,
         }
     }
@@ -607,7 +627,7 @@ impl Paying {
 
     pub(super) async fn dies_at(&self, point: &'static str) -> bool {
         let instance = self.instance().await;
-        let failpoints = instance.payments.failpoints();
+        let failpoints = instance.settlement.failpoints();
         fail_parallel::cfg(failpoints.clone(), point, "1*panic").unwrap();
         for _ in 0..20 {
             self.begins().await;
@@ -705,7 +725,7 @@ impl Paying {
     }
 
     pub(super) async fn books_agree(&self, instance: &Instance) {
-        let found = instance.payments.reconcile_merchants().await.unwrap();
+        let found = instance.settlement.reconcile_merchants().await.unwrap();
         assert_eq!(found.expect("the ledger was read").mismatches, []);
     }
 }

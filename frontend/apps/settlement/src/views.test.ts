@@ -5,6 +5,7 @@ import { describe, expect, it } from 'vitest'
 import * as approval from './api/approval'
 import { exportCsv, exportPaths, findExports, withFilter } from './api/export'
 import * as payout from './api/payout'
+import * as payoutLimit from './api/payoutLimit'
 import * as refund from './api/refund'
 import * as report from './api/report'
 import * as webhook from './api/webhook'
@@ -44,6 +45,19 @@ const screenCalls: Record<string, (() => Promise<unknown>)[]> = {
     () => payout.stopPayouts({ ...evidence, commandKey: 'stop-1', merchantId: '1009001' }),
     () => payout.liftPayoutStop({ ...evidence, commandKey: 'lift-1', merchantId: '1009001', blockId: 4 }),
   ],
+  'payout-limits': [
+    () => payoutLimit.findPayoutLimit('1009001'),
+    () => payoutLimit.findPayoutLimitChanges('1009001', null),
+    () => payoutLimit.findPayoutLimitChanges(null, '12'),
+    () =>
+      payoutLimit.changePayoutLimit({
+        ...evidence,
+        commandKey: 'limit-1',
+        merchantId: '1009001',
+        expectedMaximum: null,
+        to: { maximum: 5_000_000 },
+      }),
+  ],
   approvals: [
     () => approval.findApprovals(null),
     () => exportCsv(exportPaths.approvals),
@@ -72,15 +86,6 @@ const screenCalls: Record<string, (() => Promise<unknown>)[]> = {
     () => report.findByDomain(days),
   ],
   exports: [() => findExports(null), () => findExports(12), () => exportCsv(exportPaths.exports)],
-}
-
-const yetWithoutAScreen = {
-  views: { 'payout-limits': ['finance', 'risk'] },
-  routes: [
-    { role: 'settlement-viewer', key: 'GET /settlement/payout-limits' },
-    { role: 'settlement-viewer', key: 'GET /settlement/payout-limits/changes' },
-    { role: 'settlement-manager', key: 'POST /settlement/payout-limits' },
-  ],
 }
 
 type Route = { key: string; view: string; role: string; read: boolean; pattern: RegExp }
@@ -146,19 +151,7 @@ describe('the registry of the views of the settlement site', () => {
   })
 
   it('names the same views with the same groups as the gateway', () => {
-    expect({
-      ...Object.fromEntries(views.map((view) => [view.name, [...view.groups]])),
-      ...yetWithoutAScreen.views,
-    }).toEqual(gatewayViews())
-  })
-
-  it('has no screen yet for the payout limits, which the gateway lets a viewer read and a manager change', () => {
-    expect(views.map((view) => view.name)).not.toContain('payout-limits')
-    expect(
-      everyRoute()
-        .filter((route) => route.view === 'payout-limits')
-        .map(({ role, key }) => ({ role, key })),
-    ).toEqual(yetWithoutAScreen.routes)
+    expect(Object.fromEntries(views.map((view) => [view.name, [...view.groups]]))).toEqual(gatewayViews())
   })
 
   it('opens each view with the lowest role of its reads at the gateway, and lets only a settlement manager act', () => {
@@ -194,7 +187,7 @@ describe('the registry of the views of the settlement site', () => {
         used.add(matched[0]?.key ?? '')
       }
     }
-    expect(table.map((route) => route.key).filter((key) => !used.has(key))).toEqual(yetWithoutAScreen.routes.map((route) => route.key))
+    expect(table.map((route) => route.key).filter((key) => !used.has(key))).toEqual([])
   })
 
   it('lets the gateway answer a read of a view only for the roles and groups the site opens it to, and 403 for the rest', () => {
