@@ -74,6 +74,15 @@ const screenCalls: Record<string, (() => Promise<unknown>)[]> = {
   exports: [() => findExports(null), () => findExports(12), () => exportCsv(exportPaths.exports)],
 }
 
+const yetWithoutAScreen = {
+  views: { 'payout-limits': ['finance', 'risk'] },
+  routes: [
+    { role: 'settlement-viewer', key: 'GET /settlement/payout-limits' },
+    { role: 'settlement-viewer', key: 'GET /settlement/payout-limits/changes' },
+    { role: 'settlement-manager', key: 'POST /settlement/payout-limits' },
+  ],
+}
+
 type Route = { key: string; view: string; role: string; read: boolean; pattern: RegExp }
 
 function settlementSite() {
@@ -137,7 +146,19 @@ describe('the registry of the views of the settlement site', () => {
   })
 
   it('names the same views with the same groups as the gateway', () => {
-    expect(Object.fromEntries(views.map((view) => [view.name, [...view.groups]]))).toEqual(gatewayViews())
+    expect({
+      ...Object.fromEntries(views.map((view) => [view.name, [...view.groups]])),
+      ...yetWithoutAScreen.views,
+    }).toEqual(gatewayViews())
+  })
+
+  it('has no screen yet for the payout limits, which the gateway lets a viewer read and a manager change', () => {
+    expect(views.map((view) => view.name)).not.toContain('payout-limits')
+    expect(
+      everyRoute()
+        .filter((route) => route.view === 'payout-limits')
+        .map(({ role, key }) => ({ role, key })),
+    ).toEqual(yetWithoutAScreen.routes)
   })
 
   it('opens each view with the lowest role of its reads at the gateway, and lets only a settlement manager act', () => {
@@ -173,7 +194,7 @@ describe('the registry of the views of the settlement site', () => {
         used.add(matched[0]?.key ?? '')
       }
     }
-    expect(table.map((route) => route.key).filter((key) => !used.has(key))).toEqual([])
+    expect(table.map((route) => route.key).filter((key) => !used.has(key))).toEqual(yetWithoutAScreen.routes.map((route) => route.key))
   })
 
   it('lets the gateway answer a read of a view only for the roles and groups the site opens it to, and 403 for the rest', () => {

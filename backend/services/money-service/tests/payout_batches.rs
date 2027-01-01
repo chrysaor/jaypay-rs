@@ -12,6 +12,8 @@ mod evidence;
 mod grant_measured;
 #[path = "payout_batches/grants.rs"]
 mod grants;
+#[path = "payout_batches/limit_changes.rs"]
+mod limit_changes;
 #[path = "payout_batches/limits.rs"]
 mod limits;
 #[path = "payout_batches/locks.rs"]

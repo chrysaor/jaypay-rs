@@ -6,6 +6,9 @@ What each release adds and changes, newest first. Every PR into `main` that chan
 
 ### Added
 
+- money-service lets one person change the largest payout batch of one merchant without a stop of the payouts, up to an amount that two people set with the new scope `ONE_PERSON` of the payout limits. Migration `0118` of the database `money` adds it at zero, so nothing changes until two people raise it, and only payment-service may send a change. No page sends one yet. Each change is kept with the staff member and the reason. See [change the limits of the payouts](docs/runbooks/payout-budget-limits.md#one-person-changes-the-limit-of-a-merchant) ([#1231](https://github.com/chrysaor/jaypay-rs/issues/1231))
+- A settlement manager in the group `finance` or `risk` can change the largest payout batch of one merchant through the gateway with `POST /settlement/payout-limits`, and a settlement viewer reads the limit with what the payout of the merchant waits for, and the changes, with `GET /settlement/payout-limits` and `/changes`. Only a signed-in person changes a limit, and the change is kept under the name the gateway gives. When money-service does not answer, payment-service says that the limit may have changed, and the same `commandKey` tells what became of it. No page of the settlement site sends one yet ([#1231](https://github.com/chrysaor/jaypay-rs/issues/1231))
+
 - The membership service can read its AWS encryption key from one named, immutable Kubernetes Secret at startup. It validates the approved Secret UID and the original writer fixture before opening the database. Deployed configurations still use Vault ([#1232](https://github.com/chrysaor/jaypay-rs/issues/1232))
 
 - The membership service can rehearse an injected key for AWS. It verifies a fixture from the original writer before opening the database. Deployed environments continue to use Vault ([#1232](https://github.com/chrysaor/jaypay-rs/issues/1232))

@@ -539,6 +539,30 @@ fn the_registry_of_payment_service_is_the_settlement_site_of_the_gateway() {
     assert_eq!(gateway, registry);
 }
 
+fn routes_in(router: &str) -> BTreeSet<(String, String)> {
+    let mut served = BTreeSet::new();
+    for routed in router.split(".route(").skip(1) {
+        let path = routed.split('"').nth(1).unwrap();
+        for method in ["get", "post", "put", "delete", "patch"] {
+            if routed.contains(&format!("{method}(")) {
+                served.insert((method.to_uppercase(), path.to_owned()));
+            }
+        }
+    }
+    served
+}
+
+fn routes_served_by(file: &str) -> BTreeSet<(String, String)> {
+    let source = std::fs::read_to_string(
+        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("src/adapter/web")
+            .join(file),
+    )
+    .unwrap();
+    let routed = &source[source.find("fn routes<").unwrap()..];
+    routes_in(&routed[..routed.find(".route_layer(").unwrap()])
+}
+
 #[test]
 fn every_settlement_route_of_payment_service_is_in_the_registry() {
     let web = std::fs::read_to_string(
@@ -547,50 +571,38 @@ fn every_settlement_route_of_payment_service_is_in_the_registry() {
     .unwrap();
     let start = web.find("fn settlement_routes<").unwrap();
     let end = start + web[start..].find(".route_layer(").unwrap();
-    let mut served = BTreeSet::new();
-    for routed in web[start..end].split(".route(").skip(1) {
-        let path = routed.split('"').nth(1).unwrap();
-        for method in ["get", "post", "put", "delete", "patch"] {
-            if routed.contains(&format!("{method}(")) {
-                served.insert((method.to_uppercase(), path.to_owned()));
-            }
-        }
-    }
+    let mut served = routes_in(&web[start..end]);
     for (method, path) in jaypay_common::approval_book::ROUTES {
         served.insert((method.to_owned(), format!("/settlement{path}")));
     }
     for (method, path) in payment_service::adapter::reports::routes_served() {
         served.insert((method.to_owned(), path.to_owned()));
     }
-    let authority = std::fs::read_to_string(
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src/adapter/web/payout_authority.rs"),
-    )
-    .unwrap();
-    let routed = &authority[authority.find("fn routes<").unwrap()..];
-    let routed = &routed[..routed.find(".route_layer(").unwrap()];
-    let of_the_authority: Vec<(String, String)> = routed
-        .split(".route(")
-        .skip(1)
-        .map(|route| {
-            let path = route.split('"').nth(1).unwrap().to_owned();
-            let method = ["get", "post"]
-                .into_iter()
-                .find(|method| route.contains(&format!("{method}(")))
-                .unwrap();
-            (method.to_uppercase(), path)
-        })
-        .collect();
-    assert_eq!(
-        of_the_authority,
-        [
-            ("GET".to_owned(), "/settlement/payout-authority".to_owned()),
-            (
-                "POST".to_owned(),
-                "/settlement/payout-authority/adoption".to_owned()
-            ),
-        ]
-    );
-    served.extend(of_the_authority);
+    for (file, routes) in [
+        (
+            "payout_authority.rs",
+            [
+                ("GET", "/settlement/payout-authority"),
+                ("POST", "/settlement/payout-authority/adoption"),
+            ]
+            .as_slice(),
+        ),
+        (
+            "payout_limits.rs",
+            &[
+                ("GET", "/settlement/payout-limits"),
+                ("POST", "/settlement/payout-limits"),
+                ("GET", "/settlement/payout-limits/changes"),
+            ],
+        ),
+    ] {
+        let routes: BTreeSet<(String, String)> = routes
+            .iter()
+            .map(|(method, path)| ((*method).to_owned(), (*path).to_owned()))
+            .collect();
+        assert_eq!(routes_served_by(file), routes, "{file}");
+        served.extend(routes);
+    }
     let registered: BTreeSet<(String, String)> = ROUTES
         .iter()
         .map(|route| (route.method.to_owned(), route.path.to_owned()))

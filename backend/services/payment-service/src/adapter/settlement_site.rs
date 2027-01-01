@@ -33,7 +33,7 @@ pub struct View {
     pub groups: &'static [&'static str],
 }
 
-pub const VIEWS: [View; 10] = [
+pub const VIEWS: [View; 11] = [
     View {
         name: "payouts",
         groups: &["finance", "merchant-operations"],
@@ -52,6 +52,10 @@ pub const VIEWS: [View; 10] = [
     },
     View {
         name: "payout-stop",
+        groups: &["finance", "risk"],
+    },
+    View {
+        name: "payout-limits",
         groups: &["finance", "risk"],
     },
     View {
@@ -100,7 +104,7 @@ const fn route(
 
 use SettlementRole::{Admin, Manager, Operator, Viewer};
 
-pub const ROUTES: [SiteRoute; 43] = [
+pub const ROUTES: [SiteRoute; 46] = [
     route("GET", "/settlement/payouts", "payouts", Operator),
     route(
         "GET",
@@ -157,6 +161,19 @@ pub const ROUTES: [SiteRoute; 43] = [
         "/settlement/payout-stop/merchants",
         "payout-stop",
         Viewer,
+    ),
+    route("GET", "/settlement/payout-limits", "payout-limits", Viewer),
+    route(
+        "GET",
+        "/settlement/payout-limits/changes",
+        "payout-limits",
+        Viewer,
+    ),
+    route(
+        "POST",
+        "/settlement/payout-limits",
+        "payout-limits",
+        Manager,
     ),
     route("GET", "/settlement/approvals", "approvals", Operator),
     route(

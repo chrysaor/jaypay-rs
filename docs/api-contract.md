@@ -222,6 +222,8 @@ The two endpoints under `/banking/firmbanking/recharge` are the charge and the r
 | payment-service | GET | `/settlement/merchant-reconciliation/schedule/changes/export` |
 | payment-service | GET | `/settlement/negative-balances` |
 | payment-service | GET | `/settlement/negative-balances/export` |
+| payment-service | GET | `/settlement/payout-limits` |
+| payment-service | GET | `/settlement/payout-limits/changes` |
 | payment-service | GET | `/settlement/payout-stop` |
 | payment-service | GET | `/settlement/payout-stop/merchants` |
 | payment-service | GET | `/settlement/payout-stop/merchants/export` |
@@ -262,6 +264,7 @@ The two endpoints under `/banking/firmbanking/recharge` are the charge and the r
 | payment-service | POST | `/settlement/approvals/{approvalId}/refuse` |
 | payment-service | POST | `/settlement/merchant-reconciliation/{merchantId}/reconcile-again` |
 | payment-service | POST | `/settlement/payout-authority/adoption` |
+| payment-service | POST | `/settlement/payout-limits` |
 | payment-service | POST | `/settlement/payout-stop` |
 | payment-service | POST | `/settlement/payout-stop/lift` |
 | payment-service | POST | `/settlement/refunds/{refundId}/approve` |
@@ -2220,6 +2223,50 @@ Response body: `object`
 | `revision` | integer | yes |
 | `runId` | integer | no |
 
+### GET `/ledger/payout-limits/changes`
+
+`GET /ledger/payout-limits/changes` lists the changes of the largest batch of the merchants, the newest first: those one person made, and the approvals of the [two logins](runbooks/payout-budget-limits.md) for a merchant. Only payment-service calls it, the gateway does not route it, and any other caller is answered 403. `merchantId` keeps the changes of one merchant, and one that is not a member number answers 400 `INVALID_MEMBERSHIP_ID`. It pages by `size`, 1 to 200 and 50 when it is not sent, and `before`, the `nextBefore` of the page before, and a bad one answers 400 `INVALID_PAGE`. `nextBefore` is null on the last page. A change of the default or of a total is not listed.
+
+Response body: `object`
+
+| Field | Type | Required |
+| --- | --- | --- |
+| `changes` | array of changes | yes |
+| `nextBefore` | string | no |
+
+A change with `by` `ONE_PERSON` has the fields of the answer of [`POST /ledger/payout-limits/merchants/{merchantId}`](#post-ledgerpayout-limitsmerchantsmerchantid). One with `by` `TWO_LOGINS`:
+
+| Field | Type | Required |
+| --- | --- | --- |
+| `by` | TWO_LOGINS | yes |
+| `requestKey` | string | yes |
+| `version` | integer | yes |
+| `merchantId` | string | yes |
+| `currency` | string | yes |
+| `ownBefore` | integer | no |
+| `ownAfter` | integer | yes |
+| `requestedBy` | string | yes |
+| `approvedBy` | string | yes |
+| `reason` | string | yes |
+| `reference` | string | yes |
+| `changedAt` | string | yes |
+
+### GET `/ledger/payout-limits/merchants/{merchantId}`
+
+`GET /ledger/payout-limits/merchants/{merchantId}` answers the largest batch of one merchant and what bounds a change of it. Only payment-service calls it, the gateway does not route it, and any other caller is answered 403. It does not ask whether the merchant exists: a member number without a limit of its own follows the default. An id that is not a member number answers 400 `INVALID_MEMBERSHIP_ID`. `applied` is what a batch is judged by, `own` when the merchant has one and `default` otherwise. `largestByOnePerson` is the most one person may set, and `smallerTotal` the smaller of the two total limits. An amount nobody approved is 0.
+
+Response body: `object`
+
+| Field | Type | Required |
+| --- | --- | --- |
+| `merchantId` | string | yes |
+| `currency` | string | yes |
+| `applied` | integer | yes |
+| `own` | integer | no |
+| `default` | integer | yes |
+| `largestByOnePerson` | integer | yes |
+| `smallerTotal` | integer | yes |
+
 ### GET `/ledger/payout-progress/batches`
 
 `GET /ledger/payout-progress/batches` lists the [batches of the payouts](flow-states.md#batches-of-the-payouts) and the [drafts](flow-states.md#the-draft-of-a-batch) that are not made yet, the newest first, with how far each is. The Payout batches page of the admin console reads it. Every staff role may, the gateway checks the role, and the list is empty before the first batch. A draft that was dropped leaves the list once its payments are released.
@@ -3915,6 +3962,43 @@ Request body: `object`
 | `currency` | `string` |
 | `payments` | `integer` |
 | `amount` | `integer` |
+
+### POST `/ledger/payout-limits/merchants/{merchantId}`
+
+`POST /ledger/payout-limits/merchants/{merchantId}` changes the largest batch of one merchant for one staff member, without a stop of the payouts, decision [0335](decisions/0335-one-person-changes-the-largest-batch-of-one-merchant-up-to-an-amount-two-people-set.md). Only payment-service calls it, the gateway does not route it, and any other caller is answered 403. It takes `{"commandKey":"<key>","maximum":<won>,"expectedMaximum":<won or null>,"staff":"<staff member>","reasonCode":"<code>","reason":"<reason>","reference":"<reference>"}`, or `"toDefault":true` in place of `maximum` to delete the own limit. A body with both, with neither, with a `maximum` that is not a whole number from 1 to 100,000,000,000 or with an `expectedMaximum` that is not null or a whole number answers 400 `INVALID_PAYOUT_LIMIT`. `expectedMaximum` is the `own` the caller read with [`GET /ledger/payout-limits/merchants/{merchantId}`](#get-ledgerpayout-limitsmerchantsmerchantid), null when the merchant had none. `staff`, `reasonCode` and `reason` are required as for [`POST /ledger/payout-blocks`](#post-ledgerpayout-blocks). It does not ask whether the merchant exists, which is for payment-service to check.
+
+The change answers 409 and changes nothing with `PAYOUT_LIMIT_CHANGED_MEANWHILE` when the own limit is no longer `expectedMaximum`, `PAYOUT_LIMIT_NOT_CHANGED` when the merchant already has the limit, `PAYOUT_LIMIT_ABOVE_ONE_PERSON` when `maximum` is above the most one person may set, and `PAYOUT_LIMIT_ABOVE_THE_TOTAL` when it is above a total limit, in this order. `toDefault` is refused by the first two only. The same `commandKey` with the same content answers what the first answered and changes nothing, also after a later change, and another content under the key answers 409 `COMMAND_KEY_REUSED`. A change that is not given its locks within five seconds answers 503 `PAYOUT_LIMIT_NOT_COMMITTED` and kept nothing, so the same body is sent again. The limit and the row of the change are written in one transaction. A grant of the merchant that runs beside the change is judged by the limit before it or by the one after it.
+
+Request body: `object`
+
+| Field | Type |
+| --- | --- |
+| `commandKey` | `string` |
+| `expectedMaximum` | `integer` |
+| `maximum` | `integer` |
+| `reason` | `string` |
+| `reasonCode` | `string` |
+| `reference` | `string` |
+| `staff` | `string` |
+| `toDefault` | `boolean` |
+
+Response body: `object`
+
+| Field | Type | Required |
+| --- | --- | --- |
+| `by` | ONE_PERSON | yes |
+| `changeNumber` | integer | yes |
+| `commandKey` | string | yes |
+| `merchantId` | string | yes |
+| `currency` | string | yes |
+| `ownBefore` | integer | no |
+| `ownAfter` | integer | no |
+| `defaultThen` | integer | yes |
+| `staff` | string | yes |
+| `reasonCode` | string | yes |
+| `reason` | string | yes |
+| `reference` | string | no |
+| `changedAt` | string | yes |
 
 ### POST `/ledger/payout-progress/batches/{batchId}/hold-release`
 
@@ -6293,6 +6377,44 @@ Response body: `text/csv`, UTF-8 with a byte order mark, one header line and one
 
 `merchantId`, `balance`, `owed`, `receivable`, `negativeSince`, `overdue`
 
+### GET `/settlement/payout-limits`
+
+`GET /settlement/payout-limits?merchantId=<member number>` answers the largest batch of one merchant, what bounds a change of it and what its payout waits for now. The gateway routes it on the settlement site in the view `payout-limits`, to `settlement-viewer` and above in the groups `finance` and `risk`. The fields up to `smallerTotal` are those of [`GET /ledger/payout-limits/merchants/{merchantId}`](#get-ledgerpayout-limitsmerchantsmerchantid). `wait` is the entry of the merchant in [`GET /payment/payout-progress/waits`](#get-paymentpayout-progresswaits), whatever its [reason](runbooks/payouts-by-batch.md#why-a-merchant-waits), and null when there is none: `amount` is what the merchant was owed when the last run looked at `notedAt`, so a raise is not seen in it before the next run. `stuck` is false for `BATCH_BEING_MADE` alone, the one reason that is no hindrance.
+
+No `merchantId`, two of them or one that is not a member number answers 400 `INVALID_MERCHANT_ID`, and a member that is no merchant 404 `MERCHANT_NOT_FOUND`, both without a call to money-service. When money-service does not answer the limits in a form that is read, the answer is 503 `PAYOUT_LIMITS_NOT_READ`. Below `settlement-manager` the answer shows `merchantId` masked, like every answer of the settlement site.
+
+Request body: none
+
+Response body: `object`
+
+| Field | Type | Required |
+| --- | --- | --- |
+| `merchantId` | string | yes |
+| `currency` | string | yes |
+| `applied` | integer | yes |
+| `own` | integer | no |
+| `default` | integer | yes |
+| `largestByOnePerson` | integer | yes |
+| `smallerTotal` | integer | yes |
+| `wait.reason` | string | no |
+| `wait.amount` | integer | no |
+| `wait.since` | string | no |
+| `wait.notedAt` | string | no |
+| `wait.stuck` | boolean | no |
+
+### GET `/settlement/payout-limits/changes`
+
+`GET /settlement/payout-limits/changes` lists the changes of the largest batch of the merchants, the newest first, in the view `payout-limits` and to the same staff as [`GET /settlement/payout-limits`](#get-settlementpayout-limits). `merchantId`, `size` and `before` go to [`GET /ledger/payout-limits/changes`](#get-ledgerpayout-limitschanges) as they were sent, and `changes` and `nextBefore` are its answer. A `merchantId` that is not a member number answers 400 `INVALID_MERCHANT_ID` and a bad page 400 `INVALID_PAGE`, both without a call to money-service. When money-service does not answer in a form that is read, the answer is 503 `PAYOUT_LIMITS_NOT_READ`.
+
+Request body: none
+
+Response body: `object`
+
+| Field | Type | Required |
+| --- | --- | --- |
+| `changes` | array of changes | yes |
+| `nextBefore` | string | no |
+
 ### GET `/settlement/payout-stop`
 
 `GET /settlement/payout-stop` returns what keeps new payouts from starting, read from [`GET /ledger/payout-control`](#get-ledgerpayout-control). `stopped` is true when a block of every payout is open, and the other fields are those of that block, the one of staff first, with `blockId`. `stopId` and the five fields of a lift are always null. `control` holds what was read, `incarnation`, `revision`, when the evidence of the ledger was read and the age it may have, and every open block, also those of one merchant. When money-service did not answer, answered in a form that is not read, does not enforce the control or holds another incarnation than the one activated, or while this service adopted no control, see [the states](flow-states.md#settlement-and-payout), `control.read` is false, `stopped` is true and `newPayoutsStart` is false, and no payout starts. `newPayoutsStart` is true only when money-service would take a new payout entry by what was read: the control was read, no block of every payout is open, no scheduled reconciliation is past its deadline, `control.runsPastTheirDeadline`, and the evidence is not older than it may be. Otherwise `newPayoutsHeldBy` names the first of them that holds, `CONTROL_NOT_READ`, `BLOCK`, `RUN_PAST_ITS_DEADLINE` or `EVIDENCE_TOO_OLD`. It is a reading for the page: money-service decides on each payout entry.
@@ -7514,6 +7636,29 @@ Response body: `object`
 | `outcome` | `one of ADOPTED, ADOPTED_BEFORE` |
 | `revision` | `int64` |
 | `to` | `string` |
+
+### POST `/settlement/payout-limits`
+
+`POST /settlement/payout-limits` changes the largest batch of one merchant for the staff member who is signed in, without a stop of the payouts, decision [0335](decisions/0335-one-person-changes-the-largest-batch-of-one-merchant-up-to-an-amount-two-people-set.md). The gateway routes it on the settlement site in the view `payout-limits`, to `settlement-manager` and above in the groups `finance` and `risk`. Only a person changes a limit: a service inside the network, which most routes of the settlement site answer, is answered 403 `STAFF_NOT_NAMED`, and a request that names nobody 403 `SERVICE_NOT_NAMED`. The change is kept under the name the gateway writes into `X-JayPay-Staff`. A `staff` in the body is not read.
+
+The body has the fields of [`POST /ledger/payout-limits/merchants/{merchantId}`](#post-ledgerpayout-limitsmerchantsmerchantid) without `staff` and with `merchantId`: either `maximum` or `"toDefault":true`, and as `expectedMaximum` the `own` that [`GET /settlement/payout-limits`](#get-settlementpayout-limits) answered. `commandKey` is one for each change a staff member means. payment-service answers 400 `INVALID_MERCHANT_ID`, `INVALID_COMMAND_KEY`, `INVALID_PAYOUT_LIMIT`, `REVIEW_REASON_REQUIRED` or `REVIEW_REASON_CODE_UNKNOWN` for a body it cannot read as a change, and 404 `MERCHANT_NOT_FOUND` for a member that is no merchant, before it calls money-service.
+
+A 400, 403, 409 or 503 of money-service that has a code is answered with the same status, `error` and `message`, and nothing changed. When money-service does not answer, or answers anything else, the limit may have changed, and the answer is 503 `PAYOUT_LIMIT_NOT_CONFIRMED`. payment-service does not send the change again. The same request is sent again under the same `commandKey`: a change that was made answers what was kept, and one that was not is judged then.
+
+Request body: `object`
+
+| Field | Type |
+| --- | --- |
+| `commandKey` | `string` |
+| `expectedMaximum` | `integer` |
+| `maximum` | `integer` |
+| `merchantId` | `string` |
+| `reason` | `string` |
+| `reasonCode` | `one of SYSTEM_FAULT, CONFIRMED_WITH_THE_OTHER_SIDE, CUSTOMER_REQUEST, OTHER` |
+| `reference` | `string` |
+| `toDefault` | `boolean` |
+
+Response body: the fields of the answer of [`POST /ledger/payout-limits/merchants/{merchantId}`](#post-ledgerpayout-limitsmerchantsmerchantid).
 
 ### POST `/settlement/payout-stop`
 

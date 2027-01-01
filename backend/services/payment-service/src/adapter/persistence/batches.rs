@@ -6,13 +6,14 @@ use time::{Date, OffsetDateTime};
 
 use super::{PgStore, failed, member, payment, unreadable};
 use crate::{
-    application::{PayoutBatches, StoreFailed},
+    application::{PayoutBatches, PayoutStanding, PayoutStandings, StoreFailed},
     domain::{
         MembershipId, Payment, StartedPayout,
         payout_batch::{
             BatchFollowed, BatchKept, BatchOutcome, BatchStage, BatchWait, MerchantDue,
             PageSettled, PayoutBatch, QuotedForBatch,
         },
+        payout_limit::PayoutWait,
     },
 };
 
@@ -772,5 +773,36 @@ impl PayoutBatches for PgStore {
         .fetch_one(self.database.pool())
         .await
         .map_err(failed)
+    }
+}
+
+impl PayoutStandings for PgStore {
+    async fn payout_standing(
+        &self,
+        merchant: &MembershipId,
+    ) -> Result<PayoutStanding, StoreFailed> {
+        let Some(row) = self
+            .row(
+                sqlx::query(
+                    "SELECT wait.reason, wait.since, wait.amount, wait.noted_at \
+                     FROM merchant JOIN merchant_admission USING (merchant_id) \
+                     LEFT JOIN payout_batch_wait wait USING (merchant_id) \
+                     WHERE merchant_id = $1",
+                )
+                .bind(merchant.number()),
+            )
+            .await?
+        else {
+            return Ok(PayoutStanding::NoMerchant);
+        };
+        let Some(reason) = row.try_get("reason").map_err(failed)? else {
+            return Ok(PayoutStanding::WaitsForNothing);
+        };
+        Ok(PayoutStanding::Waits(PayoutWait {
+            reason,
+            since: row.try_get("since").map_err(failed)?,
+            amount: row.try_get("amount").map_err(failed)?,
+            noted_at: row.try_get("noted_at").map_err(failed)?,
+        }))
     }
 }

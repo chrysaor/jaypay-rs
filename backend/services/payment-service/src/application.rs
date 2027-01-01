@@ -8,6 +8,7 @@ mod batches;
 mod exports;
 mod ledger_answers;
 mod payout_control;
+mod payout_limits;
 mod reconciliation;
 mod settlement;
 mod webhooks;
@@ -17,6 +18,9 @@ pub use adoption::{
 };
 pub use batches::{HeldRun, PayoutBatches};
 pub use exports::{ExportUseCases, Exports};
+pub use payout_limits::{
+    LimitRefused, PayoutLimitUseCases, PayoutLimits, PayoutStanding, PayoutStandings,
+};
 pub use settlement::{SettlementRules, SettlementService, SettlementUseCases};
 pub use webhooks::{
     AttemptResult, ClaimedDelivery, Encryption, EndpointActed, OutgoingWebhook, ResendActed,

@@ -1,6 +1,6 @@
 # Change the limits of the payouts
 
-A merchant is paid by batch, and no batch is granted without a total limit and a largest batch above zero. Both start at zero, on a new database and after an upgrade from 0.22.0. Two people change them in the database money, and only under a stop of every payout. Every amount above zero needs the approval of the owner in each environment, before the request. No page and no route changes a limit.
+A merchant is paid by batch, and no batch is granted without a total limit and a largest batch above zero. Both start at zero, on a new database and after an upgrade from 0.22.0. Two people change them in the database money, and only under a stop of every payout. Every amount above zero needs the approval of the owner in each environment, before the request. One person changes the largest batch of one merchant without a stop, up to the amount of the scope `ONE_PERSON`, see [one person changes the limit of a merchant](#one-person-changes-the-limit-of-a-merchant). No page changes a limit yet.
 
 In [the upgrade to 0.23.0](old-payouts-before-0-23-0.md#the-order-of-the-upgrade) this is the step after every service was replaced and before the stop is lifted. The migrations create no limit, no login and no access for an operator.
 
@@ -13,10 +13,12 @@ One request changes one scope.
 | `TOTAL` | null | The amount of all batches in a verification round, then the unresolved amount across rounds |
 | `DEFAULT` | null | The largest batch of a merchant without a value of its own |
 | `MERCHANT` | the merchant | The largest batch of this merchant. It replaces the default, also when it is smaller |
+| `ONE_PERSON` | null | The most that one person may set as the largest batch of a merchant |
 
 - A limit nobody approved is zero, and the owner has approved no figure above zero yet.
 - Both total amounts must be at least as large as the largest batch of every scope, or the request and the approval are refused, because such a batch could never leave. Raise the total first, and lower it last.
 - The largest batch of a merchant, `DEFAULT` or `MERCHANT`, cannot be above 100,000,000,000 won, what banking-service sends in one transfer. The request is refused. This is a technical bound and no approved limit, and the total limits have none.
+- `ONE_PERSON` starts at zero, and one person sets nothing while it is zero. It bounds what one person writes from then on and changes no limit that is stored: a merchant whose limit is above a lower `ONE_PERSON` keeps it. It cannot be above 100,000,000,000 won and has no other bound, so keep it at or below the totals.
 - A lower limit leaves an open batch with its grant. A batch without one is refused until it fits.
 - `payout_batch_wait` lists each merchant without a batch, with the reason, the start and the amount. A larger limit makes no batch by itself: the next request of the day does. `DRAFT_STOPPED` does not end with a limit, see [the check of a stopped batch](scheduled-jobs.md#check-a-stopped-batch-again). A batch is never split, so `OVER_THE_MAXIMUM` ends only with a larger limit, and the amount grows with each day. `TOO_MANY_PAYMENTS` says that more than 10,000 payments are ready. No limit and no action ends it yet, and the number grows with each sale. `HELD_BY_EVIDENCE` does not end with a limit, see [held batches](payouts-by-batch.md#held-batches).
 - The end of a batch frees its unresolved amount and keeps its amount of the round. A hold counts it as unresolved again, also above the limit, and other merchants then wait for the room.
@@ -35,6 +37,7 @@ The requester calls `public.request_payout_batch_limit` with a unique request ke
 ```sql
 SELECT public.request_payout_batch_limit($1, 'TOTAL', NULL, ARRAY[$2, $3]::bigint[], $4, $5);
 SELECT public.request_payout_batch_limit($1, 'DEFAULT', NULL, ARRAY[$2]::bigint[], $3, $4);
+SELECT public.request_payout_batch_limit($1, 'ONE_PERSON', NULL, ARRAY[$2]::bigint[], $3, $4);
 ```
 
 The reviewer reads the committed request in `public.payout_batch_limit_request` by its exact key. Check the requester, reference, reason, scope, merchant, `previous` and `limits`, incarnation, control revision, round and `base_version` against the authorization. Leave an incorrect request unapplied. Use a fresh key for a correction. Only after checking the stored values may the other person call `public.approve_payout_batch_limit` with that key. Save the committed receipt in the restricted change record.
@@ -42,6 +45,17 @@ The reviewer reads the committed request in `public.payout_batch_limit_request` 
 Have the total approved before the largest batch is requested. A request above the total is refused, and an approval changes the version, so a request made before it is stale.
 
 Approval writes the limit and one receipt together. It leaves reservations, unresolved usage, holds and the stop intact. A pending request has no effect.
+
+## One person changes the limit of a merchant
+
+money-service takes [a change of the largest batch of one merchant](../api-contract.md#post-ledgerpayout-limitsmerchantsmerchantid) from payment-service, for one staff member and without a stop. payment-service takes it from a settlement manager in the group `finance` or `risk` on [`POST /settlement/payout-limits`](../api-contract.md#post-settlementpayout-limits). No page sends it yet.
+
+- The new limit is at most `ONE_PERSON` and at most the smaller total. Back to the default is always taken. A limit above `ONE_PERSON` takes the two logins and the scope `MERCHANT`.
+- Each change is a row of `payout_merchant_limit_change` with the staff member, the reason and the limit before and after. [The list of the changes](../api-contract.md#get-ledgerpayout-limitschanges) shows them together with the approvals of the two logins for a merchant, the newest first.
+- A request of the two logins for a merchant is stale once one person changed that limit, because `previous` no longer fits. Make a new request.
+- A lower total is refused while a merchant has a limit above it, whoever set that limit. Lower the limit of the merchant first.
+- After 503 `PAYOUT_LIMIT_NOT_CONFIRMED` the limit may have changed. Send the same request again under the same `commandKey`, or look for that key in the list of the changes.
+- To stop what one person may do, have the two logins set `ONE_PERSON` to zero. The limits that are stored stay.
 
 ## The limits of payouts that were sent one by one
 
@@ -55,4 +69,4 @@ After a timeout or a lost commit answer, roll back any failed transaction. Retry
 
 Keep payouts stopped during rollback. The database administrator revokes temporary access, ends active operator sessions and reconciles committed receipts with the requests, limits and usage. Preserve both history tables and the migration. Use a new approved request to lower limits. Never delete a reservation or edit a round by hand. If the control incarnation changed, follow [control recovery](payout-control-incarnation.md) and keep the stop in place.
 
-See [the two logins](../decisions/archive/0.23.0/0244-two-logins-for-a-payout-limit.md), [the limits of a batch](../decisions/archive/0.23.0/0291-a-merchant-is-paid-once-a-banking-day-by-one-transfer-for-many-payments.md) and [the reservation tests](../testing.md#models).
+See [the two logins](../decisions/archive/0.23.0/0244-two-logins-for-a-payout-limit.md), [the change by one person](../decisions/0335-one-person-changes-the-largest-batch-of-one-merchant-up-to-an-amount-two-people-set.md), [the limits of a batch](../decisions/archive/0.23.0/0291-a-merchant-is-paid-once-a-banking-day-by-one-transfer-for-many-payments.md) and [the reservation tests](../testing.md#models).

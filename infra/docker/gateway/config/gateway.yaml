@@ -534,6 +534,12 @@ spec:
       name: settlement-merchant-reconciliation-operator
     - group: gateway.networking.k8s.io
       kind: HTTPRoute
+      name: settlement-payout-limits-manager
+    - group: gateway.networking.k8s.io
+      kind: HTTPRoute
+      name: settlement-payout-limits-viewer
+    - group: gateway.networking.k8s.io
+      kind: HTTPRoute
       name: settlement-payout-stop-admin
     - group: gateway.networking.k8s.io
       kind: HTTPRoute
@@ -1003,6 +1009,12 @@ spec:
     - group: gateway.networking.k8s.io
       kind: HTTPRoute
       name: settlement-merchant-reconciliation-operator
+    - group: gateway.networking.k8s.io
+      kind: HTTPRoute
+      name: settlement-payout-limits-manager
+    - group: gateway.networking.k8s.io
+      kind: HTTPRoute
+      name: settlement-payout-limits-viewer
     - group: gateway.networking.k8s.io
       kind: HTTPRoute
       name: settlement-payout-stop-admin
@@ -3405,6 +3417,70 @@ spec:
 apiVersion: gateway.networking.k8s.io/v1
 kind: HTTPRoute
 metadata:
+  name: settlement-payout-limits-manager
+  labels:
+    app.kubernetes.io/name: gateway
+    app.kubernetes.io/part-of: jaypay
+spec:
+  parentRefs:
+    -
+      name: gateway
+      sectionName: settlement
+  rules:
+    - matches:
+        - method: POST
+          path:
+            type: RegularExpression
+            value: /api/payment/settlement/payout-limits
+      filters:
+        - type: ExtensionRef
+          extensionRef:
+            group: gateway.envoyproxy.io
+            kind: HTTPRouteFilter
+            name: settlement-api-payment
+      backendRefs:
+        - group: gateway.envoyproxy.io
+          kind: Backend
+          name: payment-service
+
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: settlement-payout-limits-viewer
+  labels:
+    app.kubernetes.io/name: gateway
+    app.kubernetes.io/part-of: jaypay
+spec:
+  parentRefs:
+    -
+      name: gateway
+      sectionName: settlement
+  rules:
+    - matches:
+        - method: GET
+          path:
+            type: RegularExpression
+            value: /api/payment/settlement/payout-limits
+        - method: GET
+          path:
+            type: RegularExpression
+            value: /api/payment/settlement/payout-limits/changes
+      filters:
+        - type: ExtensionRef
+          extensionRef:
+            group: gateway.envoyproxy.io
+            kind: HTTPRouteFilter
+            name: settlement-api-payment
+      backendRefs:
+        - group: gateway.envoyproxy.io
+          kind: Backend
+          name: payment-service
+
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
   name: settlement-payout-stop-admin
   labels:
     app.kubernetes.io/name: gateway
@@ -4814,6 +4890,104 @@ spec:
                 values:
                   - finance
                   - merchant-operations
+                  - risk
+
+---
+apiVersion: gateway.envoyproxy.io/v1alpha1
+kind: SecurityPolicy
+metadata:
+  name: settlement-payout-limits-manager
+  labels:
+    app.kubernetes.io/name: gateway
+    app.kubernetes.io/part-of: jaypay
+spec:
+  targetRefs:
+    - group: gateway.networking.k8s.io
+      kind: HTTPRoute
+      name: settlement-payout-limits-manager
+  jwt:
+    providers:
+      - name: staff
+        issuer: http://localhost:8091/realms/staff
+        audiences:
+          - jaypay-settlement-site
+        remoteJWKS:
+          uri: http://keycloak:8080/realms/staff/protocol/openid-connect/certs
+        claimToHeaders:
+          - claim: preferred_username
+            header: X-JayPay-Staff
+          - claim: realm_access.roles
+            header: X-JayPay-Staff-Roles
+          - claim: groups
+            header: X-JayPay-Staff-Groups
+  authorization:
+    defaultAction: Deny
+    rules:
+      - name: settlement-manager-or-above-in-payout-limits
+        action: Allow
+        principal:
+          jwt:
+            provider: staff
+            claims:
+              - name: realm_access.roles
+                valueType: StringArray
+                values:
+                  - settlement-manager
+                  - settlement-admin
+              - name: groups
+                valueType: StringArray
+                values:
+                  - finance
+                  - risk
+
+---
+apiVersion: gateway.envoyproxy.io/v1alpha1
+kind: SecurityPolicy
+metadata:
+  name: settlement-payout-limits-viewer
+  labels:
+    app.kubernetes.io/name: gateway
+    app.kubernetes.io/part-of: jaypay
+spec:
+  targetRefs:
+    - group: gateway.networking.k8s.io
+      kind: HTTPRoute
+      name: settlement-payout-limits-viewer
+  jwt:
+    providers:
+      - name: staff
+        issuer: http://localhost:8091/realms/staff
+        audiences:
+          - jaypay-settlement-site
+        remoteJWKS:
+          uri: http://keycloak:8080/realms/staff/protocol/openid-connect/certs
+        claimToHeaders:
+          - claim: preferred_username
+            header: X-JayPay-Staff
+          - claim: realm_access.roles
+            header: X-JayPay-Staff-Roles
+          - claim: groups
+            header: X-JayPay-Staff-Groups
+  authorization:
+    defaultAction: Deny
+    rules:
+      - name: settlement-viewer-or-above-in-payout-limits
+        action: Allow
+        principal:
+          jwt:
+            provider: staff
+            claims:
+              - name: realm_access.roles
+                valueType: StringArray
+                values:
+                  - settlement-viewer
+                  - settlement-operator
+                  - settlement-manager
+                  - settlement-admin
+              - name: groups
+                valueType: StringArray
+                values:
+                  - finance
                   - risk
 
 ---

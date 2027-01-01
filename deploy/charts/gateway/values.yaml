@@ -323,6 +323,7 @@ settlementSite:
     merchant-reconciliation: [finance, merchant-operations, risk]
     reconciliation-schedule: [finance]
     payout-stop: [finance, risk]
+    payout-limits: [finance, risk]
     approvals: [finance, merchant-operations, risk]
     refunds: [finance, merchant-operations, risk]
     webhook-deliveries: [merchant-operations]
@@ -343,6 +344,9 @@ settlementSite:
     - { view: payout-stop, role: settlement-manager, service: payment, method: POST, path: /settlement/payout-stop/lift }
     - { view: payout-stop, role: settlement-admin, service: payment, method: GET, path: /settlement/payout-authority }
     - { view: payout-stop, role: settlement-admin, service: payment, method: POST, path: /settlement/payout-authority/adoption }
+    - { view: payout-limits, role: settlement-viewer, service: payment, method: GET, path: /settlement/payout-limits }
+    - { view: payout-limits, role: settlement-viewer, service: payment, method: GET, path: /settlement/payout-limits/changes }
+    - { view: payout-limits, role: settlement-manager, service: payment, method: POST, path: /settlement/payout-limits }
     - { view: approvals, role: settlement-operator, service: payment, method: GET, path: /settlement/approvals }
     - { view: approvals, role: settlement-manager, service: payment, method: POST, path: "/settlement/approvals/[0-9]+/approve" }
     - { view: approvals, role: settlement-manager, service: payment, method: POST, path: "/settlement/approvals/[0-9]+/approve-as-admin" }
