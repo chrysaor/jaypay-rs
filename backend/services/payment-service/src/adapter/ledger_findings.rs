@@ -8,7 +8,11 @@ use sqlx::{FromRow, PgPool, Row, postgres::PgRow};
 use time::OffsetDateTime;
 use tracing::info;
 
-use crate::domain::ledger_check::{self, LONGEST_LEDGER_EVIDENCE};
+use super::settlement_site::SettlementRole;
+use crate::domain::{
+    ledger_check::{self, LONGEST_LEDGER_EVIDENCE},
+    payout_doubt::PayoutsInDoubt,
+};
 
 const ACCEPT: &str = "ACCEPT";
 const WITHDRAW: &str = "WITHDRAW";
@@ -68,6 +72,18 @@ const COUNTED: &str = concat!(
     " AS state FROM ",
     with_the_last_action!(),
     " WHERE finding.cleared_at IS NULL AND finding.kind = ANY($1)) counted GROUP BY kind"
+);
+
+const PAYOUTS_IN_DOUBT: &str = concat!(
+    "SELECT named.merchant, min(finding.finding_id) FROM ",
+    with_the_last_action!(),
+    " LEFT JOIN payment ON payment.payment_id = finding.payment_id \
+     LEFT JOIN LATERAL (SELECT side.merchant \
+         FROM (VALUES (payment.franchise_id), (finding.ledger_merchant)) side (merchant) \
+         WHERE side.merchant IS NOT NULL) named ON true \
+     WHERE finding.cleared_at IS NULL AND finding.kind = ANY($1) AND ",
+    state!(),
+    " = 'OPEN' GROUP BY named.merchant"
 );
 
 const HOLD: &str = "SELECT finding_id FROM payment_ledger_finding WHERE finding_id = $1 FOR UPDATE";
@@ -201,7 +217,16 @@ impl Finding {
             .any(|finding| finding.name() == self.kind)
     }
 
-    fn acceptable(&self, shown: &Sides) -> Result<(), Refused> {
+    fn stops_payouts(&self) -> bool {
+        ledger_check::Finding::OF_A_PAYOUT
+            .iter()
+            .any(|finding| finding.name() == self.kind)
+    }
+
+    fn acceptable(&self, shown: &Sides, role: Option<SettlementRole>) -> Result<(), Refused> {
+        if self.stops_payouts() && role < Some(SettlementRole::Manager) {
+            return Err(Refused::NeedsASettlementManager);
+        }
         if self.cleared_at.is_some() {
             return Err(Refused::Cleared);
         }
@@ -237,6 +262,7 @@ impl Finding {
 #[derive(Debug)]
 pub enum Refused {
     Unknown,
+    NeedsASettlementManager,
     Cleared,
     NoDifference,
     EvidenceCut,
@@ -333,6 +359,14 @@ pub async fn counted(pool: &PgPool) -> Result<Vec<Counted>, sqlx::Error> {
         .await
 }
 
+pub async fn payouts_in_doubt(pool: &PgPool) -> Result<PayoutsInDoubt, sqlx::Error> {
+    let named: Vec<(Option<i64>, i64)> = sqlx::query_as(PAYOUTS_IN_DOUBT)
+        .bind(ledger_check::Finding::OF_A_PAYOUT.map(ledger_check::Finding::name))
+        .fetch_all(pool)
+        .await?;
+    Ok(PayoutsInDoubt::of(named))
+}
+
 pub struct LedgerFindings {
     pool: PgPool,
 }
@@ -423,9 +457,10 @@ impl LedgerFindings {
         finding_id: i64,
         shown: &Sides,
         by: &StaffReason,
+        role: Option<SettlementRole>,
     ) -> Result<Finding, Refused> {
         self.act(finding_id, ACCEPT, Some(shown), by, |finding| {
-            finding.acceptable(shown)
+            finding.acceptable(shown, role)
         })
         .await
     }

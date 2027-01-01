@@ -1,8 +1,12 @@
 mod support;
 
-use payment_service::{domain::debit_request_id, failpoints::SETTLEMENT_BEFORE_RECORD};
+use payment_service::{
+    adapter::ledger_findings::payouts_in_doubt,
+    domain::{MembershipId, debit_request_id, payout_doubt::PayoutsInDoubt},
+    failpoints::SETTLEMENT_BEFORE_RECORD,
+};
 use serde_json::{Value, json};
-use sqlx::{Connection, PgConnection};
+use sqlx::{Connection, PgConnection, PgPool};
 use support::{
     Postgres,
     beside::{FEE, PRICE, Paid, REFUNDED},
@@ -11,6 +15,7 @@ use support::{
 
 const THE_RELEASE_BEFORE: i64 = 56;
 const THE_LAST_BEFORE_THE_OLD_PAYOUTS_ARE_KEPT: i64 = 82;
+const THE_LAST_BEFORE_THE_LEDGER_NAMES_A_MERCHANT: i64 = 90;
 const NONE: [i64; 0] = [];
 const PAID_OUT: i64 = PRICE - FEE;
 const OWED_AFTER_A_REFUND: i64 = REFUNDED - REFUNDED * FEE / PRICE;
@@ -254,11 +259,91 @@ async fn two_payouts_the_ledger_exchanged_are_both_found() {
         ledger
     );
     assert_ne!(payment_service, of_the_other);
+    let (one, other) = (
+        merchant_of(&stack, ids[0]).await,
+        merchant_of(&stack, ids[1]).await,
+    );
+    let in_doubt = in_doubt(&stack).await;
+    assert!(in_doubt.of_merchant(&one) && in_doubt.of_merchant(&other));
+    assert!(!in_doubt.of_every_merchant());
+    sqlx::query("DELETE FROM payment_ledger_finding WHERE payment_id = $1")
+        .bind(ids[1])
+        .execute(stack.pool())
+        .await
+        .unwrap();
+    let of_one_finding = self::in_doubt(&stack).await;
+    assert!(of_one_finding.of_merchant(&one) && of_one_finding.of_merchant(&other));
 
     stack.beside.faults.answers_are_right();
     let pass = stack.ended(&worker).await;
     assert_eq!(stack.open_payments().await, [], "{pass}");
     assert_eq!(waiting_for_their_payout(&stack).await, NONE);
+}
+
+async fn merchant_of(stack: &Stack, id: i64) -> MembershipId {
+    let merchant: i64 =
+        sqlx::query_scalar("SELECT franchise_id FROM payment WHERE payment_id = $1")
+            .bind(id)
+            .fetch_one(stack.pool())
+            .await
+            .unwrap();
+    MembershipId::parse(&merchant.to_string()).unwrap()
+}
+
+async fn in_doubt(stack: &Stack) -> PayoutsInDoubt {
+    payouts_in_doubt(stack.pool()).await.unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_finding_written_by_0_23_0_names_the_merchant_of_its_payment_and_one_without_a_payment_names_what_the_ledger_named()
+ {
+    let postgres = Postgres::start().await;
+    let mut connection = PgConnection::connect(&postgres.url).await.unwrap();
+    postgres
+        .migrations()
+        .run_to(THE_LAST_BEFORE_THE_LEDGER_NAMES_A_MERCHANT, &mut connection)
+        .await
+        .unwrap();
+    sqlx::raw_sql(
+        "INSERT INTO payment_ledger_pass (compare_from, compared_to, compare_until, ceiling_id, ceiling_read_at) \
+             VALUES (0, 0, 0, 0, now()); \
+         INSERT INTO payment_ledger_finding \
+             (payment_id, kind, first_pass_id, last_pass_id, payment_service, ledger, cleared_pass_id, cleared_at) \
+         SELECT named.id, named.kind, pass_id, pass_id, 'no payment', named.ledger, \
+             CASE WHEN named.cleared THEN pass_id END, CASE WHEN named.cleared THEN now() END \
+         FROM payment_ledger_pass, (VALUES \
+             (901, 'ENTRY_OF_A_PAYOUT_NOT_MADE', 'KEPT, merchant 41, owed 100, offset 0, sent 100', false), \
+             (902, 'PAYOUT_DIFFERS', 'KEPT, merchant 42, owed 100, offset 0, sent 100', true), \
+             (903, 'DEBIT_DIFFERS', 'KEPT, merchant 43, owed 100, offset 0, sent 100', false)) \
+             AS named (id, kind, ledger, cleared)",
+    )
+    .execute(&mut connection)
+    .await
+    .unwrap();
+
+    postgres.migrations().run(&mut connection).await.unwrap();
+
+    let named: Vec<(i64, Option<i64>)> = sqlx::query_as(
+        "SELECT payment_id, ledger_merchant FROM payment_ledger_finding ORDER BY payment_id",
+    )
+    .fetch_all(&mut connection)
+    .await
+    .unwrap();
+    assert_eq!(named, [(901, Some(41)), (902, None), (903, None)]);
+    let pool = PgPool::connect(&postgres.url).await.unwrap();
+    let only_41 = payouts_in_doubt(&pool).await.unwrap();
+    assert_eq!(only_41, PayoutsInDoubt::of([(Some(41), 1)]));
+
+    sqlx::raw_sql(
+        "INSERT INTO payment_ledger_finding \
+             (payment_id, kind, first_pass_id, last_pass_id, payment_service, ledger) \
+         SELECT 904, 'PAYOUT_DIFFERS', pass_id, pass_id, 'no payment', 'DISAGREES, ENTRY_DIFFERS, {}' \
+         FROM payment_ledger_pass",
+    )
+    .execute(&mut connection)
+    .await
+    .unwrap();
+    assert!(payouts_in_doubt(&pool).await.unwrap().of_every_merchant());
 }
 
 async fn the_ledger_keeps_the_fee(stack: &Stack, id: i64, fee: Option<i64>) {

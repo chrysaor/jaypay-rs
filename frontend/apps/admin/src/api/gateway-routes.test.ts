@@ -456,13 +456,14 @@ describe('the admin console routes of the gateway', () => {
     ])
   })
 
-  it('passes the roles of the staff member only on the steps on the checkpoint of the bank balance, whose role money-service checks again, and on the seed of the payout accounts, for which payment-service asks for settlement-admin', () => {
+  it('passes the roles of the staff member only on the steps on the checkpoint of the bank balance, whose role money-service checks again, on the seed of the payout accounts, for which payment-service asks for settlement-admin, and on the acceptance of a finding, for which it asks for settlement-manager when the finding is about a payout', () => {
     expect(routes().filter((route) => route.roles).map((route) => `${route.role} ${route.key}`)).toEqual([
       'operator POST /ledger/bank-balance/checkpoints/candidates/[0-9]+/approval',
       'admin POST /ledger/bank-balance/integrity-findings/events',
       'admin POST /ledger/bank-balance/checkpoints/repairs/[0-9]+/disposition',
       'admin POST /ledger/bank-balance/checkpoints/restart',
       'admin POST /ledger/bank-balance/coverage-obligations/[0-9]+/end',
+      'operator POST /payment/ledger-findings/[0-9]+/accept',
       'admin POST /payment/payout-accounts/seed',
     ])
   })

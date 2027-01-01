@@ -46,6 +46,7 @@ use crate::domain::{
     ScheduleChange, SessionId, SettlementHold, Statistics, StatisticsUnit, TimeZoneName,
     UnpaidOfReason, UnpaidPayment, UnpaidReason,
     payout_batch::{BatchAnswer, BatchAsked, BatchPage, MerchantDue, PayoutBatch},
+    payout_doubt::PayoutsInDoubt,
     webhook::WebhookPolicy,
 };
 
@@ -783,6 +784,25 @@ pub trait PayoutControl {
         seen: Option<&ControlSeen>,
         by: &Reason,
     ) -> impl Future<Output = Asked<ControlReceipt>> + Send;
+
+    fn stop_for_the_payment_check(
+        &self,
+        command_key: &str,
+        merchant: Option<i64>,
+        by: &Reason,
+    ) -> impl Future<Output = Asked<ControlReceipt>> + Send;
+
+    fn lift_for_the_payment_check(
+        &self,
+        command_key: &str,
+        block_id: i64,
+        seen: &ControlSeen,
+        by: &Reason,
+    ) -> impl Future<Output = Asked<ControlReceipt>> + Send;
+}
+
+pub trait PayoutFindings {
+    fn payouts_in_doubt(&self) -> impl Future<Output = Result<PayoutsInDoubt, StoreFailed>> + Send;
 }
 
 pub trait PayoutAuthority {

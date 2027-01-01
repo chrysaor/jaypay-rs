@@ -174,6 +174,7 @@ export const merchantUnpaidReasons: Words = {
 export const payoutStopCauses: Words = {
   EVIDENCE_GAP: 'The record of the ledger reads has a gap',
   LEDGER_DOES_NOT_RECONCILE: 'The ledger does not reconcile',
+  PAYMENT_CHECK: 'A payout differs from the ledger',
   STAFF: 'Stopped by a person',
   UNKNOWN: 'A cause this release does not know',
 }

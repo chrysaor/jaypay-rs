@@ -12,6 +12,7 @@
     "pollSeconds": { "type": "integer", "minimum": 10 },
     "chartRepoURL": { "type": "string", "pattern": "^(https://.+)?$" },
     "environmentRepoURL": { "type": "string", "pattern": "^((https://|ssh://|git@|file:///).+)?$" },
-    "environmentRevision": { "type": "string" }
+    "environmentRevision": { "type": "string" },
+    "policyOnly": { "type": "boolean" }
   }
 }

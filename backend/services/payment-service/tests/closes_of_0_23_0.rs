@@ -175,6 +175,50 @@ async fn a_retry_0_23_0_commits_while_the_upgrade_waits_for_it_is_not_overwritte
     assert_eq!(close_requested_at(&mut connection, payment.id).await, None);
 }
 
+#[tokio::test]
+async fn the_upgrade_holds_back_no_payment_but_the_one_it_fills() {
+    let postgres = Postgres::start().await;
+    let mut connection = old::migrated_to(&postgres, LAST_MIGRATION_BEFORE_THE_FILL).await;
+    let asked = waiting(&mut connection, "REQUESTED", &[Acted::Closed("STARTED")]).await;
+    let other = waiting(&mut connection, "REQUESTED", &[]).await;
+    let mut instance_of_0_23_0 = PgConnection::connect(&postgres.url).await.unwrap();
+    let mut held = instance_of_0_23_0.begin().await.unwrap();
+    sqlx::query("SELECT 1 FROM payment WHERE payment_id = $1 FOR UPDATE")
+        .bind(asked.id)
+        .execute(&mut *held)
+        .await
+        .unwrap();
+    let database = postgres.database().await;
+
+    let (upgraded, written) = tokio::join!(upgrade(&database), async {
+        while !sqlx::query_scalar::<_, bool>(WAITS_FOR_A_LOCK)
+            .fetch_one(&mut connection)
+            .await
+            .unwrap()
+        {
+            tokio::task::yield_now().await;
+        }
+        sqlx::query("SET lock_timeout = '500ms'")
+            .execute(&mut connection)
+            .await
+            .unwrap();
+        let changed =
+            sqlx::query("UPDATE payment SET request_price = request_price WHERE payment_id = $1")
+                .bind(other.id)
+                .execute(&mut connection)
+                .await;
+        held.commit().await.unwrap();
+        changed
+    });
+
+    upgraded.unwrap();
+    assert_eq!(written.unwrap().rows_affected(), 1);
+    assert_eq!(
+        close_requested_at(&mut connection, asked.id).await,
+        Some(asked.acted_at[0])
+    );
+}
+
 const PAID_BY_0_23_0: &str = "\
 UPDATE payment SET payment_status = 'PAID', close_requested_at = NULL, approved_at = now(), \
   public_id = NULL \

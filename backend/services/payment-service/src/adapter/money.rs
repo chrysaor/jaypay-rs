@@ -990,26 +990,72 @@ impl PayoutControl for MoneyService {
         merchant: Option<&MembershipId>,
         by: &Reason,
     ) -> Asked<ControlReceipt> {
-        let merchant_id = merchant.map(|merchant| merchant.number().to_string());
-        mapped(
-            self.control_asked::<ReceiptAnswer>(
-                Method::POST,
-                "/ledger/payout-blocks",
-                &[],
-                Some(&CommandSent {
-                    command_key,
-                    merchant_id: merchant_id.as_deref(),
-                    seen: None,
-                    by: ByStaff::of(by),
-                }),
-            )
-            .await,
-            |answer| answer.of(command_key),
-        )
+        let merchant = merchant.map(MembershipId::number);
+        self.stopped("/ledger/payout-blocks", command_key, merchant, by)
+            .await
     }
 
     async fn lift(
         &self,
+        command_key: &str,
+        block_id: i64,
+        seen: Option<&ControlSeen>,
+        by: &Reason,
+    ) -> Asked<ControlReceipt> {
+        let path = match seen {
+            Some(_) => "/ledger/payout-blocks/{blockId}/lift",
+            None => "/ledger/payout-blocks/{blockId}/lift-by-reconciliation",
+        };
+        self.lifted(path, command_key, block_id, seen, by).await
+    }
+
+    async fn stop_for_the_payment_check(
+        &self,
+        command_key: &str,
+        merchant: Option<i64>,
+        by: &Reason,
+    ) -> Asked<ControlReceipt> {
+        let path = "/ledger/payout-blocks/by-payment-check";
+        self.stopped(path, command_key, merchant, by).await
+    }
+
+    async fn lift_for_the_payment_check(
+        &self,
+        command_key: &str,
+        block_id: i64,
+        seen: &ControlSeen,
+        by: &Reason,
+    ) -> Asked<ControlReceipt> {
+        let path = "/ledger/payout-blocks/{blockId}/lift-by-payment-check";
+        self.lifted(path, command_key, block_id, Some(seen), by)
+            .await
+    }
+}
+
+impl MoneyService {
+    async fn stopped(
+        &self,
+        path: &'static str,
+        command_key: &str,
+        merchant: Option<i64>,
+        by: &Reason,
+    ) -> Asked<ControlReceipt> {
+        let merchant_id = merchant.map(|merchant| merchant.to_string());
+        let sent = CommandSent {
+            command_key,
+            merchant_id: merchant_id.as_deref(),
+            seen: None,
+            by: ByStaff::of(by),
+        };
+        let asked = self
+            .control_asked::<ReceiptAnswer>(Method::POST, path, &[], Some(&sent))
+            .await;
+        mapped(asked, |answer| answer.of(command_key))
+    }
+
+    async fn lifted(
+        &self,
+        path: &'static str,
         command_key: &str,
         block_id: i64,
         seen: Option<&ControlSeen>,
@@ -1025,26 +1071,9 @@ impl PayoutControl for MoneyService {
             }),
             by: ByStaff::of(by),
         };
-        let asked = match seen {
-            Some(_) => {
-                self.control_asked::<ReceiptAnswer>(
-                    Method::POST,
-                    "/ledger/payout-blocks/{blockId}/lift",
-                    &[&block],
-                    Some(&sent),
-                )
-                .await
-            }
-            None => {
-                self.control_asked::<ReceiptAnswer>(
-                    Method::POST,
-                    "/ledger/payout-blocks/{blockId}/lift-by-reconciliation",
-                    &[&block],
-                    Some(&sent),
-                )
-                .await
-            }
-        };
+        let asked = self
+            .control_asked::<ReceiptAnswer>(Method::POST, path, &[&block], Some(&sent))
+            .await;
         mapped(asked, |answer| answer.of(command_key))
     }
 }

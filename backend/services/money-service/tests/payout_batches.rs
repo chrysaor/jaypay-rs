@@ -8,6 +8,8 @@ mod closes;
 mod drafts;
 #[path = "payout_batches/evidence.rs"]
 mod evidence;
+#[path = "payout_batches/findings.rs"]
+mod findings;
 #[path = "payout_batches/grant_measured.rs"]
 mod grant_measured;
 #[path = "payout_batches/grants.rs"]
@@ -44,6 +46,8 @@ mod releases;
 mod rollback_to_0_22_0;
 #[path = "payout_batches/sent_again.rs"]
 mod sent_again;
+#[path = "payout_batches/stops_of_the_check.rs"]
+mod stops_of_the_check;
 mod support;
 
 use std::time::Duration;

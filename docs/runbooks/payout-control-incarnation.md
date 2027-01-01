@@ -50,6 +50,7 @@ SELECT merchant_number, block_id, cause, opened_at FROM payout_block_read ORDER 
 
 - Compare by `merchant_number` and not by `block_id`: a stop that is written again gets another `block_id`, and step 5 compares the merchants.
 - The table holds the blocks of one merchant only. A stop of every payout is not in it, so nothing here tells whether one was open before the incident. The stop of step 2 stands in its place, and the person who lifts it in step 6 decides with the change tickets whether it stays.
+- A merchant whose block has the cause `PAYMENT_CHECK` is written again as a stop of staff too, because step 5 asks for a block of each. The first run after the adoption opens the block of the check again while its finding is open, so lift the stop of staff then.
 - The table is as old as the last read of the control before the incident, up to one settlement run. A stop that was lifted after that read is still in it. Write it again all the same, and lift it after step 5 with the reason.
 - The first read of the control after the adoption writes the table again with the blocks of the new incarnation. The record of the adoption keeps the rows of before in `blocksReadBefore`, see step 5.
 

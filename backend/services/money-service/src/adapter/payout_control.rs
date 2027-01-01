@@ -30,6 +30,7 @@ const LOCK_NOT_GIVEN: &str = "55P03";
 pub const WAIT_OF_A_PAYOUT: Duration = Duration::from_secs(2);
 pub const WAIT_OF_A_COMMAND: Duration = Duration::from_secs(5);
 pub const STAFF: &str = "STAFF";
+const PAYMENT_CHECK: &str = "PAYMENT_CHECK";
 const LEDGER: &str = "LEDGER";
 const EVIDENCE_GAP: &str = "EVIDENCE_GAP";
 const CLOSED: &str = "CLOSED";
@@ -309,13 +310,44 @@ pub enum Commanded {
     NoControl,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OpenedBy {
+    Staff,
+    PaymentCheck,
+}
+
+impl OpenedBy {
+    fn cause(self) -> &'static str {
+        match self {
+            Self::Staff => STAFF,
+            Self::PaymentCheck => PAYMENT_CHECK,
+        }
+    }
+
+    fn in_the_fingerprint(self, mut command: serde_json::Value) -> String {
+        if self != Self::Staff {
+            command["cause"] = json!(self.cause());
+        }
+        command.to_string()
+    }
+
+    fn block_of_another_cause(self, block_id: i64) -> (Option<i64>, &'static str) {
+        match self {
+            Self::Staff => (Some(block_id), BLOCK_NOT_OF_STAFF),
+            Self::PaymentCheck => (None, BLOCK_NOT_FOUND),
+        }
+    }
+}
+
 pub struct Stop<'a> {
+    pub opened_by: OpenedBy,
     pub key: &'a str,
     pub merchant_id: Option<&'a str>,
     pub by: &'a StaffReason,
 }
 
 pub struct Lift<'a> {
+    pub opened_by: OpenedBy,
     pub key: &'a str,
     pub block_id: i64,
     pub seen: Control,
@@ -333,7 +365,9 @@ fn by(staff: &StaffReason) -> serde_json::Value {
 
 impl Stop<'_> {
     fn fingerprint(&self) -> String {
-        json!({ "operation": STOP, "merchantId": self.merchant_id, "by": by(self.by) }).to_string()
+        self.opened_by.in_the_fingerprint(
+            json!({ "operation": STOP, "merchantId": self.merchant_id, "by": by(self.by) }),
+        )
     }
 }
 
@@ -351,14 +385,13 @@ impl LedgerLift<'_> {
 
 impl Lift<'_> {
     fn fingerprint(&self) -> String {
-        json!({
+        self.opened_by.in_the_fingerprint(json!({
             "operation": LIFT,
             "blockId": self.block_id,
             "incarnation": self.seen.incarnation.to_string(),
             "revision": self.seen.revision,
             "by": by(self.by),
-        })
-        .to_string()
+        }))
     }
 }
 
@@ -484,7 +517,8 @@ pub async fn stop(
     if let Err(answer) = commanded_alone(connection, stop.key, &fingerprint).await? {
         return Ok(answer);
     }
-    let (block_id, outcome, at) = opened_or_observed(connection, STAFF, stop.merchant_id).await?;
+    let (block_id, outcome, at) =
+        opened_or_observed(connection, stop.opened_by.cause(), stop.merchant_id).await?;
     keep(
         connection,
         Kept {
@@ -599,7 +633,9 @@ pub async fn lift(
     let block = block_to_lift(connection, lift.block_id).await?;
     let refused = match block {
         None => Some((None, BLOCK_NOT_FOUND)),
-        Some((cause, _)) if cause != STAFF => Some((Some(lift.block_id), BLOCK_NOT_OF_STAFF)),
+        Some((cause, _)) if cause != lift.opened_by.cause() => {
+            Some(lift.opened_by.block_of_another_cause(lift.block_id))
+        }
         Some((_, false)) => Some((Some(lift.block_id), BLOCK_NOT_OPEN)),
         Some(_) if lift.seen != control => Some((Some(lift.block_id), STALE_EVIDENCE)),
         Some(_) => None,

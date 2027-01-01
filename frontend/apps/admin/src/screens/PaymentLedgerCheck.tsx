@@ -318,9 +318,14 @@ export function PaymentLedgerCheck() {
       <h1>Payment ledger check</h1>
       <p className="summary">
         Every hour a pass compares the new payments and refunds of payment-service with what the ledger keeps of them, looks for
-        the payment or the refund of each new entry of the journal, and looks again at what earlier passes left open. It stops and mends nothing. A
+        the payment or the refund of each new entry of the journal, and looks again at what earlier passes left open. It mends nothing. A
         difference stays until a later pass sees it mended, or until an operator accepts it as it is shown, with a reason and the
         evidence.
+      </p>
+      <p className="summary">
+        While a difference of a payout is open, the next settlement run stops the payouts of each merchant it names, or of every
+        merchant when it names none, so only an operator who is also a settlement manager accepts a difference of a payout. The run
+        after that lets the payouts go on. No other difference stops a payout.
       </p>
       {notices}
       <Passes />

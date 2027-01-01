@@ -1,7 +1,7 @@
 use std::time::Duration;
 
 use super::{
-    CustomerPayment,
+    CustomerPayment, MembershipId,
     ledger_check::{Evidence, Finding, Found, PaymentSeen, cut, same_to_the_ledger},
     payout_progress::{MissingProof, PayoutAmounts, PayoutProgress},
 };
@@ -294,6 +294,13 @@ impl PayoutKept {
 }
 
 impl PayoutTold {
+    pub fn merchant(&self) -> Option<i64> {
+        match self {
+            Self::Kept(kept) => MembershipId::parse(&kept.merchant).map(|named| named.number()),
+            Self::NotTold | Self::Nothing | Self::Disagrees(_) => None,
+        }
+    }
+
     fn evidence(&self, entries: Entries, fee: Option<i64>) -> String {
         cut(match self {
             Self::NotTold => "NOT TOLD".to_owned(),
