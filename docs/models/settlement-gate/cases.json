@@ -2600,5 +2600,86 @@
       "NoWaitForALostRecord"
     ],
     "expected": "WITNESS"
+  },
+  {
+    "case": "check_stop_safe",
+    "module": "CheckStop",
+    "constants": {
+      "Rule": "Chosen",
+      "Switches": 3,
+      "StaffActs": 2
+    },
+    "invariants": [
+      "TheNextRunMends",
+      "TheStopOfStaffStays",
+      "NoPaymentOfARunThatReadTheFinding"
+    ],
+    "expected": "PASS",
+    "distinct": 89726
+  },
+  {
+    "case": "check_stop_key_of_the_finding",
+    "module": "CheckStop",
+    "constants": {
+      "Rule": "FindingKey",
+      "Switches": 3,
+      "StaffActs": 2
+    },
+    "invariants": [
+      "TheNextRunMends"
+    ],
+    "expected": "FAIL"
+  },
+  {
+    "case": "check_stop_lifts_any_cause",
+    "module": "CheckStop",
+    "constants": {
+      "Rule": "AnyCause",
+      "Switches": 3,
+      "StaffActs": 2
+    },
+    "invariants": [
+      "TheStopOfStaffStays"
+    ],
+    "expected": "FAIL"
+  },
+  {
+    "case": "check_stop_without_the_finding",
+    "module": "CheckStop",
+    "constants": {
+      "Rule": "StopOnly",
+      "Switches": 3,
+      "StaffActs": 2
+    },
+    "invariants": [
+      "NoPaymentOfARunThatReadTheFinding"
+    ],
+    "expected": "FAIL"
+  },
+  {
+    "case": "check_stop_again",
+    "module": "CheckStop",
+    "constants": {
+      "Rule": "Chosen",
+      "Switches": 3,
+      "StaffActs": 2
+    },
+    "invariants": [
+      "NoSecondStop"
+    ],
+    "expected": "WITNESS"
+  },
+  {
+    "case": "check_stop_pays_after_a_lift",
+    "module": "CheckStop",
+    "constants": {
+      "Rule": "Chosen",
+      "Switches": 3,
+      "StaffActs": 2
+    },
+    "invariants": [
+      "NoPaymentAfterALift"
+    ],
+    "expected": "WITNESS"
   }
 ]
