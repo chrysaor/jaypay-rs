@@ -240,7 +240,9 @@ class AClusterThatExists(unittest.TestCase):
         result, calls = self.handed_over()
 
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertNotIn("external-secrets", calls)
+        self.assertIn("get crd externalsecrets.external-secrets.io", calls)
+        self.assertNotIn("--filename build/charts/external-secrets/cluster.yaml", calls)
+        self.assertNotIn("--namespace external-secrets ", calls)
 
     def test_every_call_names_the_context_and_nothing_starts_a_cluster_or_loads_an_image(self):
         result, calls = self.handed_over()
