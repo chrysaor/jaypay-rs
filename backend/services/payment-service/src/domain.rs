@@ -1722,6 +1722,17 @@ pub struct ClosedReview {
     pub debit: DebitVoiding,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PaidDespiteClose {
+    pub payment: Payment,
+    pub close_requested_at: OffsetDateTime,
+    pub refunded: i64,
+    pub refund_open: bool,
+    pub closed_by: Option<String>,
+    pub close_reason: Option<String>,
+    pub close_reference: Option<String>,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Membership {
     pub valid: bool,

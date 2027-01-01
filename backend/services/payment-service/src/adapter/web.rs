@@ -35,11 +35,11 @@ use crate::{
         BySender, CLOSE_NOT_FINISHED, ChangedBy, Checkout, CloseOutcome, Confirmation, Currency,
         DEBIT_NOT_CONFIRMED, FeeRate, IssuedKey, KeyChange, Listed, MembershipId, Merchant,
         MerchantPayout, MerchantReconciliation, MerchantStanding, MerchantStatus, NewPayment,
-        NewSession, OrderId, Page, Payment, PaymentMethod, PaymentStatus, Payout, PayoutMark,
-        PayoutPage, PayoutStatus, PayoutsListed, Period, Price, Reason, ReasonCode, ReceivedFilter,
-        ReceivedPayment, ReconcileEvery, ReconcileSchedule, RecordedChange, Refusal,
-        RepresentativeName, RequestId, ReturnUrl, Sales, ScheduleChange, SessionId, StoredMismatch,
-        UnpaidPayment, UnpaidReason,
+        NewSession, OrderId, Page, PaidDespiteClose, Payment, PaymentMethod, PaymentStatus, Payout,
+        PayoutMark, PayoutPage, PayoutStatus, PayoutsListed, Period, Price, Reason, ReasonCode,
+        ReceivedFilter, ReceivedPayment, ReconcileEvery, ReconcileSchedule, RecordedChange,
+        Refusal, RepresentativeName, RequestId, ReturnUrl, Sales, ScheduleChange, SessionId,
+        StoredMismatch, UnpaidPayment, UnpaidReason,
     },
     domain::{
         ApprovalDecision, KeyHolder, KeyScope, LONGEST_REFUND_REFERENCE, RefundControlChange,
@@ -170,6 +170,14 @@ pub fn routes<S: PaymentUseCases, P: SettlementUseCases>(
         )
         .route("/payment/normal-status", get(payable::<S, P>))
         .route("/payment/reviews", get(reviews::<S>))
+        .route(
+            "/payment/reviews/paid-despite-close",
+            get(paid_despite_close::<S>),
+        )
+        .route(
+            "/payment/reviews/{paymentId}/acknowledge-paid-despite-close",
+            post(acknowledge_paid_despite_close::<S>),
+        )
         .route(
             "/payment/reviews/{paymentId}/retry",
             post(retry_review::<S>),
@@ -1365,6 +1373,132 @@ async fn close_review<S: PaymentUseCases>(
         }
         .answer(StatusCode::SERVICE_UNAVAILABLE),
         Err(ReviewRefused::StoreFailed) => {
+            default_error(StatusCode::INTERNAL_SERVER_ERROR, uri.path())
+        }
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct PaidDespiteCloseDetail<'a> {
+    payment_id: i64,
+    public_id: Option<String>,
+    request_id: &'a str,
+    request_membership_id: &'a str,
+    franchise_id: &'a str,
+    amount: i64,
+    state: &'static str,
+    close_requested_at: String,
+    paid_at: String,
+    refunded_amount: i64,
+    refund_open: bool,
+    closed_by: Option<&'a str>,
+    close_reason: Option<&'a str>,
+    close_reference: Option<&'a str>,
+}
+
+impl<'a> From<&'a PaidDespiteClose> for PaidDespiteCloseDetail<'a> {
+    fn from(listed: &'a PaidDespiteClose) -> Self {
+        let payment = &listed.payment;
+        Self {
+            payment_id: payment.id,
+            public_id: payment.public_id.map(|id| id.to_string()),
+            request_id: payment.request.request_id.as_str(),
+            request_membership_id: payment.request.payer.as_str(),
+            franchise_id: payment.request.merchant.as_str(),
+            amount: payment.request.price.amount(),
+            state: payment.status.as_str(),
+            close_requested_at: jaypay_common::instant::text(listed.close_requested_at),
+            paid_at: instant(&payment.paid_at()),
+            refunded_amount: listed.refunded,
+            refund_open: listed.refund_open,
+            closed_by: listed.closed_by.as_deref(),
+            close_reason: listed.close_reason.as_deref(),
+            close_reference: listed.close_reference.as_deref(),
+        }
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct PaidDespiteCloseQueue<'a> {
+    payments: Vec<PaidDespiteCloseDetail<'a>>,
+    next_after: Option<String>,
+    total: i64,
+}
+
+async fn paid_despite_close<S: PaymentUseCases>(
+    State(web): State<Arc<Web<S>>>,
+    uri: Uri,
+    Query(pairs): Query<Vec<(String, String)>>,
+) -> Response {
+    let page = match QueuePage::asked(&pairs) {
+        Ok(page) => page,
+        Err(refused) => return *refused,
+    };
+    let after = page.after.map(|mark| (mark.since, mark.id));
+    match web
+        .payments
+        .paid_despite_close_page(after, page.one_more())
+        .await
+    {
+        Ok((found, total)) => {
+            let queued = page.cut(found, |listed| Mark {
+                since: listed.close_requested_at,
+                id: listed.payment.id,
+            });
+            Json(PaidDespiteCloseQueue {
+                payments: queued
+                    .items
+                    .iter()
+                    .map(PaidDespiteCloseDetail::from)
+                    .collect(),
+                next_after: queued.next_after,
+                total,
+            })
+            .into_response()
+        }
+        Err(_) => default_error(StatusCode::INTERNAL_SERVER_ERROR, uri.path()),
+    }
+}
+
+async fn acknowledge_paid_despite_close<S: PaymentUseCases>(
+    State(web): State<Arc<Web<S>>>,
+    Path(payment_id): Path<String>,
+    uri: Uri,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let fields: ReasonSent = match read(&headers, &body) {
+        Ok(fields) => fields,
+        Err(refused) => return refused.answer(uri.path()),
+    };
+    let reason = match review_reason(&fields, &headers) {
+        Ok(reason) => reason,
+        Err(refused) => return *refused,
+    };
+    if reason.reference.is_none() {
+        return Answer {
+            error: "REVIEW_REFERENCE_REQUIRED",
+            message: "Send the reference of the evidence, 1 to 200 characters.",
+        }
+        .answer(StatusCode::BAD_REQUEST);
+    }
+    let not_in_review = Answer {
+        error: "NOT_IN_REVIEW",
+        message: "No payment with this id was paid despite a close and still waits for a staff member, so nothing changed.",
+    };
+    let Ok(id) = payment_id.parse::<i64>() else {
+        return not_in_review.answer(StatusCode::CONFLICT);
+    };
+    match web
+        .payments
+        .acknowledge_paid_despite_close(id, reason)
+        .await
+    {
+        Ok(payment) => Json(web.detail(&payment)).into_response(),
+        Err(ReviewRefused::NotInReview) => not_in_review.answer(StatusCode::CONFLICT),
+        Err(ReviewRefused::StoreFailed | ReviewRefused::VoidNotConfirmed) => {
             default_error(StatusCode::INTERNAL_SERVER_ERROR, uri.path())
         }
     }

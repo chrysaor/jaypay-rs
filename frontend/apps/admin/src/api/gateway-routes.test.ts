@@ -208,6 +208,9 @@ const screenCalls: Record<string, () => Promise<unknown>> = {
     paymentReview.retryPaymentReview({ paymentId: 41, reasonCode: 'OTHER', reason: 'Checked', reference: '' }),
   closePaymentReview: () =>
     paymentReview.closePaymentReview({ paymentId: 41, reasonCode: 'OTHER', reason: 'Checked', reference: '' }),
+  findPaidDespiteClose: () => paymentReview.findPaidDespiteClose(null),
+  acknowledgePaidDespiteClose: () =>
+    paymentReview.acknowledgePaidDespiteClose({ paymentId: 41, reasonCode: 'OTHER', reason: 'Checked', reference: 'CASE-1' }),
   findParkedRecords: async () => {
     for (const place of ['money-query', 'event-flow'] as const) await parked.findParkedRecords(place, null).catch(() => undefined)
   },
@@ -434,6 +437,7 @@ describe('the admin console routes of the gateway', () => {
       'operator POST /money/query/jobs/[a-z-]+/run-now',
       'operator POST /payment/reviews/[0-9]+/retry',
       'operator POST /payment/reviews/[0-9]+/close',
+      'operator POST /payment/reviews/[0-9]+/acknowledge-paid-despite-close',
       'operator POST /payment/ledger-findings/[0-9]+/accept',
       'operator POST /payment/ledger-findings/[0-9]+/withdraw',
       'admin POST /payment/jobs/[a-z-]+/pause',

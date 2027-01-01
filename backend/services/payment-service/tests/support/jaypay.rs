@@ -37,6 +37,7 @@ pub struct Ledger {
     pub debits_not_postable: HashSet<String>,
     pub debits_applied_then_not_postable: HashSet<String>,
     pub lose_next_debit_answer: HashSet<String>,
+    pub lose_next_void_answer: HashSet<String>,
     pub money_results: HashMap<String, String>,
     pub money_calls: Vec<String>,
     pub void_calls: Vec<String>,
@@ -812,6 +813,9 @@ async fn void_decrease(State(jaypay): State<JayPay>, body: Bytes) -> Response {
             ledger.money_results.insert(request_id.clone(), voided.clone());
             voided
         });
+        if ledger.lose_next_void_answer.remove(&member) {
+            return respond(503, "{}");
+        }
         let outcome = match read(&Bytes::from(stored))["moneyChangingResultStatus"].as_i64() {
             Some(1) => "APPLIED",
             Some(2) => "FAILED",

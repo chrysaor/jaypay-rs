@@ -187,8 +187,8 @@ pub const FEE_RATE_BASIS_POINTS: i64 = 300;
 pub const SWEEPS_GIVEN_UP: &str = "jaypay_payment_sweeps_given_up";
 pub const SWEEPS_GIVEN_UP_HELP: &str =
     "Unfinished payments that the sweep tried as often as it may and no longer tries";
-pub const CLOSE_RULES_DISAGREE: &str = "jaypay_payment_close_rules_disagree";
-pub const CLOSE_RULES_DISAGREE_HELP: &str = "Payments in review whose last RETRY or CLOSE of review_action and close_requested_at disagree on whether a close is pending";
+pub const PAID_DESPITE_CLOSE: &str = "jaypay_payment_paid_despite_close";
+pub const PAID_DESPITE_CLOSE_HELP: &str = "Payments that were paid although a staff member had started to close them, and that nobody refunded in full or acknowledged";
 pub const SWEEP_EVERY: Duration = Duration::from_secs(30);
 pub const APPROVAL_WAITS_AT_MOST_SECONDS: u32 = 7 * 24 * 60 * 60;
 pub const WATCH_UNPAID_EVERY: Duration = Duration::from_secs(30);
@@ -784,9 +784,9 @@ pub async fn sweep_once(payments: &Payments, given_up: &Gauge) {
     }
 }
 
-pub async fn watch_close_rules(payments: &Payments, disagree: &Gauge) {
-    if let Ok(count) = payments.close_rules_disagree().await {
-        disagree.set(count);
+pub async fn watch_paid_despite_close(payments: &Payments, paid: &Gauge) {
+    if let Ok(count) = payments.paid_despite_close().await {
+        paid.set(count);
     }
 }
 
@@ -908,13 +908,13 @@ pub fn run_in_background(
 ) {
     let workers = Workers::new(metrics);
     let given_up = metrics.gauge(SWEEPS_GIVEN_UP, SWEEPS_GIVEN_UP_HELP);
-    let disagree = metrics.gauge(CLOSE_RULES_DISAGREE, CLOSE_RULES_DISAGREE_HELP);
+    let paid_despite_close = metrics.gauge(PAID_DESPITE_CLOSE, PAID_DESPITE_CLOSE_HELP);
     let sweeping = payments.clone();
     workers.start("sweep", background.restart_after, move || {
         sweep_every(
             sweeping.clone(),
             given_up.clone(),
-            disagree.clone(),
+            paid_despite_close.clone(),
             background.sweep_every,
         )
     });
@@ -946,10 +946,15 @@ pub fn run_in_background(
     });
 }
 
-async fn sweep_every(payments: Arc<Payments>, given_up: Gauge, disagree: Gauge, every: Duration) {
+async fn sweep_every(
+    payments: Arc<Payments>,
+    given_up: Gauge,
+    paid_despite_close: Gauge,
+    every: Duration,
+) {
     loop {
         sweep_once(&payments, &given_up).await;
-        watch_close_rules(&payments, &disagree).await;
+        watch_paid_despite_close(&payments, &paid_despite_close).await;
         sleep(every).await;
     }
 }
