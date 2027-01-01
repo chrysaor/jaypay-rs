@@ -20,7 +20,7 @@ use prometheus_client::{
 };
 use sqlx::{
     Connection, PgConnection, PgPool, Postgres, Transaction,
-    migrate::{MigrateError, Migrator},
+    migrate::{Migrate, MigrateError, Migrator},
     pool::PoolConnection,
     postgres::{PgConnectOptions, PgPoolOptions},
 };
@@ -35,6 +35,76 @@ use crate::{
     metrics::Metrics,
     work,
 };
+
+#[derive(Debug)]
+pub enum NotMigrated {
+    OlderThan { since: i64, newest: i64 },
+    Failed(MigrateError),
+}
+
+impl std::fmt::Display for NotMigrated {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::OlderThan { since, newest } => write!(
+                f,
+                "the database holds migrations up to {newest} and not migration {since}"
+            ),
+            Self::Failed(failed) => failed.fmt(f),
+        }
+    }
+}
+
+impl Error for NotMigrated {
+    fn source(&self) -> Option<&(dyn Error + 'static)> {
+        match self {
+            Self::OlderThan { .. } => None,
+            Self::Failed(failed) => Some(failed),
+        }
+    }
+}
+
+impl From<MigrateError> for NotMigrated {
+    fn from(failed: MigrateError) -> Self {
+        Self::Failed(failed)
+    }
+}
+
+async fn older_than(
+    connection: &mut PgConnection,
+    migrator: &Migrator,
+    since: i64,
+) -> Result<Option<i64>, MigrateError> {
+    waits_without_a_limit(connection).await?;
+    connection.lock().await?;
+    connection
+        .ensure_migrations_table(&migrator.table_name)
+        .await?;
+    let applied = connection
+        .list_applied_migrations(&migrator.table_name)
+        .await?;
+    if applied.iter().any(|migration| migration.version == since) {
+        return Ok(None);
+    }
+    Ok(applied.iter().map(|migration| migration.version).max())
+}
+
+async fn waits_without_a_limit(connection: &mut PgConnection) -> Result<(), MigrateError> {
+    for limit in ["lock_timeout", "statement_timeout", "transaction_timeout"] {
+        sqlx::query(sqlx::AssertSqlSafe(format!("SET {limit} = 0")))
+            .execute(&mut *connection)
+            .await?;
+    }
+    Ok(())
+}
+
+async fn migrated_on(
+    connection: &mut PgConnection,
+    mut migrator: Migrator,
+) -> Result<(), MigrateError> {
+    migrator.set_ignore_missing(true);
+    waits_without_a_limit(connection).await?;
+    migrator.run(connection).await
+}
 
 pub const POOL_SIZE: u32 = 10;
 pub const POOL_SIZE_AT_LEAST: u32 = 2;
@@ -382,20 +452,23 @@ impl Database {
         Ok(database)
     }
 
-    pub async fn migrate(&self, mut migrator: Migrator) -> Result<(), MigrateError> {
-        migrator.set_ignore_missing(true);
+    pub async fn migrate(&self, migrator: Migrator) -> Result<(), MigrateError> {
         let mut connection = self.pool.acquire().await?;
-        sqlx::query("SET lock_timeout = 0")
-            .execute(&mut *connection)
-            .await?;
-        sqlx::query("SET statement_timeout = 0")
-            .execute(&mut *connection)
-            .await?;
-        sqlx::query("SET transaction_timeout = 0")
-            .execute(&mut *connection)
-            .await?;
-        let migrated = migrator.run(&mut *connection).await;
+        let migrated = migrated_on(&mut connection, migrator).await;
         connection.close().await?;
+        migrated
+    }
+
+    pub async fn migrate_since(&self, migrator: Migrator, since: i64) -> Result<(), NotMigrated> {
+        let mut connection = self.pool.acquire().await.map_err(MigrateError::from)?;
+        let migrated = match older_than(&mut connection, &migrator, since).await {
+            Ok(None) => migrated_on(&mut connection, migrator)
+                .await
+                .map_err(NotMigrated::Failed),
+            Ok(Some(newest)) => Err(NotMigrated::OlderThan { since, newest }),
+            Err(failed) => Err(NotMigrated::Failed(failed)),
+        };
+        connection.close().await.map_err(MigrateError::from)?;
         migrated
     }
 

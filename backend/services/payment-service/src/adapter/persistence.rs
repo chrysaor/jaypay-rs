@@ -42,15 +42,10 @@ use crate::{
 mod authority;
 mod exports;
 pub use exports::PAYOUTS_SELECTED;
-mod old_sender;
 mod public_ids;
 mod webhooks;
 
-pub use authority::left_for_the_release_before;
 pub use batches::MERCHANTS_DUE;
-pub use old_sender::{
-    OLD_PAYOUTS_KEPT_BY_MIGRATION, OldPayouts, left_by_the_old_sender, old_payouts_are_kept,
-};
 pub use public_ids::PublicIdFill;
 pub use webhooks::{WebhookFanOut, merchant_webhook_key};
 

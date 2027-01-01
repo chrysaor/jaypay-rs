@@ -2,16 +2,16 @@
 
 0.23.0 pays a merchant with one batch a banking day and holds no code that sends, follows or closes a payout of one payment. What the sender of 0.22.0 left has to be ended before the upgrade, decision [0322](../decisions/archive/0.23.0/0322-a-database-with-old-payouts-that-are-not-ended-does-not-start-and-the-ended-ones-are-kept-in-a-table-of-their-own.md). The states are in [flow-states](../flow-states.md#the-payouts-the-old-sender-left).
 
-Read this page before the upgrade to 0.23.0, or when payment-service ended with `OLD_PAYOUTS_NOT_ENDED`.
+Read this page before the upgrade to 0.23.0, or when payment-service ended with `OLD_PAYOUTS_NOT_ENDED` or `NOT_UPGRADED_THROUGH_0_23_0`. 0.24.0 takes a database of 0.23.0 only, see [the upgrade to 0.24.0](#the-upgrade-to-0240).
 
-## What the start does
+## What the start of 0.23.0 does
 
 1. payment-service brings the schema to that of 0.22.0 and checks [the handover of 0.21.0](payout-authority-cutover.md).
 2. It reads what the old sender left, in one read-only transaction. When anything is left it ends with `OLD_PAYOUTS_NOT_ENDED`, the number of each kind and the address of this page. A database on the schema of 0.22.0 is not changed by that start.
 3. It runs its own migrations. `0083` makes `old_payout` and `0084` copies every row of `payout` with its payment and attempt into it, value for value.
 4. It reads once more. A payout that opened between step 2 and step 4 fails the copy or ends this start.
 
-Every later start reads again, so a row that an instance of 0.22.0 wrote after the copy ends the next start with `OLD_PAYOUT_CHANGED_SINCE_IT_WAS_KEPT`.
+Every later start of 0.23.0 reads again, so a row that an instance of 0.22.0 wrote after the copy ends the next start with `OLD_PAYOUT_CHANGED_SINCE_IT_WAS_KEPT`.
 
 ## The order of the upgrade
 
@@ -136,5 +136,32 @@ No request of 0.23.0 hands such a payment to the batches. Do not change `payment
 ## After the upgrade
 
 `payout`, `payout_payment` and `old_payout_handover` stay as they are in 0.23.0, so that an instance of 0.22.0 does not fail during the rollout. After its start 0.23.0 reads `old_payout_handover` only in the check against the ledger, for a payout that a candidate of 0.23.0 handed over, and nothing else of them. 0.25.0 drops them.
+
+## The upgrade to 0.24.0
+
+payment-service 0.24.0 holds no check of the old payouts at its start, decision [0328](../decisions/0328-payment-service-checks-the-old-payouts-once-in-a-migration-and-refuses-a-database-that-skipped-0-23-0-before-it-migrates.md). It upgrades a database of 0.23.0 and no other. Deploy it after every instance of payment-service runs 0.23.0 and no instance of 0.22.0 is left.
+
+1. Before a migration runs, the start reads which migrations the database holds. When it holds any and not `0084`, the last one of 0.23.0, the start ends with `NOT_UPGRADED_THROUGH_0_23_0` and changes nothing. Go back to the release the database is of, follow [the order of the upgrade](#the-order-of-the-upgrade) to 0.23.0 and start 0.24.0 after it.
+2. Migration `0085` reads `payout`, `payout_payment`, `old_payout`, `old_payout_handover`, `payout_stop`, `refund_line_authority` and `payout_authority` once. When old work is left it raises one of the codes below, the database stays at `0084` with every row, and payment-service ends. Keep payment-service on 0.23.0, which runs on this database, until the work is ended.
+3. After migration `0085` no start and no read of 0.24.0 names those tables but `old_payout` and `payout_authority`. An instance of 0.22.0 that writes a payout then is seen by nobody, so none may run.
+
+| Code of migration `0085` | What it found | How it ends |
+| --- | --- | --- |
+| `OLD_PAYOUTS_NOT_ENDED` with `OLD_PAYOUT_OPEN`, `OLD_PAYOUT_CLOSED_WITHOUT_THE_BANK`, `OLD_PAYOUT_NOT_ACKNOWLEDGED`, `OLD_PAYOUT_CLAIM_NOT_BOOKED`, `OLD_PAYOUT_NOT_OF_ONE_PAYMENT` or `OLD_PAYOUT_WITHOUT_A_PUBLIC_ID` | A row of `payout` of that kind, as [the table above](#what-is-left) says | An instance of 0.22.0 wrote after 0.23.0 started. See [a payout changed after it was kept](#a-payout-changed-after-it-was-kept) |
+| `OLD_PAYOUTS_NOT_ENDED` with `OLD_PAYOUT_CHANGED_SINCE_IT_WAS_KEPT` | A row of `payout` that `old_payout` does not hold as it is | See [a payout changed after it was kept](#a-payout-changed-after-it-was-kept) |
+| `OLD_PAYOUTS_NOT_ENDED` with `OLD_PAYOUT_HANDOVER_NOT_ENDED` | A handover that was asked or refused and not taken | End it with the build that asked it, see [a payment 0.22.0 cannot pay](#a-payment-0220-cannot-pay) |
+| `OLD_PAYOUTS_NOT_ENDED` with `OLD_PAYOUT_HANDOVER_WITHOUT_ITS_MARK` | A payment with a row of `old_payout` that has a taken handover and not the `batch_source` `HANDOVER` in `payout_preparation`, or that mark and no taken handover | No release wrote such a row. List the payments with the query below and bring them to the owner. Do not change a row by hand |
+| `REFUND_LINE_NOT_TURNED`, `HANDOVER_NOT_ENDED`, `NOT_HANDED_OVER` | What 0.21.0 left, as [the handover of 0.21.0](payout-authority-cutover.md) says | 0.23.0 does not start on such a database either. Run 0.21.0 on it, then 0.22.0 and 0.23.0 |
+
+```sql
+SELECT tried.payment_id, handed.handed_over_at, prepared.batch_source
+FROM (SELECT DISTINCT payment_id FROM old_payout) tried
+LEFT JOIN old_payout_handover handed ON handed.payment_id = tried.payment_id
+LEFT JOIN payout_preparation prepared ON prepared.payment_id = tried.payment_id
+WHERE (handed.handed_over_at IS NOT NULL) <> (prepared.batch_source IS NOT DISTINCT FROM 'HANDOVER')
+ORDER BY tried.payment_id;
+```
+
+The message of a migration reaches the log through sqlx, so it begins with the number of the migration and the code follows.
 
 `OLD_PAYOUT_EVIDENCE_NOT_TOLD` in the log of banking-service 0.24.0: its migration `0037` found an answer of the bank in `payout_movement_delivery` or `payout_cancellation_delivery` that the ledger did not take, and dropped nothing. No release after 0.22.0 delivers one. Keep banking-service on 0.23.0, read the rows and what the bank says of `attempt_key`, and bring them to the owner. Do not delete a row to make the migration pass.

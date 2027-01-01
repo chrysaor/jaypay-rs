@@ -21,10 +21,15 @@ const A_HANDOVER_THAT_WAS_RESUMED: &str = "\
 INSERT INTO payout_authority_change (cutover_id, change, staff, detail) \
 VALUES (gen_random_uuid(), 'RESUMED', 'admin-kim', '{}')";
 const A_PAYOUT_THAT_WAS_PAID: &str = "\
-INSERT INTO payout (request_id, merchant_id, amount, bank_name, bank_account_number, payout_status, \
-  requested_at, answered_at, public_id) \
-VALUES ('settlement-of-before', 7, 1, 'jaybank', '100-1', 'PAID', now() - interval '1 day', \
-  now() - interval '1 day', gen_random_uuid())";
+WITH paid AS ( \
+  INSERT INTO payment (request_id, request_membership_id, franchise_id, request_price, \
+    fee_rate_basis_points, fee, payout, payment_status, requested_at, approved_at) \
+  VALUES ('of-before', 1, 7, 1000, 300, 30, 970, 'SETTLED', now() - interval '2 days', \
+    now() - interval '2 days') RETURNING payment_id) \
+INSERT INTO old_payout (payout_id, public_id, request_id, payment_id, attempt, merchant_id, amount, \
+  bank_name, bank_account_number, payout_status, requested_at, answered_at, closed_without_the_bank) \
+SELECT 1, gen_random_uuid(), 'settlement-of-before', payment_id, 1, 7, 970, 'jaybank', '100-1', 'PAID', \
+  now() - interval '1 day', now() - interval '1 day', false FROM paid";
 const PAUSED: &str = "\
 UPDATE payout_authority SET state = 'CUTOVER', cutover_id = gen_random_uuid(), source = '[]', \
   source_digest = $1, environment = 'test', paused_at = now(), paused_by = 'admin-kim', \
