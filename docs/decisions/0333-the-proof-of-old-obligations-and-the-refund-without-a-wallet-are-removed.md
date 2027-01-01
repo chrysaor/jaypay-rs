@@ -1,4 +1,4 @@
-# 0330. The proof of old obligations and the refund without a wallet are removed, and each migration refuses a database that still needs them
+# 0333. The proof of old obligations and the refund without a wallet are removed, and each migration refuses a database that still needs them
 
 ## Release
 

@@ -2,7 +2,7 @@
 
 money-service keeps one row of `payout_obligation` for the payout of a payment, with the debit that backs it, written in the transaction that records the payout of a batch. A refund of a payment is recorded as one after the payout when that row names the debit and the merchant of the refund, and as one before it when the ledger holds neither the row nor a payout of the payment.
 
-Since 0.24.0 money-service proves no payout that was recorded before the obligations. `money-migrate` refuses a database that still holds one with `OLD_PAYOUT_WITHOUT_AN_OBLIGATION` and changes nothing, see [decision 0330](../decisions/0330-the-proof-of-old-obligations-and-the-refund-without-a-wallet-are-removed.md). Start money-service 0.23.0 on that database, which proves them, and follow [the runbook of 0.23.0](https://github.com/chrysaor/jaypay-rs/blob/v0.23.0/docs/runbooks/payout-obligation-unproven.md) for those it keeps apart.
+Since 0.24.0 money-service proves no payout that was recorded before the obligations. `money-migrate` refuses a database that still holds one with `OLD_PAYOUT_WITHOUT_AN_OBLIGATION` and changes nothing, see [decision 0330](../decisions/0333-the-proof-of-old-obligations-and-the-refund-without-a-wallet-are-removed.md). Start money-service 0.23.0 on that database, which proves them, and follow [the runbook of 0.23.0](https://github.com/chrysaor/jaypay-rs/blob/v0.23.0/docs/runbooks/payout-obligation-unproven.md) for those it keeps apart.
 
 ## A refund the ledger cannot place
 
