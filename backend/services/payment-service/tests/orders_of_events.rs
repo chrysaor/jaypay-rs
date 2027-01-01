@@ -3439,3 +3439,40 @@ fn a_lost_refund_answer_cannot_leave_the_old_payout_quote_recorded() {
     assert_eq!(landings, 0);
     assert_eq!(recorded, 0);
 }
+
+#[test]
+fn a_merchant_held_by_a_run_is_paid_out_when_no_other_merchant_is_due() {
+    let runtime = Runtime::new().unwrap();
+    let stack = runtime.block_on(Stack::start());
+    let drawn = Drawn {
+        opening: vec![3, 0],
+        payments: 4,
+    };
+    let pays = || Event::Pay {
+        payer: 0,
+        merchant: 0,
+        price: 1,
+        copies: 1,
+        dies_at: None,
+    };
+    let events = [
+        pays(),
+        Event::MoneyDebits(Answering::DoesNotAnswer),
+        Event::PayTwiceAtOnce {
+            payer: 0,
+            merchants: [0, 0],
+            prices: [1, 1],
+        },
+        Event::Sweeps { at_once: 1 },
+        Event::MoneyDebits(Answering::LosesTheAnswer),
+        Event::Sweeps { at_once: 2 },
+        pays(),
+        Event::Settles {
+            runs: 1,
+            on_the_next_payout_day: true,
+        },
+    ];
+    let outcome = runtime.block_on(stack.runs(&drawn, &events, None));
+    runtime.block_on(async move { drop(stack) });
+    outcome.unwrap();
+}
