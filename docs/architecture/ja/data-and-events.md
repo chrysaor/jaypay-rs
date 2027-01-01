@@ -80,7 +80,7 @@ flowchart LR
 - banking-service は一括送金についての銀行の回答が前の回答と違うたびに記録し、その回答が証明するものを台帳への配信に加えます。送金の完了、口座が原因かどうかを含む拒否、取消、全額返金です。互いに矛盾する回答は一括送金を保留にします。台帳は種類ごとに一度だけ受け取ります。台帳の事実と矛盾する証拠は台帳でも一括送金を保留にし、その加盟店には新しい一括送金も許可も与えません。[状態](../../flow-states.md#a-batch-of-payouts-at-the-bank)を参照してください。
 - projection runner が位置一つ、lease、停止のない再構築でイベントを追い([#219](https://github.com/chrysaor/jaypay-rs/issues/219))、会員は自分のお金を動かしたすべてをその読み取りモデルの一覧で見ます([#218](https://github.com/chrysaor/jaypay-rs/issues/218))。
 - 元帳が発行した id と、各読み手が反映した id を比べる検査を置きます。[#453](https://github.com/chrysaor/jaypay-rs/issues/453)
-- 提案の段階で、決まっていないもの: メッセージを outbox の worker が運ぶか、change data capture が運ぶか。[#417](https://github.com/chrysaor/jaypay-rs/issues/417)
+- [アウトボックスワーカーと Debezium の比較](../../outbox-and-change-data-capture.md)では現行ワーカーの継続を推奨しています。移行は未承認です。 [#417](https://github.com/chrysaor/jaypay-rs/issues/417)
 
 ## 変遷
 

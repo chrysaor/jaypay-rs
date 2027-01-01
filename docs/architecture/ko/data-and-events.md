@@ -80,7 +80,7 @@ flowchart LR
 - banking-service는 묶음에 대한 은행의 답이 앞의 답과 다를 때마다 기록하고, 그 답이 증명하는 것을 원장에 보낼 줄에 넣습니다. 이체 완료, 계좌가 원인인지를 담은 거절, 취소, 전액 반환입니다. 서로 어긋나는 답은 묶음을 보류합니다. 원장은 종류마다 한 번씩 받습니다. 원장이 가진 사실과 어긋나는 증거는 원장에서도 묶음을 보류하며, 그 가맹점에는 새 묶음도 허가도 주지 않습니다. [상태](../../flow-states.md#a-batch-of-payouts-at-the-bank)를 참고하세요.
 - projection runner가 위치 하나, lease, 중단 없는 재구축으로 이벤트를 따라가고([#219](https://github.com/chrysaor/jaypay-rs/issues/219)), 회원은 자기 돈을 움직인 모든 것을 그 조회 모델에서 한 목록으로 봅니다([#218](https://github.com/chrysaor/jaypay-rs/issues/218)).
 - 원장이 발행한 id와 각 독자가 반영한 id를 비교하는 검사를 둡니다. [#453](https://github.com/chrysaor/jaypay-rs/issues/453)
-- 제안 단계이고 결정되지 않은 것: 메시지를 outbox worker가 나를지 change data capture가 나를지. [#417](https://github.com/chrysaor/jaypay-rs/issues/417)
+- [아웃박스 워커와 Debezium 비교 보고서](../../outbox-and-change-data-capture.md)는 현재 워커 유지를 권고합니다. 전환은 승인되지 않았습니다. [#417](https://github.com/chrysaor/jaypay-rs/issues/417)
 
 ## 변화 이력
 
