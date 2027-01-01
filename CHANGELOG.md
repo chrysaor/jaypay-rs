@@ -10,6 +10,7 @@ What each release adds and changes, newest first. Every PR into `main` that chan
 
 ### Changed
 
+- The migrations drop 13 tables of the old top-ups and of the payouts of one payment that 0.23.0 does not use, in the databases `banking`, `money` and `wallet`, and the functions `request_payout_limit` and `approve_payout_limit`. 0.23.0 still runs on the schema. Upgrade from 0.23.0 only: a database with an old top-up that was not retired, a limit of those payouts above zero or an answer of the bank the ledger did not take is refused and left as it is ([#963](https://github.com/chrysaor/jaypay-rs/issues/963))
 - Cluster checks require a working control connection during a network policy denial and recovery afterwards. The policy check fails when it cannot test an allowed caller or port ([#202](https://github.com/chrysaor/jaypay-rs/issues/202))
 
 ### Fixed

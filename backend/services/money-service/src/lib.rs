@@ -99,8 +99,6 @@ use crate::{
 };
 
 pub const NAME: &str = "money-service";
-pub const OLD_TOP_UPS_NOT_RETIRED: &str = "OLD_TOP_UPS_NOT_RETIRED";
-pub const RETIREMENT_OF_THE_RELEASE_BEFORE: &str = "https://github.com/chrysaor/jaypay-rs/blob/v0.21.0/docs/runbooks/wallet-top-ups.md#retiring-the-old-top-ups";
 pub const AMOUNT_MAX: i64 = 10_000_000;
 pub const RECONCILE_EVERY: Duration = Duration::from_secs(60);
 pub const SCHEDULED_RECONCILIATION_BUDGET: Duration = Duration::from_secs(25);
@@ -195,15 +193,6 @@ impl Settings {
     }
 }
 
-pub fn starts_after_the_old_top_ups(retired: bool) -> Result<(), String> {
-    if retired {
-        return Ok(());
-    }
-    Err(format!(
-        "{OLD_TOP_UPS_NOT_RETIRED}: the top-ups that money-service started in this database were not retired, and no code of this release ends one of them, so it does not start. Nothing was changed. Run money-service 0.21.0 on this database, retire them as {RETIREMENT_OF_THE_RELEASE_BEFORE} says, then start this release"
-    ))
-}
-
 pub async fn bootstrap(metrics: Metrics) -> Result<(), Box<dyn Error>> {
     let database = Database::one_from_env(&metrics).await?;
     adapter::schema::bootstrap(&database).await?;
@@ -241,8 +230,6 @@ pub async fn app(metrics: Metrics) -> Result<App, Box<dyn Error>> {
     let ready = adapter::schema::ready_to_serve(&reconciling_pool).await;
     reconciling_pool.close().await;
     ready?;
-    let retired = adapter::persistence::old_top_ups_are_retired(database.pool()).await?;
-    starts_after_the_old_top_ups(retired)?;
     let flow = FlowEvents::start(&kafka, &metrics);
     let pool = database.pool().clone();
     let workers = Workers::new(&metrics);
