@@ -1073,7 +1073,7 @@ impl SettlementGauges {
 }
 
 pub async fn watch_what_is_unpaid_once(settlement: &Settlement, gauges: &SettlementGauges) {
-    let _ = settlement.unpaid_by_reason().await;
+    settlement.read_what_the_gauges_show().await;
     if let Ok(negative) = settlement.negative_balances().await {
         let overdue = negative.iter().filter(|balance| balance.overdue).count();
         for balance in negative.iter().filter(|balance| balance.overdue) {
