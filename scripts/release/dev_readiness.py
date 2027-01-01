@@ -23,7 +23,7 @@ PLATFORM = ("platform/dependency.yaml", "platform/dependency/prometheus.yaml",
 
 def git(repo, *args):
     return subprocess.check_output(["git", "-C", repo, *args], stderr=subprocess.DEVNULL,
-                                   env={"PATH": os.environ["PATH"], "GIT_NO_LAZY_FETCH": "1"}, timeout=60)
+                                   env={"PATH": os.environ["PATH"], "GIT_NO_LAZY_FETCH": "1", "GIT_NO_REPLACE_OBJECTS": "1"}, timeout=60)
 
 
 def stage(repo, commit, root, paths, candidate=False):
@@ -133,7 +133,11 @@ def main():
     if not repo:
         raise ValueError("set PARITY_REPO to the local environment clone")
     candidate = git(".", "rev-parse", "--verify", "HEAD^{commit}").decode().strip()
-    revision = git(repo, "rev-parse", "--verify", "refs/remotes/origin/main^{commit}").decode().strip()
+    revision = os.environ.get("PARITY_CANDIDATE")
+    if revision is None:
+        revision = git(repo, "rev-parse", "--verify", "refs/remotes/origin/main^{commit}").decode().strip()
+    elif not re.fullmatch("[0-9a-f]{40}", revision) or git(repo, "cat-file", "-t", revision).strip() != b"commit":
+        raise ValueError("PARITY_CANDIDATE must be a full environment commit")
     print(f"Dev compatibility only, candidate {candidate} and environment {revision}", flush=True)
     Path("build").mkdir(exist_ok=True)
     with tempfile.TemporaryDirectory(dir="build") as directory:
