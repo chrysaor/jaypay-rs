@@ -8,6 +8,7 @@ Unreleased decisions stay here until their release ships. The release column nam
 
 | # | Decision | Release | Status | Evidence |
 | --- | --- | --- | --- | --- |
+| [0330](0330-membership-reads-one-named-key-at-startup.md) | Membership reads one named key at startup | 0.24.0 (unreleased) | accepted | [#1232](https://github.com/chrysaor/jaypay-rs/issues/1232) |
 | [0328](0328-payment-service-checks-the-old-payouts-once-in-a-migration-and-refuses-a-database-that-skipped-0-23-0-before-it-migrates.md) | payment-service checks the old payouts once in a migration, and refuses a database that skipped 0.23.0 before it migrates | 0.24.0 (unreleased) | accepted | [#963](https://github.com/chrysaor/jaypay-rs/issues/963) |
 | [0327](0327-the-old-tables-go-in-two-releases-and-each-drop-refuses-a-database-with-open-work.md) | The old tables go in two releases, and each drop refuses a database with open work | 0.24.0 (unreleased) | accepted | [#963](https://github.com/chrysaor/jaypay-rs/issues/963) |
 | [0326](0326-membership-verifies-the-injected-key-before-starting.md) | Membership verifies the injected key before starting | 0.24.0 (unreleased) | proposed | [#1232](https://github.com/chrysaor/jaypay-rs/issues/1232) |
