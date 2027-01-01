@@ -15,8 +15,8 @@ use jaypay_common::{
 use serde::{Deserialize, Serialize};
 
 use super::{
-    CONTROL_NOT_READ, ControlBlockDetail, INVALID_REQUEST, Served, Settling, instant, read,
-    review_reason,
+    INVALID_REQUEST, Served, Settling, instant, read, review_reason,
+    settlement::{CONTROL_NOT_READ, ControlBlockDetail},
 };
 use crate::{
     adapter::settlement_site::{self, SettlementRole},
