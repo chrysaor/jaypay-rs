@@ -67,7 +67,7 @@ impl Sender {
         Self::on(banking, banking.postgres.database().await, Some(gate)).await
     }
 
-    async fn on(banking: &Banking, database: Database, gate: Option<Arc<Barrier>>) -> Self {
+    pub async fn on(banking: &Banking, database: Database, gate: Option<Arc<Barrier>>) -> Self {
         let asked = Arc::new(AtomicUsize::new(0));
         let asked_for = Arc::new(Mutex::new(Vec::new()));
         let ledger = Arc::new(Mutex::new(Ledger::Grants));

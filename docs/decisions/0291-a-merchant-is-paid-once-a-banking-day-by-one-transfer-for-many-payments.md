@@ -6,7 +6,7 @@
 
 ## Status
 
-accepted
+accepted, "registered after the return" and an account compared by its registration superseded by [0296](0296-a-merchant-has-a-payout-account-of-its-own-checked-where-the-money-leaves.md), the switches that keep the batches off superseded by [0323](0323-the-sender-of-one-payout-for-each-payment-is-deleted.md) and [0325](0325-a-merchant-is-paid-by-batch-and-in-no-other-way.md)
 
 ## Context
 

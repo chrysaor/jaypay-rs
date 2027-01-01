@@ -14,11 +14,11 @@ use super::support::{
     },
 };
 
-fn not_sent(body: &Value) -> [(String, String, Option<bool>); 1] {
+pub(super) fn not_sent(body: &Value) -> [(String, String, Option<bool>); 1] {
     [(key_of(body), "NOT_SENT".to_owned(), None)]
 }
 
-fn one_to(body: &Value, number: &str) -> [(String, String, i64); 1] {
+pub(super) fn one_to(body: &Value, number: &str) -> [(String, String, i64); 1] {
     [(key_of(body), number.to_owned(), 5000)]
 }
 

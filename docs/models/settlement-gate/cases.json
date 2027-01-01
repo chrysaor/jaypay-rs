@@ -2214,6 +2214,167 @@
     "expected": "WITNESS"
   },
   {
+    "case": "leaving_chosen",
+    "module": "PayoutLeaving",
+    "constants": {
+      "Rule": "Chosen"
+    },
+    "invariants": [
+      "PaidOnce",
+      "ToTheAccountOfNow",
+      "NoOlderRevisionLeaves",
+      "AfterTheWait",
+      "OnItsPayoutDay",
+      "NotSentNeverAtTheBank",
+      "ADayThatIsOverEnds"
+    ],
+    "expected": "PASS",
+    "distinct": 1444
+  },
+  {
+    "case": "leaving_without_the_record_of_the_bank",
+    "module": "PayoutLeaving",
+    "constants": {
+      "Rule": "NoBankRecord"
+    },
+    "invariants": [
+      "PaidOnce"
+    ],
+    "expected": "FAIL"
+  },
+  {
+    "case": "leaving_without_the_revision",
+    "module": "PayoutLeaving",
+    "constants": {
+      "Rule": "AnyRevision"
+    },
+    "invariants": [
+      "ToTheAccountOfNow"
+    ],
+    "expected": "FAIL"
+  },
+  {
+    "case": "leaving_by_the_account_and_not_the_revision",
+    "module": "PayoutLeaving",
+    "constants": {
+      "Rule": "ByAccount"
+    },
+    "invariants": [
+      "NoOlderRevisionLeaves"
+    ],
+    "expected": "FAIL"
+  },
+  {
+    "case": "leaving_without_the_payout_day",
+    "module": "PayoutLeaving",
+    "constants": {
+      "Rule": "AnyDay"
+    },
+    "invariants": [
+      "OnItsPayoutDay"
+    ],
+    "expected": "FAIL"
+  },
+  {
+    "case": "leaving_without_the_wait",
+    "module": "PayoutLeaving",
+    "constants": {
+      "Rule": "NoWait"
+    },
+    "invariants": [
+      "AfterTheWait"
+    ],
+    "expected": "FAIL"
+  },
+  {
+    "case": "leaving_checked_outside_the_lock",
+    "module": "PayoutLeaving",
+    "constants": {
+      "Rule": "Unlocked"
+    },
+    "invariants": [
+      "ToTheAccountOfNow"
+    ],
+    "expected": "FAIL"
+  },
+  {
+    "case": "leaving_wait_looked_at_before_the_day",
+    "module": "PayoutLeaving",
+    "constants": {
+      "Rule": "WaitFirst"
+    },
+    "invariants": [
+      "ADayThatIsOverEnds"
+    ],
+    "expected": "FAIL"
+  },
+  {
+    "case": "leaving_closed_as_not_sent_after_it_left",
+    "module": "PayoutLeaving",
+    "constants": {
+      "Rule": "ClosedUnseen"
+    },
+    "invariants": [
+      "NotSentNeverAtTheBank"
+    ],
+    "expected": "FAIL"
+  },
+  {
+    "case": "leaving_closed_as_not_sent_after_it_left_pays_twice",
+    "module": "PayoutLeaving",
+    "constants": {
+      "Rule": "ClosedUnseen"
+    },
+    "invariants": [
+      "PaidOnce"
+    ],
+    "expected": "FAIL"
+  },
+  {
+    "case": "leaving_a_batch_leaves",
+    "module": "PayoutLeaving",
+    "constants": {
+      "Rule": "Chosen"
+    },
+    "invariants": [
+      "NothingLeaves"
+    ],
+    "expected": "WITNESS"
+  },
+  {
+    "case": "leaving_a_batch_is_closed_as_not_sent",
+    "module": "PayoutLeaving",
+    "constants": {
+      "Rule": "Chosen"
+    },
+    "invariants": [
+      "NothingClosedAsNotSent"
+    ],
+    "expected": "WITNESS"
+  },
+  {
+    "case": "leaving_the_next_batch_leaves",
+    "module": "PayoutLeaving",
+    "constants": {
+      "Rule": "Chosen"
+    },
+    "invariants": [
+      "NoNextBatchLeaves"
+    ],
+    "expected": "WITNESS"
+  },
+  {
+    "case": "leaving_after_coming_back_to_an_account",
+    "module": "PayoutLeaving",
+    "constants": {
+      "Rule": "Chosen"
+    },
+    "invariants": [
+      "NothingLeavesAfterComingBack"
+    ],
+    "expected": "WITNESS"
+  },
+  {
     "case": "handover_proof_while_open",
     "module": "SenderHandover",
     "constants": {

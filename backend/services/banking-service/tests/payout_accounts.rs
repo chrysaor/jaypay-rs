@@ -18,8 +18,9 @@ use serde_json::{Value, json};
 use support::{
     Banking, COMPANY_BANK_ACCOUNT_NUMBER, Reply,
     backup::{Backup, Bank},
-    business_zone,
+    business_zone, company_receives,
     identity::{GATEWAY_SUBJECT, PAYMENT, REMITTANCE, proven, subject},
+    new_request_id,
     payout_sender::{answered, wait_for_claims},
     serve,
 };
@@ -252,6 +253,47 @@ async fn the_payout_account_and_the_funding_account_do_not_move_each_other_and_s
     .await
     .unwrap();
     assert_eq!(shared, 0);
+}
+
+#[tokio::test]
+async fn a_top_up_after_the_payout_account_was_designated_and_changed_debits_the_funding_account() {
+    let accounts = Accounts::start().await;
+    let banking = &accounts.banking;
+    banking.members.answer("7", Reply::member(true));
+    let (status, registered) = banking.replace("7", "200-1").await;
+    assert_eq!(status, StatusCode::OK, "{registered}");
+    accounts.first("7", "300-1").await;
+    let (status, changed) = accounts.replace_at(1, "7", "300-2", 1).await;
+    assert_eq!(status, StatusCode::OK, "{changed}");
+    let recharge_id = new_request_id();
+
+    let (_, funding) = banking.get("/banking/account/7").await;
+    let (status, charged) = banking
+        .post_json(
+            "/banking/firmbanking/recharge",
+            &json!({
+                "rechargeRequestId": recharge_id,
+                "fromBankName": funding["bankName"],
+                "fromBankAccountNumber": funding["bankAccountNumber"],
+                "moneyAmount": 3000,
+            })
+            .to_string(),
+        )
+        .await;
+
+    assert_eq!(status, StatusCode::OK, "{charged}");
+    assert_eq!(charged["moneyMoved"], json!(true), "{charged}");
+    let charge = format!("recharge-{recharge_id}");
+    assert_eq!(
+        banking.bank.delivered(),
+        [company_receives(&charge, "KB bank", "200-1", 3000)]
+    );
+    let debited: Vec<(String, String, i64)> =
+        sqlx::query_as("SELECT request_id, from_bank_account_number, amount FROM bank_transfer")
+            .fetch_all(banking.database.pool())
+            .await
+            .unwrap();
+    assert_eq!(debited, [(charge, "200-1".to_owned(), 3000)]);
 }
 
 #[tokio::test]
