@@ -5,6 +5,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "verify"))
 
@@ -36,6 +37,65 @@ PLATFORM_NAMESPACE = [{"kind": "StatefulSet", "metadata": {"name": "otel-collect
 
 def policy(*peers):
     return {"kind": "NetworkPolicy", "metadata": {"name": "otel-collector"}, "spec": {"ingress": [{"from": list(peers)}]}}
+
+
+class HeadlessTest(unittest.TestCase):
+    def setUp(self):
+        self.spec = {"selector": {network_policy.NAME: "api"},
+                     "ports": [{"name": "management", "port": 9080, "targetPort": "management"}]}
+        self.alias = {**self.spec, "clusterIP": "None"}
+        self.manifests = [{"kind": "Service", "metadata": {"name": name}, "spec": spec}
+                          for name, spec in (("api", self.spec), ("metrics", self.alias))]
+
+    def test_headless_aliases_use_the_same_policy_and_skip_only_the_local_endpoint(self):
+        targets, aliases = policy_check.service_targets(self.manifests, "dev")
+        alias = "metrics.dev.svc.cluster.local:9080"
+        self.assertEqual(targets[alias], ("api", "management"))
+
+        def replica(name, ip):
+            return {"metadata": {"name": name, "labels": self.spec["selector"]},
+                    "status": {"podIP": ip, "conditions": [{"type": "Ready", "status": "True"}]}}
+
+        pods = [replica("first", "10.0.0.1"), replica("second", "10.0.0.2")]
+        local = policy_check.replica_targets(targets, aliases, {"api": "first"}, pods)
+        self.assertEqual(local, {("api", alias), ("api", "10.0.0.1:9080")})
+        allowed = {("api", "management", "platform/prometheus")}
+        results = [("api", "api", False, {"api.dev.svc.cluster.local:9080": "closed", "10.0.0.2:9080": "closed"}),
+                   ("platform/prometheus", "platform/prometheus", False, dict.fromkeys(targets, "open")),
+                   ("outsider", None, False, dict.fromkeys(targets, "closed"))]
+        self.assertEqual(policy_check.judge(results, targets, allowed, set(), local), ([], 4, 6))
+        results[0][3]["10.0.0.2:9080"] = "open"
+        self.assertTrue(policy_check.judge(results, targets, allowed, set(), local)[0])
+
+    def test_a_mismatched_alias_is_rejected(self):
+        for changes in ({"publishNotReadyAddresses": True}, {"selector": {network_policy.NAME: "other"}},
+                        {"ports": [{"port": 8090, "targetPort": "management"}]}):
+            self.manifests[1]["spec"] = {**self.alias, **changes}
+            with self.assertRaisesRegex(SystemExit, "no matching Service"):
+                policy_check.service_targets(self.manifests, "dev")
+
+
+class OwnershipTest(unittest.TestCase):
+    def test_a_conflict_never_overwrites_or_deletes_an_existing_namespace_or_pod(self):
+        for conflict in ("namespace", "pod"):
+            calls = []
+
+            def fake(context, *args, **kwargs):
+                calls.append(args)
+                if args[0] == "wait":
+                    return
+                if args[0] == "apply" or (args[0] == "create" and
+                                          (args[1] == "namespace") == (conflict == "namespace")):
+                    raise SystemExit("already exists")
+
+            with mock.patch.object(policy_check, "kubectl", fake), \
+                    mock.patch.object(network_policy, "load", return_value=[]), \
+                    mock.patch.object(network_policy, "allowed_calls", return_value=(set(), [])), \
+                    mock.patch.object(sys, "argv", ["policy-check", ROOT, "unused", "dev", "isolated"]):
+                with self.assertRaisesRegex(SystemExit, "already exists"):
+                    policy_check.main()
+            self.assertFalse(any("apply" in call or ("delete" in call and "pod" in call) for call in calls))
+            self.assertEqual(sum("delete" in call for call in calls), int(conflict == "pod"))
 
 
 class RequiredCallersTest(unittest.TestCase):
@@ -75,9 +135,10 @@ class OutsideCallersTest(unittest.TestCase):
         def job(labels):
             return {"metadata": {"name": "money-migrate-0123456789"}, "spec": {"template": {"metadata": {"labels": labels}}}}
 
-        jobs = [job({network_policy.NAME: "money-migrate"}), job({})]
+        cron = {"kind": "CronJob", "spec": {"jobTemplate": job({network_policy.NAME: "scheduled"})}}
+        jobs = [job({network_policy.NAME: "money-migrate"}), job({}), cron]
 
-        self.assertEqual({"money-migrate"}, policy_check.one_shot_callers(jobs))
+        self.assertEqual({"money-migrate", "scheduled"}, policy_check.one_shot_callers(jobs))
 
     def test_a_stand_in_of_a_one_shot_caller_carries_its_name_and_differs_from_the_probe(self):
         name = policy_check.stand_in_name("jaypay/money-migrate")
@@ -111,6 +172,17 @@ class GuestContainerTest(unittest.TestCase):
 
 
 class JudgeTest(unittest.TestCase):
+    def test_a_required_backend_connection_cannot_be_skipped(self):
+        allowed = {("banking-service", "http", "membership-service")}
+        for results in ([], [untested("membership-service")]):
+            failures, _, _ = policy_check.judge(results, TARGETS, allowed, set())
+            self.assertTrue(failures)
+
+    def test_a_caller_with_no_matching_service_port_cannot_pass(self):
+        allowed = {("banking-service", "missing", "membership-service")}
+        failures, _, _ = policy_check.judge([tested("membership-service")], TARGETS, allowed, set())
+        self.assertTrue(failures)
+
     def test_every_required_caller_tested_and_matching_passes(self):
         results = [tested("frontend-web", "open"), tested(network_policy.GATEWAY, "open"), tested("money-service")]
 
@@ -150,7 +222,7 @@ class JudgeTest(unittest.TestCase):
     def test_a_probe_that_cannot_reach_its_own_listener_fails(self):
         probe = (policy_check.PROBE, policy_check.PROBE, True, {TARGET: "closed", policy_check.CONTROL: "closed"})
 
-        failures, _, _ = policy_check.judge([probe], TARGETS, ALLOWED, {policy_check.PROBE})
+        failures, _, _ = policy_check.judge([probe], TARGETS, set(), {policy_check.PROBE})
 
         self.assertEqual([f"{policy_check.PROBE} cannot open its own listener on {policy_check.CONTROL}, so its refused connections prove nothing"], failures)
 
