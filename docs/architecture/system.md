@@ -36,6 +36,7 @@ Current. The generated pictures of every call, topic and store are in the [syste
 - **Calls**: a flow that moves money calls the other services over HTTP, and every call that changes something carries a request id, so a repeat changes nothing. No transaction is open during a call.
 - **Events**: Kafka carries what happened to readers that build their own tables. It carries no command.
 - **Inside a service**: `domain` ← `application` ← `adapter`. `domain` imports neither of the others, and `application` reaches the outside through its ports.
+- **Inside payment-service**: payments, merchants, settlement and the check against the ledger are four boundaries on one database. Each table has one boundary that writes it, and `payment` and `merchant` are owned column by column, decision [0334](../decisions/0334-each-table-of-payment-service-has-one-boundary-that-writes-it-and-a-test-reads-the-sql.md).
 - **Limits of every service**: 64 requests at once, a pool of ten connections, one second for a lock and ten for a statement. A request over a limit is answered with 503 and `Retry-After`.
 - **Processes of a service**: wallet-service, remittance-service and payment-service each run their check against the ledger in a second process, the same image started with the command `jobs`, with a pool of two connections and no port for requests. It is no service of its own: it shares the database, the migrations and the identity of its service, and the service answers every request about the check, decision [0267](../decisions/archive/0.23.0/0267-the-checks-against-the-ledger-run-in-a-process-of-their-own.md). money-service has such a process too, which posts the payments of a payout batch, [0291](../decisions/archive/0.23.0/0291-a-merchant-is-paid-once-a-banking-day-by-one-transfer-for-many-payments.md). One job is started by a CronJob: every hour a pod of the image of money-query-service runs `forget-handled-recharges` once with one connection and ends, and the service starts that job itself where no CronJob runs, decision [0268](../decisions/archive/0.23.0/0268-one-scheduled-job-is-started-by-a-cronjob-and-a-service-without-one-starts-it-itself.md).
 
@@ -52,6 +53,7 @@ Current. The generated pictures of every call, topic and store are in the [syste
 | A caller stops calling a service that fails | Planned | [#220](https://github.com/chrysaor/jaypay-rs/issues/220) |
 | A stop of the payouts holds where the payout is written and where it is sent | Verified | money-service decides. Under a stop it records no new payout, [`recording.rs`](../../backend/services/money-service/tests/payout_batches/recording.rs), and grants no batch, [`grants.rs`](../../backend/services/money-service/tests/payout_batches/grants.rs). A batch whose grant committed before the stop can still leave |
 | payment-service holds payments, merchants and settlement in one service | Partial | It works and is large. [#483](https://github.com/chrysaor/jaypay-rs/issues/483) decides what leaves it |
+| A boundary of payment-service writes only its own tables and columns | Partial | [`architecture.rs`](../../backend/services/payment-service/tests/architecture.rs) reads every statement of the source that writes, and fails on a new crossing, on a table without an owner and on a statement it cannot read. Nine statements still cross and are listed there. Reads are not separated |
 
 ## Target Architecture
 
@@ -73,6 +75,7 @@ Decided in [0087](../decisions/archive/0.16.0/0087-money-service-becomes-the-led
 | 0.15.0 | Settlement runs on a site of its own | [0075](../decisions/archive/0.15.0/0075-settlement-runs-on-a-site-of-its-own-whose-views-open-by-role-and-group.md) |
 | 0.16.0 | money-service becomes the ledger, and the journal is the authority | [0087](../decisions/archive/0.16.0/0087-money-service-becomes-the-ledger-and-the-journal-is-the-authority.md) |
 | 0.17.0 | A service works on 64 requests at once and refuses the rest | [0125](../decisions/archive/0.17.0/0125-a-service-works-on-64-requests-at-once-and-refuses-the-rest.md) |
+| 0.24.0 (unreleased) | Each table of payment-service has one boundary that writes it | [0334](../decisions/0334-each-table-of-payment-service-has-one-boundary-that-writes-it-and-a-test-reads-the-sql.md) |
 
 ## Next Steps
 

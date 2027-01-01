@@ -8,6 +8,7 @@ Unreleased decisions stay here until their release ships. The release column nam
 
 | # | Decision | Release | Status | Evidence |
 | --- | --- | --- | --- | --- |
+| [0334](0334-each-table-of-payment-service-has-one-boundary-that-writes-it-and-a-test-reads-the-sql.md) | Each table of payment-service has one boundary that writes it, and a test reads the SQL | 0.24.0 (unreleased) | accepted | [#483](https://github.com/chrysaor/jaypay-rs/issues/483) |
 | [0333](0333-the-proof-of-old-obligations-and-the-refund-without-a-wallet-are-removed.md) | The proof of old obligations and the refund without a wallet are removed, and each migration refuses a database that still needs them | 0.24.0 (unreleased) | accepted | [#963](https://github.com/chrysaor/jaypay-rs/issues/963) |
 | [0332](0332-a-payment-keeps-its-method-and-its-currency-and-only-the-wallet-takes-the-money-of-the-customer.md) | A payment keeps its method and its currency, and only the wallet takes the money of the customer | 0.24.0 (unreleased) | accepted | [#291](https://github.com/chrysaor/jaypay-rs/issues/291) |
 | [0331](0331-the-payment-of-the-customer-and-the-payout-of-the-merchant-are-read-apart.md) | The payment of the customer and the payout of the merchant are read apart | 0.24.0 (unreleased) | accepted | [#291](https://github.com/chrysaor/jaypay-rs/issues/291) |
