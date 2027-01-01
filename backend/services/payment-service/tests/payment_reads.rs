@@ -1,14 +1,16 @@
 mod support;
 
+use std::num::NonZeroUsize;
+
 use payment_service::{
     adapter::{
         payment_reads::{Look, read_after, read_these},
         persistence::migrations,
     },
     domain::{
-        PaymentStatus, Price,
+        CustomerPayment, PaymentStatus, Price,
         ledger_check::{CURRENCY, Debit, PaymentSeen},
-        payout_check::{PayoutSeen, Prepared, Recorded, Transfer},
+        payout_progress::{MissingProof, NothingToPay, PayoutAmounts, PayoutProgress},
     },
 };
 use sqlx::{AssertSqlSafe, PgPool};
@@ -57,48 +59,93 @@ fn seen(id: i64, status: PaymentStatus, price: i64, fee: i64) -> (i64, Look) {
             CURRENCY.to_owned(),
         )
         .unwrap(),
+        refunded: 0,
         payout: match status {
-            PaymentStatus::Settled => by_attempts(price - fee, 0, false),
-            _ => PayoutSeen::NotStarted,
+            PaymentStatus::Settled if price == fee => unproven(
+                0,
+                0,
+                None,
+                MissingProof::OffsetNotInTheLedger { prepared: false },
+            ),
+            PaymentStatus::Settled => settled_without_a_movement(price - fee, None),
+            PaymentStatus::Paid => PayoutProgress::NotStarted,
+            PaymentStatus::Requested | PaymentStatus::Failed => {
+                PayoutProgress::NothingToPay(NothingToPay::NotReceived)
+            }
         },
     };
     (id, Ok(payment))
 }
 
-fn recorded(owed: i64, offset: i64, transfer: Transfer) -> PayoutSeen {
-    PayoutSeen::Recorded(Recorded {
-        owed,
-        offset,
-        fee: None,
-        transfer,
-        sent_before: 0,
-    })
+const FEE: Option<i64> = Some(3);
+
+fn amounts(owed: i64, offset: i64, fee: Option<i64>) -> PayoutAmounts {
+    PayoutAmounts { owed, offset, fee }
 }
 
-fn by_attempts(owed: i64, offset: i64, paid: bool) -> PayoutSeen {
-    recorded(owed, offset, Transfer::ByAttempts { paid })
-}
-
-async fn payout_of(pool: &PgPool, id: i64) -> PayoutSeen {
-    let mut read = read_these(pool, &[id]).await.unwrap();
-    let of_the_range = read_after(pool, id - 1, id, 1).await.unwrap();
-    assert_eq!(of_the_range, [(id, read[&id].clone())]);
-    match read.remove(&id).unwrap().unwrap().payout {
-        PayoutSeen::Recorded(recorded) => PayoutSeen::Recorded(Recorded {
-            fee: None,
-            ..recorded
-        }),
-        other => other,
+fn unproven(owed: i64, offset: i64, fee: Option<i64>, missing: MissingProof) -> PayoutProgress {
+    PayoutProgress::Unproven {
+        amounts: amounts(owed, offset, fee),
+        missing,
     }
 }
 
-async fn payout_fee_of(pool: &PgPool, id: i64) -> Option<i64> {
+fn settled_without_a_movement(owed: i64, fee: Option<i64>) -> PayoutProgress {
+    unproven(
+        owed,
+        0,
+        fee,
+        MissingProof::SettledWithoutAMovement { prepared: false },
+    )
+}
+
+fn recorded(owed: i64, offset: i64, fee: Option<i64>, prepared: bool) -> PayoutProgress {
+    PayoutProgress::Recorded {
+        amounts: amounts(owed, offset, fee),
+        prepared,
+    }
+}
+
+fn paid_by_an_old_payout(owed: i64, offset: i64, fee: Option<i64>) -> PayoutProgress {
+    PayoutProgress::PaidByAnOldPayout(amounts(owed, offset, fee))
+}
+
+fn in_a_batch(moved_by_the_bank: bool, came_back_before: usize) -> PayoutProgress {
+    PayoutProgress::InABatch {
+        amounts: amounts(97, 0, FEE),
+        moved_by_the_bank,
+        came_back_before,
+    }
+}
+
+fn came_back() -> PayoutProgress {
+    PayoutProgress::Returned {
+        amounts: amounts(97, 0, FEE),
+        transaction_number: 41,
+        return_number: 42,
+        came_back_before: 0,
+    }
+}
+
+async fn seen_of(pool: &PgPool, id: i64) -> PaymentSeen {
     let mut read = read_these(pool, &[id]).await.unwrap();
     let of_the_range = read_after(pool, id - 1, id, 1).await.unwrap();
-    assert_eq!(of_the_range, [(id, read[&id].clone())]);
-    match read.remove(&id).unwrap().unwrap().payout {
-        PayoutSeen::Recorded(recorded) => recorded.fee,
-        other => panic!("{other:?}"),
+    assert_eq!(
+        format!("{of_the_range:?}"),
+        format!("{:?}", [(id, read[&id].clone())])
+    );
+    read.remove(&id).unwrap().unwrap()
+}
+
+async fn payout_of(pool: &PgPool, id: i64) -> PayoutProgress {
+    seen_of(pool, id).await.payout
+}
+
+async fn payout_fee_of(pool: &PgPool, id: i64) -> Option<i64> {
+    let payout = payout_of(pool, id).await;
+    match payout.amounts() {
+        Some(amounts) => amounts.fee,
+        None => panic!("{payout:?}"),
     }
 }
 
@@ -274,7 +321,7 @@ async fn what_a_payment_keeps_of_its_payout_is_read_with_the_payment() {
     let postgres = Postgres::start().await;
     let pool = migrated(&postgres).await;
     let id = stored(&pool, "PAID", 100, 3).await;
-    assert_eq!(payout_of(&pool, id).await, PayoutSeen::NotStarted);
+    assert_eq!(payout_of(&pool, id).await, PayoutProgress::NotStarted);
 
     change(
         &pool,
@@ -282,10 +329,10 @@ async fn what_a_payment_keeps_of_its_payout_is_read_with_the_payment() {
         "payout_started_at = now(), payout_owed = 97, payout_offset = 7, payout_fee = 3",
     )
     .await;
-    assert_eq!(payout_of(&pool, id).await, PayoutSeen::Quoted);
+    assert_eq!(payout_of(&pool, id).await, PayoutProgress::Quoted);
 
     change(&pool, id, "payout_posted_at = now()").await;
-    assert_eq!(payout_of(&pool, id).await, by_attempts(97, 7, false));
+    assert_eq!(payout_of(&pool, id).await, recorded(97, 7, FEE, false));
 
     for (attempt, status, paid) in [
         (1, "REFUSED", false),
@@ -293,20 +340,31 @@ async fn what_a_payment_keeps_of_its_payout_is_read_with_the_payment() {
         (3, "PAID", true),
     ] {
         attempted(&pool, id, attempt, status).await;
-        assert_eq!(payout_of(&pool, id).await, by_attempts(97, 7, paid));
+        let expected = if paid {
+            paid_by_an_old_payout(97, 7, FEE)
+        } else {
+            recorded(97, 7, FEE, false)
+        };
+        assert_eq!(payout_of(&pool, id).await, expected);
     }
     for status in ["PAID_DESPITE_REFUSAL", "CLOSED_AS_PAID", "CLOSED_BUT_PAID"] {
         let other = stored(&pool, "PAID", 100, 3).await;
         attempted(&pool, other, 1, "NOT_SENT").await;
-        assert_eq!(payout_of(&pool, other).await, PayoutSeen::Quoted);
+        assert_eq!(payout_of(&pool, other).await, PayoutProgress::Quoted);
         change(&pool, other, "payout_posted_at = now()").await;
-        assert_eq!(payout_of(&pool, other).await, by_attempts(97, 0, false));
+        assert_eq!(payout_of(&pool, other).await, recorded(97, 0, None, false));
         attempted(&pool, other, 2, status).await;
-        assert_eq!(payout_of(&pool, other).await, by_attempts(97, 0, true));
+        assert_eq!(
+            payout_of(&pool, other).await,
+            paid_by_an_old_payout(97, 0, None)
+        );
     }
 
     change(&pool, id, "payment_status = 'SETTLED', settled_at = now()").await;
-    assert_eq!(payout_of(&pool, id).await, by_attempts(97, 7, true));
+    assert_eq!(
+        payout_of(&pool, id).await,
+        paid_by_an_old_payout(97, 7, FEE)
+    );
 }
 
 #[tokio::test]
@@ -314,10 +372,16 @@ async fn a_settled_payment_that_kept_no_payout_columns_is_read_as_recorded_with_
     let postgres = Postgres::start().await;
     let pool = migrated(&postgres).await;
     let id = stored(&pool, "SETTLED", 100, 3).await;
-    assert_eq!(payout_of(&pool, id).await, by_attempts(97, 0, false));
+    assert_eq!(
+        payout_of(&pool, id).await,
+        settled_without_a_movement(97, None)
+    );
 
     attempted(&pool, id, 1, "PAID").await;
-    assert_eq!(payout_of(&pool, id).await, by_attempts(97, 0, true));
+    assert_eq!(
+        payout_of(&pool, id).await,
+        paid_by_an_old_payout(97, 0, None)
+    );
 
     change(
         &pool,
@@ -331,7 +395,9 @@ async fn a_settled_payment_that_kept_no_payout_columns_is_read_as_recorded_with_
         "refunded_amount = 40, refunded_fee = 1, refund_count = 1",
     )
     .await;
-    assert_eq!(payout_of(&pool, id).await, by_attempts(97, 0, true));
+    let seen = seen_of(&pool, id).await;
+    assert_eq!(seen.payout, paid_by_an_old_payout(97, 0, FEE));
+    assert_eq!(seen.refunded, 40);
 }
 
 #[tokio::test]
@@ -346,7 +412,6 @@ async fn a_prepared_payout_is_read_with_the_numbers_of_its_movement_and_of_its_r
          payout_posted_at = now()",
     )
     .await;
-    let prepared = |prepared: Prepared| recorded(97, 0, Transfer::Prepared(prepared));
 
     execute(
         &pool,
@@ -354,7 +419,7 @@ async fn a_prepared_payout_is_read_with_the_numbers_of_its_movement_and_of_its_r
         id,
     )
     .await;
-    assert_eq!(payout_of(&pool, id).await, prepared(Prepared::Waiting));
+    assert_eq!(payout_of(&pool, id).await, recorded(97, 0, FEE, true));
 
     execute(
         &pool,
@@ -366,7 +431,7 @@ async fn a_prepared_payout_is_read_with_the_numbers_of_its_movement_and_of_its_r
         id,
     )
     .await;
-    assert_eq!(payout_of(&pool, id).await, prepared(Prepared::Waiting));
+    assert_eq!(payout_of(&pool, id).await, in_a_batch(false, 0));
 
     execute(
         &pool,
@@ -375,10 +440,13 @@ async fn a_prepared_payout_is_read_with_the_numbers_of_its_movement_and_of_its_r
         id,
     )
     .await;
-    assert_eq!(payout_of(&pool, id).await, prepared(Prepared::Waiting));
+    assert_eq!(payout_of(&pool, id).await, in_a_batch(true, 0));
 
     change(&pool, id, "payment_status = 'SETTLED', settled_at = now()").await;
-    assert_eq!(payout_of(&pool, id).await, prepared(Prepared::Waiting));
+    assert_eq!(
+        payout_of(&pool, id).await,
+        unproven(97, 0, FEE, MissingProof::SettledBeforeItsBatch)
+    );
 
     execute(
         &pool,
@@ -389,9 +457,10 @@ async fn a_prepared_payout_is_read_with_the_numbers_of_its_movement_and_of_its_r
     .await;
     assert_eq!(
         payout_of(&pool, id).await,
-        prepared(Prepared::Moved {
+        PayoutProgress::PaidOut {
+            amounts: amounts(97, 0, FEE),
             transaction_number: 41
-        })
+        }
     );
 
     execute(
@@ -401,13 +470,7 @@ async fn a_prepared_payout_is_read_with_the_numbers_of_its_movement_and_of_its_r
         id,
     )
     .await;
-    assert_eq!(
-        payout_of(&pool, id).await,
-        prepared(Prepared::Returned {
-            transaction_number: 41,
-            return_number: 42
-        })
-    );
+    assert_eq!(payout_of(&pool, id).await, came_back());
 
     execute(
         &pool,
@@ -417,15 +480,22 @@ async fn a_prepared_payout_is_read_with_the_numbers_of_its_movement_and_of_its_r
     .await;
     assert_eq!(
         payout_of(&pool, id).await,
-        prepared(Prepared::Returned {
-            transaction_number: 41,
-            return_number: 42
-        }),
+        came_back(),
         "a payment that was not settled when its batch came back"
     );
 
     attempted(&pool, id, 1, "REFUSED").await;
-    assert_eq!(payout_of(&pool, id).await, by_attempts(97, 0, false));
+    assert_eq!(
+        payout_of(&pool, id).await,
+        unproven(
+            97,
+            0,
+            FEE,
+            MissingProof::BatchWithoutAPreparation {
+                old_payout_paid: false
+            }
+        )
+    );
 }
 
 const FIRST_BATCH: &str = "01920000-0000-7000-8000-000000000001";
@@ -475,18 +545,8 @@ async fn a_payout_that_a_later_batch_sends_again_is_read_with_how_often_it_came_
         id,
     )
     .await;
-    let again = |transfer: Prepared| {
-        PayoutSeen::Recorded(Recorded {
-            owed: 97,
-            offset: 0,
-            fee: None,
-            transfer: Transfer::Prepared(transfer),
-            sent_before: 1,
-        })
-    };
-
     linked_to(&pool, id, LATER_BATCH, 1).await;
-    assert_eq!(payout_of(&pool, id).await, again(Prepared::Waiting));
+    assert_eq!(payout_of(&pool, id).await, in_a_batch(false, 1));
 
     execute(
         &pool,
@@ -499,7 +559,7 @@ async fn a_payout_that_a_later_batch_sends_again_is_read_with_how_often_it_came_
     .await;
     assert_eq!(
         payout_of(&pool, id).await,
-        again(Prepared::Waiting),
+        in_a_batch(true, 1),
         "the payment was settled by the first batch, and the later one has not come to it"
     );
 
@@ -514,9 +574,11 @@ async fn a_payout_that_a_later_batch_sends_again_is_read_with_how_often_it_came_
     .await;
     assert_eq!(
         payout_of(&pool, id).await,
-        again(Prepared::Moved {
-            transaction_number: 43
-        })
+        PayoutProgress::PaidAgain {
+            amounts: amounts(97, 0, FEE),
+            transaction_number: 43,
+            came_back_before: NonZeroUsize::MIN
+        }
     );
 
     execute(
@@ -529,17 +591,7 @@ async fn a_payout_that_a_later_batch_sends_again_is_read_with_how_often_it_came_
         id,
     )
     .await;
-    assert_eq!(
-        payout_of(&pool, id).await,
-        recorded(
-            97,
-            0,
-            Transfer::Prepared(Prepared::Returned {
-                transaction_number: 41,
-                return_number: 42
-            })
-        )
-    );
+    assert_eq!(payout_of(&pool, id).await, came_back());
 }
 
 const SETTLED_BEFORE: i64 = 30_000;
@@ -730,7 +782,7 @@ async fn a_payout_whose_attempts_were_handed_over_is_read_as_prepared_only_once_
         id,
     )
     .await;
-    assert_eq!(payout_of(&pool, id).await, by_attempts(97, 0, false));
+    assert_eq!(payout_of(&pool, id).await, recorded(97, 0, FEE, false));
 
     execute(
         &pool,
@@ -740,7 +792,7 @@ async fn a_payout_whose_attempts_were_handed_over_is_read_as_prepared_only_once_
         id,
     )
     .await;
-    assert_eq!(payout_of(&pool, id).await, by_attempts(97, 0, false));
+    assert_eq!(payout_of(&pool, id).await, recorded(97, 0, FEE, false));
 
     execute(
         &pool,
@@ -754,8 +806,70 @@ async fn a_payout_whose_attempts_were_handed_over_is_read_as_prepared_only_once_
         id,
     )
     .await;
-    assert_eq!(
-        payout_of(&pool, id).await,
-        recorded(97, 0, Transfer::Prepared(Prepared::Waiting))
-    );
+    assert_eq!(payout_of(&pool, id).await, recorded(97, 0, FEE, true));
+}
+
+#[tokio::test]
+async fn a_payment_is_read_as_what_the_customer_paid_what_went_back_and_how_far_its_payout_is() {
+    let postgres = Postgres::start().await;
+    let pool = migrated(&postgres).await;
+    let id = stored(&pool, "PAID", 100, 3).await;
+    let read = async || {
+        let seen = seen_of(&pool, id).await;
+        (seen.status.customer_payment(), seen.refunded, seen.payout)
+    };
+    let received = CustomerPayment::Received;
+    assert_eq!(read().await, (received, 0, PayoutProgress::NotStarted));
+
+    change(
+        &pool,
+        id,
+        "refunded_amount = 40, refunded_fee = 1, refund_count = 1",
+    )
+    .await;
+    assert_eq!(read().await, (received, 40, PayoutProgress::NotStarted));
+
+    change(
+        &pool,
+        id,
+        "refunded_amount = 100, refunded_fee = 3, refund_count = 2",
+    )
+    .await;
+    let nothing_left = PayoutProgress::NothingToPay(NothingToPay::NothingLeft);
+    assert_eq!(read().await, (received, 100, nothing_left));
+
+    change(
+        &pool,
+        id,
+        "refunded_amount = 0, refunded_fee = 0, refund_count = 0, payout_started_at = now(), \
+         payout_owed = 97, payout_offset = 97, payout_fee = 3, payout_posted_at = now(), \
+         payment_status = 'SETTLED', settled_at = now()",
+    )
+    .await;
+    execute(
+        &pool,
+        "INSERT INTO payout_preparation (payment_id, batch_source) VALUES ($1, 'QUOTE')",
+        id,
+    )
+    .await;
+    let all_offset = PayoutProgress::AllOffset {
+        owed: 97,
+        fee: FEE,
+        prepared: true,
+    };
+    assert_eq!(read().await, (received, 0, all_offset));
+
+    change(&pool, id, "payout_offset = 0").await;
+    linked_to(&pool, id, FIRST_BATCH, 0).await;
+    execute(
+        &pool,
+        &format!(
+            "UPDATE payout_batch SET outcome = 'MOVED', concluded_at = now(), transaction_number = 41, \
+                 return_number = 42, settled_to = $1, settled_payments = 1, settled_at = now() \
+             WHERE batch_id = '{FIRST_BATCH}'"
+        ),
+        id,
+    )
+    .await;
+    assert_eq!(read().await, (received, 0, came_back()));
 }

@@ -23,10 +23,10 @@ use crate::domain::{
     API_KEY_RANDOM_BYTES, AccountCheck, AccountOnFile, AccountRefusal, Activation,
     AdmissionRequest, ApiKey, ApprovalDecision, Asked, AskedRefund, BankAccount, BatchPayout,
     Bucket, BusinessNumber, ChangedBy, Charge, Checkout, CheckoutSession, ClosedReview,
-    ControlReceipt, ControlSeen, Debit, DebitVoiding, FeeRate, FirstControl, IssuedKey,
-    JournalRead, KeyChange, KeyDigest, KeyHolder, KeyScope, LONGEST_STATISTICS, LedgerAnswer,
-    LedgerBooks, Listed, Membership, MembershipId, Merchant, MerchantLedger, MerchantPayout,
-    MerchantReconciliation, MerchantStanding, Mismatch, MoneyControl,
+    ControlReceipt, ControlSeen, CustomerPayment, Debit, DebitVoiding, FeeRate, FirstControl,
+    IssuedKey, JournalRead, KeyChange, KeyDigest, KeyHolder, KeyScope, LONGEST_STATISTICS,
+    LedgerAnswer, LedgerBooks, Listed, Membership, MembershipId, Merchant, MerchantLedger,
+    MerchantPayout, MerchantReconciliation, MerchantStanding, Mismatch, MoneyControl,
     NEGATIVE_BALANCE_OVERDUE_AFTER, NegativeBalance, NewPayment, NewPayoutsHeldBy, NewSession,
     OpenPermit, OpenRefunds, Page, Payment, PaymentBooks, PaymentStatus, Payout, PayoutAccountId,
     PayoutAuthorityNow, PayoutPage, PayoutStatus, PayoutsListed, Period, Posted, QuoteDiscard,
@@ -2248,7 +2248,7 @@ where
             .await?
             .ok_or(PaymentRefused::NotConfirmed)?;
         if earlier
-            && concluded.status == PaymentStatus::Paid
+            && concluded.status.customer_payment() == CustomerPayment::Received
             && self.store.close_unfinished(concluded.id).await?
         {
             error!(

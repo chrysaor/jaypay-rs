@@ -1,5 +1,5 @@
 use super::*;
-use crate::domain::{FeeRate, payout_check::PayoutSeen};
+use crate::domain::{FeeRate, payout_progress::PayoutProgress};
 
 fn price(amount: i64) -> Price {
     Price::new(amount).unwrap()
@@ -25,7 +25,8 @@ fn payment(id: i64, status: PaymentStatus, debit: Debit) -> PaymentSeen {
         id,
         status,
         debit,
-        payout: PayoutSeen::NotStarted,
+        refunded: 0,
+        payout: PayoutProgress::NotStarted,
     }
 }
 

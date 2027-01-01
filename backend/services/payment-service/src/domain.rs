@@ -17,6 +17,7 @@ pub mod ledger_check;
 pub mod payout_batch;
 pub mod payout_check;
 pub mod payout_day;
+pub mod payout_progress;
 pub mod refund_check;
 pub mod report;
 pub mod webhook;
@@ -135,6 +136,30 @@ impl PaymentStatus {
         Self::ALL
             .into_iter()
             .find(|status| status.as_str() == value)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CustomerPayment {
+    Requested,
+    Received,
+    Failed,
+}
+
+impl PaymentStatus {
+    pub fn customer_payment(self) -> CustomerPayment {
+        match self {
+            Self::Requested => CustomerPayment::Requested,
+            Self::Paid | Self::Settled => CustomerPayment::Received,
+            Self::Failed => CustomerPayment::Failed,
+        }
+    }
+
+    pub fn marked_paid_out(self) -> bool {
+        match self {
+            Self::Settled => true,
+            Self::Requested | Self::Paid | Self::Failed => false,
+        }
     }
 }
 
@@ -1006,6 +1031,15 @@ impl Payment {
         })
     }
 
+    pub fn waits_for_its_payout(&self) -> bool {
+        self.status.customer_payment() == CustomerPayment::Received
+            && !self.status.marked_paid_out()
+    }
+
+    pub fn offset_took_the_payout_whole(&self) -> bool {
+        self.status.marked_paid_out() && self.payout.is_some_and(|payout| payout.sent() == 0)
+    }
+
     pub fn refundable(&self) -> i64 {
         self.request.price.amount() - self.refunded.amount
     }
@@ -1473,11 +1507,8 @@ impl AskedRefund {
         controls: RefundControls,
         now: OffsetDateTime,
     ) -> Result<RefundSplit, RefundRefusal> {
-        match payment.status {
-            PaymentStatus::Paid | PaymentStatus::Settled => {}
-            PaymentStatus::Requested | PaymentStatus::Failed => {
-                return Err(RefundRefusal::PaymentNotPaid);
-            }
+        if payment.status.customer_payment() != CustomerPayment::Received {
+            return Err(RefundRefusal::PaymentNotPaid);
         }
         let by_a_merchant = self.requester.is_the_merchant();
         if by_a_merchant && !controls.refunds_enabled {
@@ -2243,10 +2274,11 @@ impl Checkout {
     }
 
     pub fn status(&self) -> SessionStatus {
-        match (&self.taken_by, self.payment_status()) {
-            (_, Some(PaymentStatus::Paid | PaymentStatus::Settled)) => SessionStatus::Paid,
-            (_, Some(PaymentStatus::Requested)) => SessionStatus::Open,
-            (_, Some(PaymentStatus::Failed)) | (Some(_), None) => SessionStatus::Failed,
+        let customer_payment = self.payment_status().map(PaymentStatus::customer_payment);
+        match (&self.taken_by, customer_payment) {
+            (_, Some(CustomerPayment::Received)) => SessionStatus::Paid,
+            (_, Some(CustomerPayment::Requested)) => SessionStatus::Open,
+            (_, Some(CustomerPayment::Failed)) | (Some(_), None) => SessionStatus::Failed,
             (None, None) if self.session.lapsed => SessionStatus::Expired,
             (None, None) => SessionStatus::Open,
         }

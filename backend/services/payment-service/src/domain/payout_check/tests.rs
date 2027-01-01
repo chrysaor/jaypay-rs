@@ -1,14 +1,15 @@
 use super::*;
 use crate::domain::{
-    Price,
+    PaymentStatus, Price,
     ledger_check::{CURRENCY, Debit},
+    payout_progress::{LatestBatch, PayoutRecords},
 };
 
 const MERCHANT: &str = "8";
 const OWED: i64 = 9_700;
 const FEE: i64 = 300;
 
-fn payment(status: PaymentStatus, payout: PayoutSeen) -> PaymentSeen {
+fn payment(status: PaymentStatus, payout: PayoutRecords) -> PaymentSeen {
     PaymentSeen {
         id: 71,
         status,
@@ -20,35 +21,92 @@ fn payment(status: PaymentStatus, payout: PayoutSeen) -> PaymentSeen {
             CURRENCY.to_owned(),
         )
         .unwrap(),
-        payout,
+        refunded: 0,
+        payout: PayoutProgress::read(status, &payout),
     }
 }
 
-fn recorded(offset: i64, transfer: Transfer) -> PayoutSeen {
-    PayoutSeen::Recorded(Recorded {
+#[derive(Clone, Copy, Debug)]
+struct Transfer {
+    prepared: bool,
+    old_payout_paid: bool,
+    batch: Option<LatestBatch>,
+}
+
+const NOT_STARTED: PayoutRecords = PayoutRecords {
+    started: false,
+    in_the_ledger: false,
+    amounts: PayoutAmounts {
         owed: OWED,
-        offset,
+        offset: 0,
         fee: Some(FEE),
-        transfer,
-        sent_before: 0,
-    })
+    },
+    prepared: false,
+    old_payout_paid: false,
+    batch: None,
+    came_back_before: 0,
+};
+const QUOTED: PayoutRecords = PayoutRecords {
+    started: true,
+    ..NOT_STARTED
+};
+
+fn recorded(offset: i64, transfer: Transfer) -> PayoutRecords {
+    PayoutRecords {
+        started: true,
+        in_the_ledger: true,
+        amounts: PayoutAmounts {
+            owed: OWED,
+            offset,
+            fee: Some(FEE),
+        },
+        prepared: transfer.prepared,
+        old_payout_paid: transfer.old_payout_paid,
+        batch: transfer.batch,
+        came_back_before: 0,
+    }
 }
 
 fn by_attempts(paid: bool) -> Transfer {
-    Transfer::ByAttempts { paid }
+    Transfer {
+        prepared: false,
+        old_payout_paid: paid,
+        batch: None,
+    }
+}
+
+fn waiting() -> Transfer {
+    Transfer {
+        prepared: true,
+        old_payout_paid: false,
+        batch: None,
+    }
+}
+
+fn in_an_open_batch() -> Transfer {
+    Transfer {
+        batch: Some(LatestBatch::Open),
+        ..waiting()
+    }
 }
 
 fn moved() -> Transfer {
-    Transfer::Prepared(Prepared::Moved {
-        transaction_number: 41,
-    })
+    Transfer {
+        batch: Some(LatestBatch::SettledThePayment {
+            transaction_number: 41,
+        }),
+        ..waiting()
+    }
 }
 
 fn given_back() -> Transfer {
-    Transfer::Prepared(Prepared::Returned {
-        transaction_number: 41,
-        return_number: 42,
-    })
+    Transfer {
+        batch: Some(LatestBatch::Returned {
+            transaction_number: 41,
+            return_number: 42,
+        }),
+        ..waiting()
+    }
 }
 
 fn kept(offset: i64) -> PayoutKept {
@@ -78,7 +136,7 @@ fn returned() -> PayoutKept {
     }
 }
 
-fn judged(status: PaymentStatus, payout: PayoutSeen, told: PayoutTold) -> PayoutVerdict {
+fn judged(status: PaymentStatus, payout: PayoutRecords, told: PayoutTold) -> PayoutVerdict {
     let seen = payment(status, payout);
     judge(Some(&seen), &told, ReturnEntry::CanStillBeRead, Some(&seen))
 }
@@ -100,11 +158,11 @@ use PayoutVerdict::{Agrees, CanStillStart, InProgress, NotJudged};
 #[test]
 fn a_payout_the_ledger_was_not_asked_about_is_not_judged_whatever_the_service_keeps() {
     for (status, payout) in [
-        (Paid, PayoutSeen::NotStarted),
-        (Paid, PayoutSeen::Quoted),
+        (Paid, NOT_STARTED),
+        (Paid, QUOTED),
         (Paid, recorded(0, by_attempts(true))),
         (Settled, recorded(0, by_attempts(true))),
-        (Failed, PayoutSeen::NotStarted),
+        (Failed, NOT_STARTED),
     ] {
         assert_eq!(judged(status, payout, PayoutTold::NotTold), NotJudged);
     }
@@ -161,10 +219,7 @@ fn a_payment_without_a_payout_agrees_with_a_ledger_that_keeps_none() {
         (Paid, CanStillStart),
         (Failed, Agrees),
     ] {
-        assert_eq!(
-            judged(status, PayoutSeen::NotStarted, PayoutTold::Nothing),
-            verdict
-        );
+        assert_eq!(judged(status, NOT_STARTED, PayoutTold::Nothing), verdict);
     }
     assert_eq!(
         judge(
@@ -181,11 +236,7 @@ fn a_payment_without_a_payout_agrees_with_a_ledger_that_keeps_none() {
 fn an_entry_of_a_payout_that_was_not_started_is_found() {
     for told in [kept(0), confirmed(0), returned()] {
         assert_eq!(
-            finding(judged(
-                Paid,
-                PayoutSeen::NotStarted,
-                PayoutTold::Kept(told.clone())
-            )),
+            finding(judged(Paid, NOT_STARTED, PayoutTold::Kept(told.clone()))),
             Finding::EntryOfAPayoutNotMade
         );
         assert_eq!(
@@ -203,11 +254,7 @@ fn an_entry_of_a_payout_that_was_not_started_is_found() {
 #[test]
 fn an_entry_of_a_payout_of_a_payment_that_failed_or_is_still_asked_is_found() {
     for (status, without_an_entry) in [(Failed, Agrees), (Requested, CanStillStart)] {
-        for payout in [
-            PayoutSeen::NotStarted,
-            PayoutSeen::Quoted,
-            recorded(0, by_attempts(true)),
-        ] {
+        for payout in [NOT_STARTED, QUOTED, recorded(0, by_attempts(true))] {
             assert_eq!(
                 found(judged(status, payout, PayoutTold::Kept(confirmed(0)))),
                 (
@@ -237,7 +284,7 @@ fn a_payout_that_is_started_and_not_yet_recorded_is_in_progress_whatever_the_led
             ..kept(0)
         }),
     ] {
-        assert_eq!(judged(Paid, PayoutSeen::Quoted, told), InProgress);
+        assert_eq!(judged(Paid, QUOTED, told), InProgress);
     }
 }
 
@@ -248,7 +295,7 @@ fn a_recorded_payout_without_its_entry_is_found() {
         (Paid, 0, by_attempts(true)),
         (Settled, 0, by_attempts(true)),
         (Settled, OWED, by_attempts(false)),
-        (Paid, 0, Transfer::Prepared(Prepared::Waiting)),
+        (Paid, 0, waiting()),
         (Settled, 0, moved()),
     ] {
         assert_eq!(
@@ -347,12 +394,7 @@ fn a_payout_the_bank_paid_is_in_progress_until_the_payment_is_settled() {
 
 #[test]
 fn a_settled_payout_without_its_confirmation_is_found() {
-    for transfer in [
-        by_attempts(true),
-        by_attempts(false),
-        moved(),
-        Transfer::Prepared(Prepared::Waiting),
-    ] {
+    for transfer in [by_attempts(true), by_attempts(false), moved(), waiting()] {
         assert_eq!(
             found(judged(
                 Settled,
@@ -407,9 +449,9 @@ fn a_confirmation_of_a_payout_that_no_attempt_paid_is_found() {
 
 #[test]
 fn a_ledger_one_step_ahead_of_a_prepared_payout_is_in_progress() {
-    let waiting = Transfer::Prepared(Prepared::Waiting);
+    let waiting = waiting();
     for (payout, told) in [
-        (PayoutSeen::Quoted, kept(0)),
+        (QUOTED, kept(0)),
         (recorded(0, waiting), kept(0)),
         (recorded(0, waiting), confirmed(0)),
         (recorded(0, waiting), returned()),
@@ -442,10 +484,7 @@ fn a_return_the_service_should_have_read_by_now_is_found_only_while_it_keeps_the
         )
     );
     assert_eq!(should_have_been_read(Settled, given_back()), Agrees);
-    assert_eq!(
-        should_have_been_read(Paid, Transfer::Prepared(Prepared::Waiting)),
-        InProgress
-    );
+    assert_eq!(should_have_been_read(Paid, waiting()), InProgress);
 }
 
 #[test]
@@ -603,10 +642,13 @@ fn a_payout_of_another_merchant_another_amount_or_another_offset_alone_is_found(
     }
 }
 
-fn with_the_fee(fee: Option<i64>, payout: PayoutSeen) -> PayoutSeen {
-    match payout {
-        PayoutSeen::Recorded(recorded) => PayoutSeen::Recorded(Recorded { fee, ..recorded }),
-        other => other,
+fn with_the_fee(fee: Option<i64>, payout: PayoutRecords) -> PayoutRecords {
+    PayoutRecords {
+        amounts: PayoutAmounts {
+            fee,
+            ..payout.amounts
+        },
+        ..payout
     }
 }
 
@@ -620,7 +662,7 @@ fn a_payout_of_another_fee_alone_is_found_at_every_step_and_shows_both_fees() {
         (Paid, by_attempts(false), kept(0)),
         (Paid, by_attempts(true), confirmed(0)),
         (Settled, by_attempts(true), confirmed(0)),
-        (Paid, Transfer::Prepared(Prepared::Waiting), kept(0)),
+        (Paid, waiting(), kept(0)),
         (Settled, moved(), confirmed(0)),
         (Settled, given_back(), returned()),
     ] {
@@ -733,14 +775,14 @@ fn entries_of_a_payout_that_do_not_hold_together_are_found_whatever_the_service_
         })
     };
     for (status, payout, payment_service) in [
-        (Paid, PayoutSeen::NotStarted, "no payout"),
-        (Paid, PayoutSeen::Quoted, "no payout"),
+        (Paid, NOT_STARTED, "no payout"),
+        (Paid, QUOTED, "no payout"),
         (
             Settled,
             recorded(0, by_attempts(true)),
             "merchant 8, owed 9700, offset 0, sent 9700",
         ),
-        (Failed, PayoutSeen::NotStarted, "no payout"),
+        (Failed, NOT_STARTED, "no payout"),
     ] {
         assert_eq!(
             found(judged(status, payout, broken())),
@@ -770,14 +812,11 @@ fn what_the_ledger_shows_of_a_payout_is_cut_like_the_rest_of_its_evidence() {
     );
 }
 
-fn sent_again(transfer: Transfer, sent_before: usize) -> PayoutSeen {
-    PayoutSeen::Recorded(Recorded {
-        owed: OWED,
-        offset: 0,
-        fee: Some(FEE),
-        transfer,
-        sent_before,
-    })
+fn sent_again(transfer: Transfer, came_back_before: usize) -> PayoutRecords {
+    PayoutRecords {
+        came_back_before,
+        ..recorded(0, transfer)
+    }
 }
 
 fn told_after(sent_before: usize, kept: PayoutKept) -> PayoutTold {
@@ -789,7 +828,7 @@ fn told_after(sent_before: usize, kept: PayoutKept) -> PayoutTold {
 
 #[test]
 fn a_payout_sent_again_is_judged_like_the_first_one_when_both_count_the_same_returns() {
-    let waiting = Transfer::Prepared(Prepared::Waiting);
+    let waiting = in_an_open_batch();
     for (transfer, told, verdict) in [
         (waiting, kept(0), InProgress),
         (waiting, confirmed(0), InProgress),
@@ -825,7 +864,7 @@ fn a_ledger_and_a_service_that_count_other_returns_of_a_payout_are_between_two_s
     for (transfer, ours, told, theirs) in [
         (given_back(), 0, kept(0), 1),
         (given_back(), 0, confirmed(0), 1),
-        (Transfer::Prepared(Prepared::Waiting), 1, returned(), 0),
+        (in_an_open_batch(), 1, returned(), 0),
         (moved(), 2, confirmed(0), 1),
     ] {
         assert_eq!(
@@ -845,5 +884,44 @@ fn a_ledger_and_a_service_that_count_other_returns_of_a_payout_are_between_two_s
             told_after(1, kept(0))
         )),
         Finding::PayoutWithoutAnEntry
+    );
+}
+
+#[test]
+fn a_batch_that_takes_a_payment_and_is_moved_by_the_bank_between_the_two_reads_is_judged_as_before()
+{
+    let in_a_batch = |batch: LatestBatch| Transfer {
+        batch: Some(batch),
+        ..waiting()
+    };
+    let steps = [
+        recorded(0, waiting()),
+        recorded(0, in_an_open_batch()),
+        recorded(0, in_a_batch(LatestBatch::Moved)),
+    ]
+    .map(|payout| payment(Paid, payout));
+    for before in &steps {
+        for after in &steps {
+            assert_eq!(
+                judge(
+                    Some(before),
+                    &PayoutTold::Kept(confirmed(0)),
+                    ReturnEntry::CanStillBeRead,
+                    Some(after)
+                ),
+                InProgress,
+                "{before:?} {after:?}"
+            );
+        }
+    }
+    let settled = payment(Settled, recorded(0, moved()));
+    assert_eq!(
+        judge(
+            Some(&steps[2]),
+            &PayoutTold::Kept(confirmed(0)),
+            ReturnEntry::CanStillBeRead,
+            Some(&settled)
+        ),
+        NotJudged
     );
 }

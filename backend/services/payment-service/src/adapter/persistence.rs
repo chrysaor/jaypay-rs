@@ -1194,7 +1194,7 @@ fn order_id(row: &PgRow) -> Result<Option<OrderId>, StoreFailed> {
 
 fn received_payment(row: &PgRow) -> Result<ReceivedPayment, StoreFailed> {
     let payment = payment(row)?;
-    let unpaid = if payment.status == PaymentStatus::Paid {
+    let unpaid = if payment.waits_for_its_payout() {
         Some(waiting(row)?)
     } else {
         None

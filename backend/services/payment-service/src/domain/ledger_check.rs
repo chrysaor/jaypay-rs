@@ -1,4 +1,6 @@
-use super::{PaymentStatus, Price, debit_request_id, payout_check::PayoutSeen};
+use super::{
+    CustomerPayment, PaymentStatus, Price, debit_request_id, payout_progress::PayoutProgress,
+};
 
 pub const CURRENCY: &str = "KRW";
 pub const LONGEST_LEDGER_EVIDENCE: usize = 4_000;
@@ -50,13 +52,24 @@ pub enum Kept {
     Disagrees(Evidence),
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug)]
 pub struct PaymentSeen {
     pub id: i64,
     pub status: PaymentStatus,
     pub debit: Debit,
-    pub payout: PayoutSeen,
+    pub refunded: i64,
+    pub payout: PayoutProgress,
 }
+
+impl PartialEq for PaymentSeen {
+    fn eq(&self, other: &Self) -> bool {
+        let to_the_ledger =
+            |seen: &Self| (seen.id, seen.status, seen.payout.as_the_ledger_can_tell());
+        to_the_ledger(self) == to_the_ledger(other) && self.debit == other.debit
+    }
+}
+
+impl Eq for PaymentSeen {}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Finding {
@@ -201,13 +214,13 @@ impl PaymentSeen {
     }
 
     fn against(&self, kept: &Kept) -> Result<Verdict, Finding> {
-        use PaymentStatus::{Failed, Paid, Requested, Settled};
-        match (self.status, kept) {
+        use CustomerPayment::{Failed, Received, Requested};
+        match (self.status.customer_payment(), kept) {
             (_, Kept::Disagrees(_)) => Err(Finding::LedgerEvidenceBroken),
             (Requested, _) => Ok(Verdict::Open),
-            (Paid | Settled, Kept::Debited(debit)) if *debit == self.debit => Ok(Verdict::Agrees),
-            (Paid | Settled, Kept::Debited(_)) => Err(Finding::DebitDiffers),
-            (Paid | Settled, Kept::Nothing | Kept::Failed(_) | Kept::Voided(_)) => {
+            (Received, Kept::Debited(debit)) if *debit == self.debit => Ok(Verdict::Agrees),
+            (Received, Kept::Debited(_)) => Err(Finding::DebitDiffers),
+            (Received, Kept::Nothing | Kept::Failed(_) | Kept::Voided(_)) => {
                 Err(Finding::PaymentWithoutADebit)
             }
             (Failed, Kept::Debited(_)) => Err(Finding::DebitOfAFailedPayment),

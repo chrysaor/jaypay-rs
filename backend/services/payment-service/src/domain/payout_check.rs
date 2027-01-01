@@ -1,43 +1,10 @@
 use std::time::Duration;
 
 use super::{
-    PaymentStatus,
+    CustomerPayment,
     ledger_check::{Evidence, Finding, Found, PaymentSeen, cut},
+    payout_progress::{MissingProof, PayoutAmounts, PayoutProgress},
 };
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Prepared {
-    Waiting,
-    Moved {
-        transaction_number: i64,
-    },
-    Returned {
-        transaction_number: i64,
-        return_number: i64,
-    },
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Transfer {
-    ByAttempts { paid: bool },
-    Prepared(Prepared),
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Recorded {
-    pub owed: i64,
-    pub offset: i64,
-    pub fee: Option<i64>,
-    pub transfer: Transfer,
-    pub sent_before: usize,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum PayoutSeen {
-    NotStarted,
-    Quoted,
-    Recorded(Recorded),
-}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PayoutKept {
@@ -111,12 +78,15 @@ fn shown(fee: Option<i64>) -> String {
 const NO_PAYMENT: &str = "no payment";
 const NO_PAYOUT: &str = "no payout";
 
-impl Recorded {
-    pub fn sent(&self) -> i64 {
-        self.owed - self.offset
-    }
+struct Recorded<'a> {
+    merchant: &'a str,
+    amounts: PayoutAmounts,
+    progress: PayoutProgress,
+    marked_paid_out: bool,
+}
 
-    fn evidence(&self, merchant: &str, bank: Bank, fee: Option<i64>) -> String {
+impl Recorded<'_> {
+    fn evidence(&self, bank: Bank, fee: Option<i64>) -> String {
         let bank = match bank {
             Bank::NotCompared => "",
             Bank::HasNothingToSend => ", nothing for the bank to pay",
@@ -125,16 +95,18 @@ impl Recorded {
             Bank::PaidAndGotItBack => ", paid by the bank and returned to it",
         };
         format!(
-            "merchant {merchant}, owed {}, offset {}, sent {}{}{bank}",
-            self.owed,
-            self.offset,
-            self.sent(),
+            "merchant {}, owed {}, offset {}, sent {}{}{bank}",
+            self.merchant,
+            self.amounts.owed,
+            self.amounts.offset,
+            self.amounts.sent(),
             shown(fee)
         )
     }
 
     fn other_fees(&self, kept: &PayoutKept) -> Option<OtherFees> {
-        self.fee
+        self.amounts
+            .fee
             .zip(kept.fee)
             .filter(|(of_the_payment, of_the_ledger)| of_the_payment != of_the_ledger)
             .map(|(of_the_payment, of_the_ledger)| OtherFees {
@@ -143,25 +115,22 @@ impl Recorded {
             })
     }
 
-    fn is_the_one(&self, merchant: &str, kept: &PayoutKept) -> bool {
-        kept.merchant == merchant && kept.amount == self.owed && kept.offset == self.offset
+    fn is_the_one(&self, kept: &PayoutKept) -> bool {
+        kept.merchant == self.merchant
+            && kept.amount == self.amounts.owed
+            && kept.offset == self.amounts.offset
     }
 
-    fn against(
-        &self,
-        settled: bool,
-        kept: &PayoutKept,
-        entry: ReturnEntry,
-    ) -> Result<PayoutVerdict, Differing> {
+    fn against(&self, kept: &PayoutKept, entry: ReturnEntry) -> Result<PayoutVerdict, Differing> {
         let differs = |finding: Finding, bank: Bank| Differing {
             finding,
             bank,
             entries: Entries::Compared,
             fees: None,
         };
-        let moved = kept.confirmed || kept.returned;
-        if settled && self.sent() == 0 {
-            return if moved {
+        let marked = self.marked_paid_out;
+        if marked && self.amounts.sent() == 0 {
+            return if kept.confirmed || kept.returned {
                 Err(differs(
                     Finding::EntryOfAPayoutNotMade,
                     Bank::HasNothingToSend,
@@ -170,71 +139,125 @@ impl Recorded {
                 Ok(PayoutVerdict::Agrees)
             };
         }
-        if matches!(self.transfer, Transfer::Prepared(_)) && kept.sent_before != self.sent_before {
+        let old_payout_paid = old_payout_paid(&self.progress);
+        if old_payout_paid.is_none() && kept.sent_before != self.progress.came_back_before() {
             return Ok(PayoutVerdict::InProgress);
         }
-        match self.transfer {
-            Transfer::Prepared(Prepared::Waiting) if self.sent_before > 0 => {
-                Ok(PayoutVerdict::InProgress)
-            }
-            Transfer::Prepared(Prepared::Returned { .. }) if kept.confirmed && kept.returned => {
+        match (self.progress, old_payout_paid) {
+            (
+                PayoutProgress::InABatch {
+                    came_back_before: 1..,
+                    ..
+                },
+                _,
+            ) => Ok(PayoutVerdict::InProgress),
+            (PayoutProgress::Returned { .. }, _) if kept.confirmed && kept.returned => {
                 Ok(PayoutVerdict::Agrees)
             }
-            Transfer::Prepared(Prepared::Returned { .. }) => Err(differs(
+            (PayoutProgress::Returned { .. }, _) => Err(differs(
                 Finding::PayoutWithoutAnEntry,
                 Bank::PaidAndGotItBack,
             )),
-            Transfer::Prepared(Prepared::Moved { .. }) if !kept.confirmed => {
+            (PayoutProgress::PaidOut { .. } | PayoutProgress::PaidAgain { .. }, _)
+                if !kept.confirmed =>
+            {
                 Err(differs(Finding::PayoutWithoutAnEntry, Bank::Paid))
             }
-            Transfer::Prepared(Prepared::Moved { .. }) if kept.returned => match entry {
-                ReturnEntry::CanStillBeRead => Ok(PayoutVerdict::InProgress),
-                ReturnEntry::ShouldHaveBeenRead => {
-                    Err(differs(Finding::EntryOfAPayoutNotMade, Bank::Paid))
+            (PayoutProgress::PaidOut { .. } | PayoutProgress::PaidAgain { .. }, _)
+                if kept.returned =>
+            {
+                match entry {
+                    ReturnEntry::CanStillBeRead => Ok(PayoutVerdict::InProgress),
+                    ReturnEntry::ShouldHaveBeenRead => {
+                        Err(differs(Finding::EntryOfAPayoutNotMade, Bank::Paid))
+                    }
                 }
-            },
-            Transfer::Prepared(Prepared::Moved { .. }) => Ok(PayoutVerdict::Agrees),
-            _ if settled && !kept.confirmed => {
+            }
+            (PayoutProgress::PaidOut { .. } | PayoutProgress::PaidAgain { .. }, _) => {
+                Ok(PayoutVerdict::Agrees)
+            }
+            _ if marked && !kept.confirmed => {
                 Err(differs(Finding::PayoutWithoutAnEntry, Bank::Paid))
             }
-            Transfer::Prepared(Prepared::Waiting) => Ok(PayoutVerdict::InProgress),
-            Transfer::ByAttempts { .. } if kept.returned => {
-                Err(differs(Finding::EntryOfAPayoutNotMade, Bank::NotCompared))
-            }
-            Transfer::ByAttempts { .. } if settled => Ok(PayoutVerdict::Agrees),
-            Transfer::ByAttempts { paid: false } if kept.confirmed => {
+            (_, None) => Ok(PayoutVerdict::InProgress),
+            _ if kept.returned => Err(differs(Finding::EntryOfAPayoutNotMade, Bank::NotCompared)),
+            _ if marked => Ok(PayoutVerdict::Agrees),
+            (_, Some(false)) if kept.confirmed => {
                 Err(differs(Finding::EntryOfAPayoutNotMade, Bank::DidNotPay))
             }
-            Transfer::ByAttempts { .. } => Ok(PayoutVerdict::InProgress),
+            (_, Some(_)) => Ok(PayoutVerdict::InProgress),
         }
     }
 }
 
-impl PayoutSeen {
-    pub fn evidence(&self) -> String {
-        let Self::Recorded(recorded) = self else {
-            return match self {
-                Self::Quoted => "a payout that is not recorded".to_owned(),
-                _ => NO_PAYOUT.to_owned(),
-            };
-        };
-        let transfer = match recorded.transfer {
-            Transfer::ByAttempts { paid: true } => "paid by an attempt".to_owned(),
-            Transfer::ByAttempts { paid: false } => "not paid by an attempt".to_owned(),
-            Transfer::Prepared(Prepared::Waiting) => "prepared".to_owned(),
-            Transfer::Prepared(Prepared::Moved { transaction_number }) => {
-                format!("moved as {transaction_number}")
+fn old_payout_paid(progress: &PayoutProgress) -> Option<bool> {
+    use MissingProof::{
+        BatchWithoutAPreparation, OffsetNotInTheLedger, OldPayoutNotInTheLedger,
+        SettledBeforeItsBatch, SettledWithoutAMovement,
+    };
+    match *progress {
+        PayoutProgress::PaidByAnOldPayout(_) => Some(true),
+        PayoutProgress::Recorded { prepared, .. } | PayoutProgress::AllOffset { prepared, .. } => {
+            (!prepared).then_some(false)
+        }
+        PayoutProgress::Unproven { missing, .. } => match missing {
+            SettledWithoutAMovement { prepared } | OffsetNotInTheLedger { prepared } => {
+                (!prepared).then_some(false)
             }
-            Transfer::Prepared(Prepared::Returned {
-                transaction_number,
-                return_number,
-            }) => format!("moved as {transaction_number} and returned as {return_number}"),
-        };
-        format!(
-            "a payout of {} with the offset {}, {transfer}",
-            recorded.owed, recorded.offset
-        )
+            BatchWithoutAPreparation { old_payout_paid } => Some(old_payout_paid),
+            OldPayoutNotInTheLedger => Some(true),
+            SettledBeforeItsBatch => None,
+        },
+        PayoutProgress::NothingToPay(_)
+        | PayoutProgress::NotStarted
+        | PayoutProgress::Quoted
+        | PayoutProgress::InABatch { .. }
+        | PayoutProgress::PaidOut { .. }
+        | PayoutProgress::PaidAgain { .. }
+        | PayoutProgress::Returned { .. } => None,
     }
+}
+
+fn not_in_the_ledger_yet(progress: &PayoutProgress) -> bool {
+    matches!(
+        progress,
+        PayoutProgress::Quoted
+            | PayoutProgress::Unproven {
+                missing: MissingProof::OldPayoutNotInTheLedger,
+                ..
+            }
+    )
+}
+
+pub fn payout_evidence(progress: &PayoutProgress) -> String {
+    if not_in_the_ledger_yet(progress) {
+        return "a payout that is not recorded".to_owned();
+    }
+    let Some(amounts) = progress.amounts() else {
+        return NO_PAYOUT.to_owned();
+    };
+    let transfer = match *progress {
+        PayoutProgress::PaidOut {
+            transaction_number, ..
+        }
+        | PayoutProgress::PaidAgain {
+            transaction_number, ..
+        } => format!("moved as {transaction_number}"),
+        PayoutProgress::Returned {
+            transaction_number,
+            return_number,
+            ..
+        } => format!("moved as {transaction_number} and returned as {return_number}"),
+        _ => match old_payout_paid(progress) {
+            Some(true) => "paid by an attempt".to_owned(),
+            Some(false) => "not paid by an attempt".to_owned(),
+            None => "prepared".to_owned(),
+        },
+    };
+    format!(
+        "a payout of {} with the offset {}, {transfer}",
+        amounts.owed, amounts.offset
+    )
 }
 
 impl PayoutKept {
@@ -283,15 +306,9 @@ impl PayoutTold {
 
 enum Held<'a> {
     NoPayment,
-    NoPayout {
-        can_still_start: bool,
-    },
+    NoPayout { can_still_start: bool },
     Quoted,
-    Recorded {
-        merchant: &'a str,
-        payout: &'a Recorded,
-        settled: bool,
-    },
+    Recorded(Recorded<'a>),
 }
 
 impl<'a> Held<'a> {
@@ -299,17 +316,25 @@ impl<'a> Held<'a> {
         let Some(payment) = payment else {
             return Self::NoPayment;
         };
-        let pays_out = matches!(payment.status, PaymentStatus::Paid | PaymentStatus::Settled);
-        match &payment.payout {
-            PayoutSeen::Recorded(payout) if pays_out => Self::Recorded {
+        let customer_payment = payment.status.customer_payment();
+        if customer_payment != CustomerPayment::Received {
+            return Self::NoPayout {
+                can_still_start: customer_payment == CustomerPayment::Requested,
+            };
+        }
+        if not_in_the_ledger_yet(&payment.payout) {
+            return Self::Quoted;
+        }
+        match payment.payout.amounts() {
+            None => Self::NoPayout {
+                can_still_start: true,
+            },
+            Some(amounts) => Self::Recorded(Recorded {
                 merchant: payment.debit.merchant(),
-                payout,
-                settled: payment.status == PaymentStatus::Settled,
-            },
-            PayoutSeen::Quoted if pays_out => Self::Quoted,
-            _ => Self::NoPayout {
-                can_still_start: payment.status != PaymentStatus::Failed,
-            },
+                amounts,
+                progress: payment.payout,
+                marked_paid_out: payment.status.marked_paid_out(),
+            }),
         }
     }
 
@@ -317,9 +342,7 @@ impl<'a> Held<'a> {
         match self {
             Self::NoPayment => NO_PAYMENT.to_owned(),
             Self::NoPayout { .. } | Self::Quoted => NO_PAYOUT.to_owned(),
-            Self::Recorded {
-                merchant, payout, ..
-            } => payout.evidence(merchant, bank, fee),
+            Self::Recorded(payout) => payout.evidence(bank, fee),
         }
     }
 
@@ -354,17 +377,10 @@ impl<'a> Held<'a> {
             (Self::NoPayment | Self::NoPayout { .. }, Some(_)) => {
                 Err(entries(Finding::EntryOfAPayoutNotMade))
             }
-            (Self::Recorded { .. }, None) => Err(amounts(Finding::PayoutWithoutAnEntry)),
-            (
-                Self::Recorded {
-                    merchant,
-                    payout,
-                    settled,
-                },
-                Some(kept),
-            ) => {
+            (Self::Recorded(_), None) => Err(amounts(Finding::PayoutWithoutAnEntry)),
+            (Self::Recorded(payout), Some(kept)) => {
                 let fees = payout.other_fees(kept);
-                if fees.is_some() || !payout.is_the_one(merchant, kept) {
+                if fees.is_some() || !payout.is_the_one(kept) {
                     return Err(Differing {
                         fees,
                         ..amounts(Finding::PayoutDiffers)
@@ -373,7 +389,7 @@ impl<'a> Held<'a> {
                 if kept.paid_again > 0 && !kept.confirmed {
                     return Err(entries(Finding::PayoutDiffers));
                 }
-                payout.against(*settled, kept, entry)
+                payout.against(kept, entry)
             }
         }
     }
