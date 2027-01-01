@@ -23,11 +23,12 @@ use jaypay_common::{
     service_identity::{Guard, TOKEN_HEADER, guard},
 };
 use payment_service::{
-    Neighbours, Payments, Policy, Settlement, SettlementGauges,
+    Neighbours, Payments, PayoutsRunIn, Policy, Settlement,
     adapter::{
         batch_payouts::{BatchPayouts, JOB, Pace},
         encryption::Aes,
         ledger_pass::PassTiming,
+        metrics::SettlementRuns,
     },
     application::SettlementRun,
 };
@@ -350,7 +351,7 @@ impl Paying {
             jaypay_business_zone::BusinessZone::named("Asia/Tokyo").unwrap(),
             "payment-service-under-test".to_owned(),
             payment_service::adapter::batch_payouts::Pace::default(),
-            payment_service::adapter::metrics::SettlementRuns::default(),
+            SettlementRuns::default(),
         );
         let read = payment_service::read_model(
             &metrics,
@@ -387,7 +388,12 @@ impl Paying {
         policy.payouts.payouts_a_request = at_once.min(policy.payouts.payouts_a_request);
         let neighbours = self.neighbours.clone();
         let database = payment_database(&self.joined).await;
-        let store = payment_service::store(database.clone(), &metrics, business_zone());
+        let store = payment_service::store(
+            database.clone(),
+            &metrics,
+            business_zone(),
+            PayoutsRunIn::Service,
+        );
         let settlement = Arc::new(
             payment_service::settlement(
                 store.clone(),
@@ -414,7 +420,7 @@ impl Paying {
                 &settlement,
                 &database,
                 business_zone(),
-                &SettlementGauges::new(&metrics),
+                SettlementRuns::default(),
                 pace,
             ),
             payments,
