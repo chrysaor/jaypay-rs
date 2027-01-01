@@ -20,7 +20,7 @@ def snapshot(commit, target):
     if not re.fullmatch("[a-f0-9]{40}", commit):
         raise Incompatible("Dev compatibility needs a full Git commit")
     result = subprocess.run(["git", "archive", "--format=tar", commit, "deploy"], capture_output=True,
-                            env={"PATH": os.environ["PATH"], "GIT_NO_LAZY_FETCH": "1"})
+                            env={"PATH": os.environ["PATH"], "GIT_NO_LAZY_FETCH": "1", "GIT_NO_REPLACE_OBJECTS": "1"})
     if result.returncode:
         raise Incompatible(f"fetch commit {commit} before checking Dev compatibility")
     with tarfile.open(fileobj=io.BytesIO(result.stdout)) as archive:
