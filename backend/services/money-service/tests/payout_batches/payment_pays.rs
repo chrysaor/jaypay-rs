@@ -373,9 +373,9 @@ async fn two_instances_that_both_believe_they_hold_the_run_pay_each_merchant_onc
     for _ in 0..3 {
         let mut together = JoinSet::new();
         for instance in &instances {
-            let payments = instance.payments.clone();
+            let settlement = instance.settlement.clone();
             together.spawn(async move {
-                payments
+                settlement
                     .pay_merchants_by_batch(&business_zone(), &Unleased)
                     .await
                     .unwrap()
@@ -785,7 +785,7 @@ async fn a_return_or_a_hold_between_two_pages_leaves_the_payments_after_it_paid(
         };
 
         instance
-            .payments
+            .settlement
             .pay_merchants_by_batch(&business_zone(), &between)
             .await
             .unwrap();
@@ -1238,7 +1238,7 @@ async fn a_stop_between_two_requests_leaves_the_payouts_after_it_for_the_run_aft
     };
     for _ in 0..50 {
         instance
-            .payments
+            .settlement
             .pay_merchants_by_batch(&business_zone(), &stopped)
             .await
             .unwrap();
@@ -1600,7 +1600,7 @@ async fn a_batch_the_ledger_makes_of_returned_money_before_settlement_read_the_r
     let made_by_the_ledger = [(2, 2 * NET, false), (1, NET, false), (3, 3 * NET, true)];
 
     instance
-        .payments
+        .settlement
         .pay_merchants_by_batch(&business_zone(), &between)
         .await
         .unwrap();
@@ -1610,7 +1610,7 @@ async fn a_batch_the_ledger_makes_of_returned_money_before_settlement_read_the_r
     assert_eq!(paying.kept().await, std::slice::from_ref(&first));
     for _ in 0..2 {
         let run = instance
-            .payments
+            .settlement
             .pay_merchants_by_batch(&business_zone(), &Unleased)
             .await
             .unwrap();

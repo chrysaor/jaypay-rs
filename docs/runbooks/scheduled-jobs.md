@@ -145,7 +145,7 @@ FROM payout_batch_recheck WHERE batch_id = '<batch id>' ORDER BY recheck_id;
 
 ## The payouts of the merchants
 
-`pay-merchants-by-batch` of payment-service is a scheduled job too, decision [0291](../decisions/archive/0.23.0/0291-a-merchant-is-paid-once-a-banking-day-by-one-transfer-for-many-payments.md). Every 5 minutes it pays the merchants of the day and reads how their batches ended, see [the steps](../flow-states.md#batches-of-the-payouts-in-payment-service). payment-service starts it itself in every environment and looks every 10 seconds. No switch of payment-service turns it off since 0.23.0, decision [0323](../decisions/archive/0.23.0/0323-the-sender-of-one-payout-for-each-payment-is-deleted.md).
+`pay-merchants-by-batch` of payment-service is a scheduled job too, decision [0291](../decisions/archive/0.23.0/0291-a-merchant-is-paid-once-a-banking-day-by-one-transfer-for-many-payments.md). Every 5 minutes it pays the merchants of the day and reads how their batches ended, see [the steps](../flow-states.md#batches-of-the-payouts-in-payment-service). payment-service starts it itself in every environment and looks every 10 seconds, unless [a setting](#where-the-payouts-run) gives it to `payment-service-jobs`. No switch of payment-service turns it off since 0.23.0, decision [0323](../decisions/archive/0.23.0/0323-the-sender-of-one-payout-for-each-payment-is-deleted.md).
 
 - **Read, pause and start it** with `/payment/jobs/pay-merchants-by-batch` or on the Scheduled jobs page, as the checks. While the job is paused no merchant is paid and no payment of a moved batch is settled, and what is at the bank already goes on. A pause has no alert. The [Payout batches page](payouts-by-batch.md#why-a-merchant-waits) shows how far each batch is and why a merchant waits. A [stop of the payouts](../flow-states.md#blocks-of-the-payouts) keeps it from sending.
 - **The runs** are the rows of `scheduled_job_run` in the database `payment`: `SELECT run_id, slot_start, started_at, moved_at, leased_by, done, result, failure, slots_passed_over, ended_at FROM scheduled_job_run WHERE job_name = 'pay-merchants-by-batch' ORDER BY run_id DESC LIMIT 24`. `done` is the number of payouts the ledger recorded. It grows while the run goes on.
@@ -156,6 +156,25 @@ FROM payout_batch_recheck WHERE batch_id = '<batch id>' ORDER BY recheck_id;
 | `leased_by` is set and `leased_until` is over | The instance died in the run | Nothing. The next look of any instance takes the same run |
 | `slots_passed_over` above 0 | A run took longer than its slot, as with a merchant of many payments, or no instance ran | Nothing is run again for a slot |
 | The run is `DONE` and a merchant was not paid | It waits | Read [why](payouts-by-batch.md#why-a-merchant-waits) |
+
+### Where the payouts run
+
+`PAYMENT_PAYOUTS_RUN_IN` says which process of payment-service looks for the job, decision [0336](../decisions/0336-one-setting-says-which-process-pays-the-merchants-until-it-was-measured.md). It is there to measure both places and goes with the one that is not chosen.
+
+| Value | Who pays | What `payment-service-jobs` needs |
+| --- | --- | --- |
+| `service`, also when it is not set | Each instance of payment-service | Nothing more than for the check |
+| `jobs` | `payment-service-jobs` | `SERVICE_BANKING_URL`, `KAFKA_BOOTSTRAP_SERVERS` and `BUSINESS_TIME_ZONE`, as payment-service has them, and the way to banking-service and Kafka |
+
+- **Set it on both processes in one change.** Each reads it at its start and ends with an error that names the variable when the value is another word. During the rollout both may look, and the lease lets one of them hold a run.
+- **The requests stay where they are.** payment-service answers the state, the pause, the resume and the request to run in both places.
+- **The alert of a stop** comes from the process that pays: with `jobs`, `SettlementPayoutsStopped` names an instance of `payment-service-jobs`.
+- **To go back**, set `service` on both. A run that was open is taken over when its lease ends, 6 minutes later at most.
+
+| What you see | What it means | What to do |
+| --- | --- | --- |
+| `OVERDUE` on the job, and no pod looks | payment-service is set to `jobs` and `payment-service-jobs` is not, or is not there | Compare the variable on both, then read the pod as for [the checks](#where-the-checks-run) |
+| `ServiceDown` with `service` `payment-service-jobs` while the payouts run there | No merchant is paid and no check runs. What is at the bank goes on | As for the checks. It needs banking-service and Kafka for the payouts, and starts without them |
 
 ## What this does not do
 

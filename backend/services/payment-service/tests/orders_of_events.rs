@@ -1723,7 +1723,12 @@ impl Stack {
             money: neighbour,
         };
         let policy = test_policy();
-        let store = payment_service::store(database.clone(), &metrics, policy.zone.clone());
+        let store = payment_service::store(
+            database.clone(),
+            &metrics,
+            policy.zone.clone(),
+            payment_service::PayoutsRunIn::Service,
+        );
         let settlement = Arc::new(
             payment_service::settlement(
                 store.clone(),

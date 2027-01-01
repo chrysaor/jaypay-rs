@@ -13,6 +13,8 @@ What each release adds and changes, newest first. Every PR into `main` that chan
 
 - The membership service can rehearse an injected key for AWS. It verifies a fixture from the original writer before opening the database. Deployed environments continue to use Vault ([#1232](https://github.com/chrysaor/jaypay-rs/issues/1232))
 
+- `PAYMENT_PAYOUTS_RUN_IN` says which process of payment-service pays the merchants: `service`, as before and when it is not set, or `jobs` for `payment-service-jobs`, which then also reads `SERVICE_BANKING_URL`, `KAFKA_BOOTSTRAP_SERVERS` and `BUSINESS_TIME_ZONE` and serves `jaypay_settlement_payouts_stopped` in place of the service. It is there to measure both places and goes with the one that is not chosen. Neither Compose nor the charts set it yet, see [where the payouts run](docs/runbooks/scheduled-jobs.md#where-the-payouts-run) ([#483](https://github.com/chrysaor/jaypay-rs/issues/483))
+
 ### Changed
 
 - The check of the members of before 0.23.0 against the bank is gone: its two requests, their routes of the gateway and the calls of membership-service to banking-service. A member that 0.22.0 stored and the check did not turn off stays valid, so an environment that wants it checked runs it on 0.23.0 before this release ([#963](https://github.com/chrysaor/jaypay-rs/issues/963))
@@ -24,6 +26,7 @@ What each release adds and changes, newest first. Every PR into `main` that chan
 
 ### Fixed
 
+- Each instance of payment-service reads the gauges of the reconciliation of each merchant and of the payout authority from the database every 30 seconds. An instance served only what it had found itself, so `MerchantPaymentsDoNotReconcile` could miss a mismatch that another instance had found, or go on after another instance had seen it end, when the instance did not reconcile again ([#483](https://github.com/chrysaor/jaypay-rs/issues/483))
 - Dev readiness now checks the environment commit requested with `PARITY_CANDIDATE`. Both readiness and GitOps comparison reject annotated tag objects in place of commits ([#194](https://github.com/chrysaor/jaypay-rs/issues/194))
 
 - Argo CD keeps Applications when inputs disappear from an external environment repository. Cluster handover checks the expected Applications and their sources before reporting success ([#194](https://github.com/chrysaor/jaypay-rs/issues/194))

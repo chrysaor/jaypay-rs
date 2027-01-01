@@ -822,7 +822,7 @@ A request of staff to [cancel the transfer at the bank](api-contract.md#post-ban
 
 ### Batches of the payouts in payment-service
 
-The scheduled job `pay-merchants-by-batch` runs every 5 minutes in every instance, and no switch turns it off since 0.23.0. One instance holds the lease of a run, and a run that died is taken over 6 minutes later at most. A run first follows the batches it knows. Then, from 9:00 on a banking day, it pays each merchant that has payments approved before the midnight that began this day:
+The scheduled job `pay-merchants-by-batch` runs every 5 minutes in every instance of [the process that pays](runbooks/scheduled-jobs.md#where-the-payouts-run), and no switch turns it off since 0.23.0. One instance holds the lease of a run, and a run that died is taken over 6 minutes later at most. A run first follows the batches it knows. Then, from 9:00 on a banking day, it pays each merchant that has payments approved before the midnight that began this day:
 
 1. It asks the ledger again about the payouts whose answer it never got.
 2. It asks the [readiness](api-contract.md#post-ledgerpayout-batchesreadiness). A merchant that has to wait keeps its money in its payables, because no payout is recorded yet.
