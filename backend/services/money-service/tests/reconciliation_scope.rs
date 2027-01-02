@@ -495,6 +495,14 @@ async fn paying(pool: sqlx::PgPool, a_second: u64, wallets: u64, merchants: u64)
     }
 }
 
+async fn stopped_while_it_paid(payer: tokio::task::JoinHandle<()>) {
+    payer.abort();
+    let ended = payer
+        .await
+        .expect_err("the payments go on until they are stopped");
+    assert!(ended.is_cancelled(), "a payment failed: {ended}");
+}
+
 fn at_rank(sorted: &[f64], rank: f64) -> f64 {
     let place = (rank * sorted.len() as f64).ceil() as usize;
     sorted[place.clamp(1, sorted.len()) - 1]
@@ -601,7 +609,7 @@ async fn the_statements_of_a_reading_of_a_large_ledger_are_timed_alone_and_besid
         }
         let written = match paying {
             Some(paying) => {
-                paying.abort();
+                stopped_while_it_paid(paying).await;
                 sqlx::query_scalar::<_, i64>(
                     "SELECT count(*) FROM ledger_entry WHERE entry_key LIKE 'beside-%'",
                 )

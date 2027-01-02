@@ -6,7 +6,7 @@ use std::{
 
 use money_service::{
     SCHEDULED_RECONCILIATION_BUDGET,
-    application::{Claim, Ended, Read, ReconciliationBooks},
+    application::{A_DAY_IS_SEALED_WITHIN, Claim, Ended, Read, ReconciliationBooks},
     domain::RunOutcome,
 };
 use sqlx::{AssertSqlSafe, Connection, PgConnection};
@@ -513,7 +513,9 @@ impl Measured {
         self.sql("VACUUM ANALYZE ledger_account_sum").await;
         self.sql("CREATE UNLOGGED TABLE measured_accounts AS TABLE ledger_account_sum")
             .await;
-        self.store.seal_the_day(claim.run_id, self.budget).await;
+        self.store
+            .seal_the_day(claim.run_id, A_DAY_IS_SEALED_WITHIN)
+            .await;
         assert_eq!(self.seals().await, 1);
         self.sql("UPDATE ledger_seal SET business_date = business_date - 2")
             .await;
@@ -549,7 +551,9 @@ impl Measured {
             .await;
             self.statements_forgotten().await;
             let began = Instant::now();
-            self.store.seal_the_day(run_id, self.budget).await;
+            self.store
+                .seal_the_day(run_id, A_DAY_IS_SEALED_WITHIN)
+                .await;
             timed.add("sealed", began.elapsed().as_secs_f64());
             timed.statements(&self.statements().await);
             assert_eq!(self.seals().await, 2);
@@ -703,8 +707,7 @@ async fn a_kept_sum_of_a_large_ledger_is_read_moved_and_sealed_in_measured_time(
         increments[0]
     );
     let read = measured.compared(&stage, reads).await;
-    payer.abort();
-    let _ended = payer.await;
+    stopped_while_it_paid(payer).await;
     assert!(measured.written(&stage, &mut timed, &read).await);
     let (claim, read, _, _) = measured.read().await;
     measured.finished(&claim, &read).await;
