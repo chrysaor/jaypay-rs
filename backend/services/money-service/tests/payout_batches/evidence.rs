@@ -191,7 +191,10 @@ async fn a_movement_confirms_every_payout_of_its_batch_once_and_frees_what_was_u
             (1, 1, "CONFIRMED".into(), "banking-service".into(), 1)
         );
     }
-    let (status, ledger) = batches.money.get("/ledger/reconciliation").await;
+    let (status, ledger) = batches
+        .money
+        .get("/ledger/reconciliation?freshness=strict")
+        .await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(ledger["result"], "PASS", "{ledger}");
     assert_eq!(ledger["bankTransferClearing"]["items"], 0, "{ledger}");

@@ -22,7 +22,10 @@ use jaypay_common::{
     metrics::Metrics,
     service_identity::{Guard, TOKEN_HEADER, guard},
 };
-use money_service::application::SlotRun;
+use money_service::{
+    application::Ended,
+    domain::{ControlResult, RunOutcome},
+};
 use tokio::{sync::Barrier, time::timeout};
 
 use super::{
@@ -650,7 +653,10 @@ async fn batches_over_the_limit_of_a_round_wait_and_each_leaves_once_when_a_roun
         assert_eq!(joined.batches.usage().await, (round, PRICE, round * PRICE));
         if round < 2 {
             let run = scheduler(&joined.batches).run_slot().await.unwrap();
-            assert!(matches!(run, SlotRun::Published(_)), "{run:?}");
+            assert_eq!(
+                run,
+                Some(Ended::Kept(RunOutcome::Completed, ControlResult::Pass))
+            );
         }
     }
     let reserved = joined.reservations().await;

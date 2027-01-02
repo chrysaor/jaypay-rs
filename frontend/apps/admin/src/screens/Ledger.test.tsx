@@ -5,7 +5,7 @@ import { renderApp, signedInAs } from '../test/render'
 
 const holdsRoute = 'GET /api/money/ledger/open-holds'
 const notPostedRoute = 'GET /api/money/ledger/entries-not-posted'
-const reconciliationRoute = 'GET /api/money/ledger/reconciliation'
+const reconciliationRoute = 'GET /api/money/ledger/reconciliation?freshness=strict'
 
 const hold = {
   holdKey: 'payment:r-1',

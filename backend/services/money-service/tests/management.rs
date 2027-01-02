@@ -310,7 +310,7 @@ async fn a_failed_reconciliation_keeps_the_time_and_the_numbers_of_the_last_succ
     service
         .execute("ALTER TABLE ledger_line RENAME TO ledger_line_away")
         .await;
-    let (status, _) = service.get("/ledger/reconciliation").await;
+    let (status, _) = service.get("/ledger/reconciliation?freshness=strict").await;
     assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
     let last_success = async || -> Option<f64> {
         sqlx::query_scalar(

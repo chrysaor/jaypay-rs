@@ -963,7 +963,7 @@ async fn a_top_up_that_commits_while_the_reconciliation_is_read_shows_no_differe
     };
     waiting(1).await;
     let reading = tokio::spawn(reqwest::get(format!(
-        "{}/ledger/reconciliation",
+        "{}/ledger/reconciliation?freshness=strict",
         money.service
     )));
     waiting(2).await;

@@ -317,7 +317,7 @@ class Cluster:
         gateways = [name.partition("/")[2] for name in accounts if re.match(rf"^serviceaccount/envoy-{re.escape(self.namespace)}-gateway-[a-z0-9]*$", name)]
         if not gateways:
             return 0, f"no service account of the gateway of {self.namespace} in {GATEWAYS}"
-        request = urllib.request.Request(f"{self.money}/ledger/reconciliation")
+        request = urllib.request.Request(f"{self.money}/ledger/reconciliation?freshness=strict")
         request.add_header("Accept", "application/json")
         request.add_header("X-JayPay-Service", "gateway")
         request.add_header("X-JayPay-Service-Token", self.kubectl("--namespace", GATEWAYS, "create", "token", gateways[0], "--audience", "money-service", "--duration", "10m").strip())

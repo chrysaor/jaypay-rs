@@ -4363,6 +4363,12 @@ pub struct ControlSeen {
     pub revision: i64,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RoundSeen {
+    pub round_id: i64,
+    pub amount: i64,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LiftOf {
     pub key: String,
@@ -4380,7 +4386,6 @@ pub enum PayoutGate {
 pub enum PayoutBlockedBy {
     NotEnforced,
     Block,
-    RunPastItsDeadline,
     EvidenceTooOld,
 }
 
@@ -4389,7 +4394,6 @@ impl PayoutBlockedBy {
         match self {
             Self::NotEnforced => "NOT_ENFORCED",
             Self::Block => "BLOCK",
-            Self::RunPastItsDeadline => "RUN_PAST_ITS_DEADLINE",
             Self::EvidenceTooOld => "EVIDENCE_TOO_OLD",
         }
     }
