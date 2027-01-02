@@ -299,11 +299,14 @@ async fn a_run_with_nothing_it_can_send_does_not_read_the_ledger() {
 
     paying.shows(FRIDAY, TEN).await;
     paying.batches().limits(MOST, MOST, NET - 1).await;
-    reads_nothing("the amount is over the maximum", SettlementRun::PaidOut).await;
-    assert_eq!(
-        paying.waits().await,
-        waits(&merchant, "OVER_THE_MAXIMUM", NET)
-    );
+    for age in ["0 days", OLD_BY_EVERY_CLOCK] {
+        paying.every_reading_is_older_by(age).await;
+        reads_nothing("the amount is over the maximum", SettlementRun::PaidOut).await;
+        assert_eq!(
+            paying.waits().await,
+            waits(&merchant, "OVER_THE_MAXIMUM", NET)
+        );
+    }
     paying.batches().limits(MOST, MOST, MOST).await;
 
     paying.stops_only(&merchant).await;
@@ -361,22 +364,26 @@ async fn a_batch_dropped_while_it_was_made_for_a_reading_too_old_is_made_again_w
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_merchant_over_its_maximum_is_told_so_after_one_reading_when_the_one_before_is_too_old() {
+async fn a_merchant_over_its_maximum_asks_for_no_reading_however_old_the_last_one_is_and_is_paid_after_a_raise()
+ {
     let (paying, merchant, ids) = paid_to("1001", &[PRICE]).await;
     let instance = paying.instance().await;
     paying.batches().limits(MOST, MOST, NET - 1).await;
     paying.every_reading_is_older_by(OLD_BY_EVERY_CLOCK).await;
     let (readings, before) = (paying.readings().await, paying.requests_that_move_money());
 
-    assert_eq!(paying.run_of(&instance).await, SettlementRun::PaidOut);
-
-    assert_eq!(paying.readings().await, readings + 1);
-    assert_eq!(paying.requests_that_move_money(), before);
-    assert_eq!(
-        paying.waits().await,
-        waits(&merchant, "OVER_THE_MAXIMUM", NET)
-    );
+    for _ in 0..3 {
+        assert_eq!(paying.run_of(&instance).await, SettlementRun::PaidOut);
+        assert_eq!(paying.readings().await, readings);
+        assert_eq!(paying.requests_that_move_money(), before);
+        assert_eq!(
+            paying.waits().await,
+            waits(&merchant, "OVER_THE_MAXIMUM", NET)
+        );
+    }
     paying.batches().limits(MOST, MOST, NET).await;
+    paying.run_of(&instance).await;
+    assert_eq!(paying.readings().await, readings + 1);
     paying.pays_out(&instance).await;
     assert_eq!(paying.statuses().await, all(&ids, "SETTLED"));
 }

@@ -134,7 +134,6 @@ struct ControlDetail<'a> {
     revision: Option<i64>,
     evidence_read_at: Option<&'a str>,
     evidence_max_age_seconds: Option<i32>,
-    runs_past_their_deadline: Option<i64>,
     blocks: Vec<ControlBlockDetail<'a>>,
 }
 
@@ -146,7 +145,6 @@ impl<'a> From<Option<&'a MoneyControl>> for ControlDetail<'a> {
             revision: control.map(|control| control.revision),
             evidence_read_at: control.and_then(|control| control.evidence_read_at.as_deref()),
             evidence_max_age_seconds: control.and_then(|control| control.evidence_max_age_seconds),
-            runs_past_their_deadline: control.map(|control| control.runs_past_their_deadline),
             blocks: control
                 .map(|control| {
                     control

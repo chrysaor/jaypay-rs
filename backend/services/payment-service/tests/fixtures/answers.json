@@ -146,8 +146,7 @@
         "evidenceReadAt": "{time}",
         "incarnation": "{incarnation}",
         "read": true,
-        "revision": 3,
-        "runsPastTheirDeadline": 0
+        "revision": 3
       },
       "liftReason": null,
       "liftReasonCode": null,

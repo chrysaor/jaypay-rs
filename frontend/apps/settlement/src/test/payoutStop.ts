@@ -21,7 +21,6 @@ export const running = {
     revision: 12,
     evidenceReadAt: '2026-12-18T01:00:00.000Z',
     evidenceMaxAgeSeconds: 300,
-    runsPastTheirDeadline: 0,
     blocks: [],
   },
 }

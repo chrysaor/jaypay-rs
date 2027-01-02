@@ -221,24 +221,21 @@ async fn gate_read(
 pub struct ControlCounted {
     pub enforced: bool,
     pub evidence_age_seconds: Option<f64>,
-    pub runs_past_their_deadline: i64,
     pub blocks: Vec<(String, i64, f64)>,
 }
 
 pub async fn counted(pool: &PgPool) -> Result<Option<ControlCounted>, sqlx::Error> {
-    let control: Option<(bool, Option<f64>, i64)> = sqlx::query_as(
+    let control: Option<(bool, Option<f64>)> = sqlx::query_as(
         "SELECT control.enforced_since IS NOT NULL, \
            (SELECT extract(epoch FROM clock_timestamp() - max(read_at))::float8 \
               FROM ledger_reconciliation_run \
               WHERE outcome = 'COMPLETED' AND observed_incarnation = control.incarnation \
-                AND algorithm_version = control.algorithm_version), \
-           (SELECT count(*) FROM ledger_reconciliation_run \
-              WHERE outcome = 'RUNNING' AND reason = 'SCHEDULED' AND deadline_at < clock_timestamp()) \
+                AND algorithm_version = control.algorithm_version) \
          FROM payout_control control",
     )
     .fetch_optional(pool)
     .await?;
-    let Some((enforced, evidence_age_seconds, runs_past_their_deadline)) = control else {
+    let Some((enforced, evidence_age_seconds)) = control else {
         return Ok(None);
     };
     let blocks = sqlx::query_as(
@@ -250,7 +247,6 @@ pub async fn counted(pool: &PgPool) -> Result<Option<ControlCounted>, sqlx::Erro
     Ok(Some(ControlCounted {
         enforced,
         evidence_age_seconds,
-        runs_past_their_deadline,
         blocks,
     }))
 }
@@ -781,7 +777,6 @@ pub struct ControlRead {
     pub enforced_since: Option<OffsetDateTime>,
     pub evidence_max_age_seconds: Option<i32>,
     pub evidence_read_at: Option<OffsetDateTime>,
-    pub runs_past_their_deadline: i64,
 }
 
 pub struct WholeControl {
@@ -799,9 +794,7 @@ pub async fn read(connection: &mut PgConnection) -> Result<Option<WholeControl>,
            control.evidence_max_age_seconds, \
            (SELECT max(read_at) FROM ledger_reconciliation_run \
               WHERE outcome = 'COMPLETED' AND observed_incarnation = control.incarnation \
-                AND algorithm_version = control.algorithm_version) AS evidence_read_at, \
-           (SELECT count(*) FROM ledger_reconciliation_run \
-              WHERE outcome = 'RUNNING' AND reason = 'SCHEDULED' AND deadline_at < clock_timestamp()) AS runs_past_their_deadline \
+                AND algorithm_version = control.algorithm_version) AS evidence_read_at \
          FROM payout_control control",
     )
     .fetch_optional(&mut *connection)

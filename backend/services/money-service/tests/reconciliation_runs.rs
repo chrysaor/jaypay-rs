@@ -228,6 +228,25 @@ async fn get(address: std::net::SocketAddr, path: &str) -> (StatusCode, Value) {
 }
 
 #[test]
+fn the_ledger_is_read_on_the_schedule_every_half_hour_and_its_gauges_are_counted_each_minute() {
+    assert_eq!(
+        money_service::RECONCILIATION_TIMING.every,
+        Duration::from_secs(1800)
+    );
+    assert_eq!(
+        money_service::RECOUNT_RECONCILIATIONS_EVERY,
+        Duration::from_secs(60)
+    );
+    assert_eq!(
+        money_service::until_the_next_slot(
+            money_service::RECONCILIATION_TIMING.every,
+            Duration::from_secs(1800 * 1000 + 1)
+        ),
+        Duration::from_secs(1799 + 5)
+    );
+}
+
+#[test]
 fn the_worker_wakes_a_little_after_the_start_of_the_next_minute() {
     let minute = Duration::from_secs(60);
 
@@ -711,6 +730,50 @@ async fn slots_no_instance_claimed_are_counted_as_missed() {
         ),
         Some(4.0)
     );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn slots_of_half_an_hour_are_missed_over_six_hours_and_from_the_first_whole_one() {
+    let half_hour = ReconciliationTiming {
+        every: Duration::from_secs(1800),
+        ..timing(Duration::from_secs(5))
+    };
+    for (first_slot, claimed_since, missed) in [
+        ("7 hours", "{}", 12.0),
+        ("7 hours", "{1 hour,30 minutes}", 10.0),
+        ("2 hours", "{}", 3.0),
+        ("119 minutes", "{90 minutes,1 hour,30 minutes}", 0.0),
+        ("119 minutes", "{90 minutes,30 minutes}", 1.0),
+        ("1 minute", "{}", 0.0),
+    ] {
+        let bare = Bare::start().await;
+        bare.away_from_the_end_of_a_minute().await;
+        sqlx::query(
+            "INSERT INTO ledger_reconciliation_run \
+             (reason, slot, algorithm_version, instance, outcome, result, started_at, deadline_at, ended_at, failure) \
+             SELECT 'SCHEDULED', slot, 1, 'gone', 'FAILED', 'INCOMPLETE', slot, slot + interval '1 minute', slot, 'broken' \
+             FROM (SELECT date_bin('30 minutes', now(), timestamptz 'epoch') - before AS slot \
+                   FROM unnest($1::text::interval || $2::text::interval[]) AS before) slots",
+        )
+        .bind(first_slot)
+        .bind(claimed_since)
+        .execute(bare.postgres.owner().await.pool())
+        .await
+        .unwrap();
+        let metrics = Metrics::default();
+        let counting = bare.instance_measured("counting", half_hour, &metrics, Arc::default());
+
+        counting.recount().await.unwrap();
+
+        assert_eq!(
+            value(
+                &metrics.encode(),
+                "jaypay_ledger_reconciliation_slots_missed"
+            ),
+            Some(missed),
+            "{first_slot} {claimed_since}"
+        );
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -2178,10 +2241,7 @@ async fn the_metrics_show_the_open_blocks_the_age_of_the_evidence_and_how_a_lift
         "{text}"
     );
     assert_eq!(value(&text, "jaypay_payout_control_enforced"), Some(1.0));
-    assert_eq!(
-        value(&text, "jaypay_payout_runs_past_their_deadline"),
-        Some(0.0)
-    );
+    assert_eq!(value(&text, "jaypay_payout_runs_past_their_deadline"), None);
     assert!(value(&text, "jaypay_payout_evidence_age_seconds").is_some());
     assert!(
         text.contains("jaypay_payout_gate_answers_total{answer=\"not_read\"}"),
