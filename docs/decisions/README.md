@@ -8,6 +8,7 @@ Unreleased decisions stay here until their release ships. The release column nam
 
 | # | Decision | Release | Status | Evidence |
 | --- | --- | --- | --- | --- |
+| [0343](0343-alert-areas.md) | Staff see each alert in one area and retain the checks behind it | 0.24.0 (unreleased) | accepted | [#939](https://github.com/chrysaor/jaypay-rs/issues/939) |
 | [0341](0341-agent-boundary.md) | Compare read-only engines inside an independent Rust workspace | 0.24.0 (unreleased) | accepted | [#514](https://github.com/chrysaor/jaypay-rs/issues/514) |
 | [0340](0340-a-hold-of-0-23-0-ends-where-a-round-opens-and-a-reading-that-did-not-end-takes-no-lock-of-the-control.md) | A hold of 0.23.0 ends where a round opens, and a reading that did not end takes no lock of the control | 0.24.0 (unreleased) | accepted | [#1262](https://github.com/chrysaor/jaypay-rs/issues/1262) |
 | [0339](0339-a-round-opens-at-the-end-of-a-clean-reading-less-what-the-reading-saw-and-nothing-holds-the-payouts-while-it-reads.md) | A round opens at the end of a clean reading, less what the reading saw, and nothing holds the payouts while it reads | 0.24.0 (unreleased) | accepted | [#1262](https://github.com/chrysaor/jaypay-rs/issues/1262) |
