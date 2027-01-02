@@ -34,7 +34,10 @@ SELECT kept.kept_sum_id, root.kept_sum_id AS root_kept_sum_id, kept.run_id, run.
     WHERE seal.root_kept_sum_id = root.kept_sum_id AND NOT seal.agrees) \
   AND NOT EXISTS (SELECT 1 FROM ledger_reconciliation_run compared \
     WHERE compared.built_on_kept_sum_id = kept.kept_sum_id \
-      AND NOT compared.sums_agree) AS agreed, \
+      AND NOT compared.sums_agree) \
+  AND NOT EXISTS (SELECT 1 FROM ledger_reconciliation_run whole \
+    WHERE whole.run_id > kept.run_id AND whole.built_on_kept_sum_id IS NULL \
+      AND whole.result = 'MISMATCH') AS agreed, \
   greatest(root.written_at, (SELECT max(sealed.written_at) FROM ledger_seal seal \
     JOIN ledger_kept_sum sealed ON sealed.kept_sum_id = seal.to_kept_sum_id \
     WHERE seal.root_kept_sum_id = root.kept_sum_id AND seal.agrees)) \

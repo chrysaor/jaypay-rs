@@ -296,6 +296,43 @@ async fn a_row_below_the_boundary_that_is_changed_is_not_found_by_a_reading_that
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_sum_is_not_read_after_a_whole_reading_found_a_mismatch_without_comparing_it() {
+    for changed in [
+        "UPDATE ledger_line SET amount = amount + 9 WHERE entry_key = 'before' AND account_type = 'BANK'",
+        "UPDATE ledger_line SET amount = amount + CASE account_owner WHEN '42' THEN 9 ELSE -9 END \
+         WHERE entry_key = 'before' AND account_type = 'MERCHANT_PAYABLES'",
+    ] {
+        let books = Books::start().await;
+        books.posted("before", PAID).await;
+        books.reconciled().await;
+        books.sql(changed).await;
+        books
+            .sql(format!(
+                "REVOKE SELECT ON ledger_account_sum FROM {SERVICE}"
+            ))
+            .await;
+        let whole = books.reconciled().await;
+        assert_eq!(
+            (whole.result.as_deref(), whole.sums_agree),
+            (Some("MISMATCH"), None),
+            "{changed}"
+        );
+        books
+            .sql(format!("GRANT SELECT ON ledger_account_sum TO {SERVICE}"))
+            .await;
+
+        let asked = books.asked().await;
+
+        assert_eq!(
+            (asked.result.as_deref(), asked.built_on_kept_sum_id),
+            (Some("MISMATCH"), None),
+            "{changed}"
+        );
+        assert_eq!(asked.scope, whole.scope);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn two_wallets_changed_by_amounts_that_cancel_are_found_when_one_of_them_moves() {
     let books = Books::start().await;
     books.posted("before", PAID).await;

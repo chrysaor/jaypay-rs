@@ -434,7 +434,7 @@ async fn a_sum_that_does_not_serve_is_not_sealed() {
     books.reconciled().await;
     let kept = books.kept().await;
     books
-        .sql("INSERT INTO ledger_entry (entry_key, recorded_at) VALUES ('hollow', now())")
+        .sql(format!("REVOKE INSERT ON ledger_kept_sum FROM {SERVICE}"))
         .await;
     for (unusable, usable) in [
         (
