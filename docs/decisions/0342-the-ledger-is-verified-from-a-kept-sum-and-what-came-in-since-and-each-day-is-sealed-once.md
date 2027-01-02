@@ -6,7 +6,7 @@
 
 ## Status
 
-accepted. The owner approved the design of [#689](https://github.com/chrysaor/jaypay-rs/issues/689) and its four recommendations on 2027-01-02. Steps 1 to 4 are built: the tables, the sum that is built, moved and compared, and its daily seal. **No decision rests on the sum yet**: every reading still reads the whole ledger and decides as before. What follows lists the steps that are not built.
+accepted. The owner approved the design of [#689](https://github.com/chrysaor/jaypay-rs/issues/689) and its four recommendations on 2027-01-02. Steps 1 to 4 are built: the tables, the sum that is built, moved and compared, and its daily seal. Step 5 measured them. **No decision rests on the sum yet**: every reading still reads the whole ledger and decides as before. What follows lists the steps that are not built.
 
 ## Context
 
@@ -57,7 +57,7 @@ The boundary has no column of its own. `snapshot_xmin` is the same 64-bit number
 - **The scheduled reading compares and moves.** It makes the same reading from the kept sum, the increment and the tail, and compares every part of the two. A reading that was asked for compares nothing. When no sum serves, either of them writes a root, after its own result is kept, and the answer to a request does not wait for it.
 - **When the two differ**, the log names the parts that do, `sums_agree` is false, and a row of `ledger_seal` with `FULL_READING` and `agrees = false` ends the use of that root. The run alone says so too, because the instance may die before it writes the seal. The next whole reading over a clean journal writes a new root.
 - **Nothing moves over half an entry.** Besides the findings of the journal, each entry has to add up to zero below the new boundary alone. A line added later to an old entry can lie on either side of it.
-- **One transaction writes a sum and its accounts**, after the reading is kept and without the row of the control. It takes an advisory lock or gives up, and gives up when the newest sum is not the one its reading saw. So a late instance adds nothing to accounts that another one filled. It gets 60 seconds, which is not measured on a large ledger.
+- **One transaction writes a sum and its accounts**, after the reading is kept and without the row of the control. It takes an advisory lock or gives up, and gives up when the newest sum is not the one its reading saw. So a late instance adds nothing to accounts that another one filled. It gets 60 seconds. The longest root took 18 and the longest move 23 ([measured](#what-step-5-measured)).
 - `built_on_kept_sum_id` of a run names the sum it was compared with.
 
 ### How a day is sealed
@@ -68,7 +68,7 @@ The boundary has no column of its own. `snapshot_xmin` is the same 64-bit number
 - **When one differs**, one row with `agrees = false`, and the log names the parts with their numbers. The root is not used again, and the next whole reading over a clean journal writes a new one.
 - **A wallet that differs throws the sum away too**, although the wallet may be wrong and not the sum. The seal cannot tell which, and the whole reading that follows can: it names the wallet as a finding, which decides the result. An agreeing seal would keep the difference from every later reading once the sum decides. While the wallet stays wrong, each scheduled reading builds a root and its seal does not agree.
 - **One instance seals.** It takes the advisory lock of the moves or gives up, and looks for the row of the day after it has the lock, so two instances write one row also when it does not agree. It locks no row of the control.
-- **A seal that fails or runs out of its 60 seconds** writes nothing and logs a warning, and the next scheduled reading tries again. The 60 seconds are not measured on a large ledger. Meanwhile no sum is moved and no root is written.
+- **A seal that fails or runs out of its 60 seconds** writes nothing and logs a warning, and the next scheduled reading tries again. The longest seal measured took 7. Meanwhile no sum is moved and no root is written.
 
 **A sum serves for 48 hours** after its root was written or its last seal agreed, by the clock of the database. After that it is as if there were none: the next reading over a clean journal writes a new root, and an old sum is not sealed after the fact.
 
@@ -81,11 +81,22 @@ Two differences between the ways are known:
 
 The design sums an account that differs again from the ledger before it is reported. The comparison with the whole reading does that for every account now, so this comes with step 6.
 
+### What step 5 measured
+
+Up to ten million entries on one machine, with the numbers and what was left out in [load.md](../load.md#the-kept-sum-of-a-large-ledger-measured-on-2027-01-02):
+
+- **From the sum, a reading over half an hour takes about 0.5 seconds at every size**, where the whole ledger takes 2, 12 and 20. It is a total of statements, because no reading works from the sum alone yet. A day of 864,000 entries takes 4 to 5 seconds, and one of 4,320,000 takes 11 to 17, more than the 8 of a reading before a payout.
+- **The comparison of today does not fit in the 25 seconds at ten million entries**, and at five million not after a day without a move. Such a sum is not compared and does not move.
+- **A root that does not move is not given up after 48 hours.** Each day seals the empty interval from the root to itself, which agrees and confirms the root again, while the increment grows. That is not what the rule of 48 hours is for.
+- **Two statements can read the whole ledger.** The check for half an entry before a move does at every size, 2.4 seconds at ten million. The count of the new entries does after a connection read a large increment several times, 3.2 seconds in place of 0.13.
+- Every root, move and seal ended within its 60 seconds.
+
+Nothing of this was changed. The root that is confirmed without moving and the two statements are open, and step 6 rests on them.
+
 ### Not built yet
 
 | Step | What |
 |---|---|
-| 5 | The measurement at one, five and ten million entries |
 | 6, 7 | The reading before a payout, then the one of every 30 minutes, uses the sum. The owner confirms each merge. One difference between the two ways stops both until its cause is found |
 
 ## What we gave up
@@ -101,7 +112,7 @@ These ways to miss a difference do not exist today and begin with steps 6 and 7:
 Also:
 
 - A transaction that stays open holds the boundary, also one in another database of the same server. The answer stays right, and the reading gets slower.
-- Each line of the ledger writes one index more. How much that slows an entry is not measured.
+- Each line of the ledger writes one index more. It takes 20 bytes a line, and an entry took 1 to 4 per cent longer in the database, which did not show in the rate.
 - While steps 3 to 5 run, the schedule reads both ways and takes longer than today.
 
 ## When to decide again

@@ -1,3 +1,5 @@
+#[path = "reconciliation_scope/kept_sum_measured.rs"]
+mod kept_sum_measured;
 mod support;
 
 use std::{net::SocketAddr, sync::Arc, time::Duration};
@@ -457,6 +459,50 @@ WITH entry AS ( \
 UPDATE account_balance SET booked = booked + 1 \
 WHERE account_type = 'MERCHANT_PAYABLES' AND account_owner = $3::text";
 
+async fn used(
+    connection: &mut sqlx::PgConnection,
+    entries: std::ops::Range<u64>,
+    wallets: u64,
+    merchants: u64,
+) {
+    for from in entries.clone().step_by(USED_IN_ONE_TRANSACTION as usize) {
+        let until = entries.end.min(from + USED_IN_ONE_TRANSACTION);
+        for (used, owners) in [
+            (USED_ENTRIES, None),
+            (USED_LINES, Some((wallets, merchants))),
+        ] {
+            let filled = sqlx::query(used).bind(from as i64).bind(until as i64);
+            let filled = match owners {
+                Some((wallets, merchants)) => filled.bind(wallets as i64).bind(merchants as i64),
+                None => filled,
+            };
+            filled.execute(&mut *connection).await.unwrap();
+        }
+    }
+}
+
+async fn paying(pool: sqlx::PgPool, a_second: u64, wallets: u64, merchants: u64) {
+    let mut every = tokio::time::interval(Duration::from_micros(1_000_000 / a_second));
+    for paid in 0..=u64::MAX {
+        every.tick().await;
+        sqlx::query(PAID_FROM_A_WALLET)
+            .bind(paid.to_string())
+            .bind((1 + paid % wallets).to_string())
+            .bind((1 + paid % merchants).to_string())
+            .execute(&pool)
+            .await
+            .unwrap();
+    }
+}
+
+async fn stopped_while_it_paid(payer: tokio::task::JoinHandle<()>) {
+    payer.abort();
+    let ended = payer
+        .await
+        .expect_err("the payments go on until they are stopped");
+    assert!(ended.is_cancelled(), "a payment failed: {ended}");
+}
+
 fn at_rank(sorted: &[f64], rank: f64) -> f64 {
     let place = (rank * sorted.len() as f64).ceil() as usize;
     sorted[place.clamp(1, sorted.len()) - 1]
@@ -501,20 +547,7 @@ async fn the_statements_of_a_reading_of_a_large_ledger_are_timed_alone_and_besid
         .execute(&mut *filling)
         .await
         .unwrap();
-    for from in (0..entries).step_by(USED_IN_ONE_TRANSACTION as usize) {
-        let until = entries.min(from + USED_IN_ONE_TRANSACTION);
-        for (used, owners) in [
-            (USED_ENTRIES, None),
-            (USED_LINES, Some((wallets, merchants))),
-        ] {
-            let filled = sqlx::query(used).bind(from as i64).bind(until as i64);
-            let filled = match owners {
-                Some((wallets, merchants)) => filled.bind(wallets as i64).bind(merchants as i64),
-                None => filled,
-            };
-            filled.execute(&mut *filling).await.unwrap();
-        }
-    }
+    used(&mut filling, 0..entries, wallets, merchants).await;
     sqlx::raw_sql("RESET statement_timeout")
         .execute(&mut *filling)
         .await
@@ -534,22 +567,8 @@ async fn the_statements_of_a_reading_of_a_large_ledger_are_timed_alone_and_besid
         began.elapsed().as_secs_f64()
     );
     for beside in [0, payments_a_second] {
-        let paying = (beside > 0).then(|| {
-            let pool = owner.pool().clone();
-            tokio::spawn(async move {
-                let mut every = tokio::time::interval(Duration::from_micros(1_000_000 / beside));
-                for paid in 0..=u64::MAX {
-                    every.tick().await;
-                    sqlx::query(PAID_FROM_A_WALLET)
-                        .bind(paid.to_string())
-                        .bind((1 + paid % wallets).to_string())
-                        .bind((1 + paid % merchants).to_string())
-                        .execute(&pool)
-                        .await
-                        .unwrap();
-                }
-            })
-        });
+        let paying = (beside > 0)
+            .then(|| tokio::spawn(paying(owner.pool().clone(), beside, wallets, merchants)));
         let mut runs = Vec::new();
         let mut answers = Vec::new();
         let mut statements = vec![Vec::new(); STATEMENTS_OF_A_READING.len()];
@@ -590,7 +609,7 @@ async fn the_statements_of_a_reading_of_a_large_ledger_are_timed_alone_and_besid
         }
         let written = match paying {
             Some(paying) => {
-                paying.abort();
+                stopped_while_it_paid(paying).await;
                 sqlx::query_scalar::<_, i64>(
                     "SELECT count(*) FROM ledger_entry WHERE entry_key LIKE 'beside-%'",
                 )
