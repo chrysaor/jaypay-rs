@@ -34,6 +34,7 @@ flowchart LR
 | --- | --- | --- |
 | 모든 알림 규칙이 울려야 할 때 울린다 | Verified | `charts` 단계에서 `promtool`이 규칙마다 테스트를 실행합니다 |
 | 각 알림에 운영 영역이 하나씩 지정된다 | Verified | `charts` 단계에서 [영역 목록](../../alert-areas.json)과 모든 알림 규칙을 대조합니다. 발송 기준은 기존 심각도를 따릅니다. |
+| 검사 결과가 오래되어도 열린 문제는 남는다 | Partial | [오프라인 검증](../../alerts.md#reading-a-series-during-an-outage)에서 열린 문제와 확인 불가 상태가 함께 유지됩니다. 실시간 화면은 아직 연결하지 않았습니다. |
 | 알림이 심각도에 따라 전달된다 | Verified | `scripts/verify/check-alert-delivery.sh`가 메시지를 기록하는 로컬 서버를 상대로 확인합니다. 실제 workspace로 보내 보는 검사는 없습니다 |
 | 흐름이 멈출 수 있는 모든 상태에 목록과 조치가 있다 | Partial | [흐름별 상태](../../flow-states.md#gaps)의 Gaps 표: 하나가 열려 있습니다. [#425](https://github.com/chrysaor/jaypay-rs/issues/425) |
 | money-service를 복구한 뒤 지급 제어를 되살린다 | Partial | 새 incarnation을 받아들이는 요청은 payment-service의 `tests/payout_adoption.rs`에서 실행합니다. 복구한 데이터베이스에서 예행한 적은 없습니다. [#240](https://github.com/chrysaor/jaypay-rs/issues/240) |
