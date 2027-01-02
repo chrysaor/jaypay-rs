@@ -52,8 +52,15 @@ impl Series {
         }
     }
 
-    pub fn observe_round(&mut self, at: u64, replicas: &[State], now: u64, interval: u64) {
-        if replicas.is_empty() || replicas.len() != self.expected_replicas {
+    /// Slots are stable indices in the authenticated source inventory, never arrival order.
+    pub fn observe_round(&mut self, at: u64, replicas: &[(usize, State)], now: u64, interval: u64) {
+        let mut seen = std::collections::HashSet::new();
+        let complete = !replicas.is_empty()
+            && replicas.len() == self.expected_replicas
+            && replicas
+                .iter()
+                .all(|&(slot, _)| slot < self.expected_replicas && seen.insert(slot));
+        if !complete {
             self.observe(
                 Observation {
                     at,
@@ -63,7 +70,10 @@ impl Series {
                 interval,
             );
         }
-        for &state in replicas {
+        for &(slot, state) in replicas {
+            if slot >= self.expected_replicas {
+                continue;
+            }
             self.observe(Observation { at, state }, now, interval);
         }
     }
