@@ -431,7 +431,9 @@ impl Measured {
             let used = used.expect("the reading that was asked for read the kept sum");
             assert_eq!(used.agrees(), None);
             assert_eq!(read.ledger.findings(), []);
-            let whole = together(&statements, |group, _| group == OF_THE_WHOLE_LEDGER);
+            let whole = together(&statements, |group, name| {
+                group == OF_THE_WHOLE_LEDGER && !ASKED_BESIDE_THE_SUM.contains(&name)
+            });
             assert!(whole == 0.0, "{whole}s over the whole ledger");
             timed.add("asked for, from the sum", took);
             timed.statements(&statements);

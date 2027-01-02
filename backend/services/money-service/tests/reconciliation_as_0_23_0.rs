@@ -62,17 +62,17 @@ SELECT num_nulls(run.built_on_kept_sum_id, run.increment_lines, run.tail_lines, 
   total.kept_total, total.kept_lines)::bigint \
 FROM ledger_reconciliation_run run JOIN ledger_reconciliation_total total USING (run_id) WHERE run_id = $1";
 
-async fn kept_as_0_23_0_keeps_it(connection: &mut PgConnection, run: i64) {
+async fn completed_as_0_23_0(connection: &mut PgConnection, run: i64, result: &str, scope: &str) {
     let completed = sqlx::query(COMPLETED)
         .bind(run)
-        .bind("MISMATCH")
+        .bind(result)
         .bind(OffsetDateTime::now_utc())
         .bind(900_i64)
         .bind(2_i64)
         .bind(4_i64)
         .bind(500_i64)
         .bind(0_i64)
-        .bind("MERCHANT_ONLY")
+        .bind(scope)
         .bind(false)
         .bind(1)
         .bind(None::<uuid::Uuid>)
@@ -81,6 +81,10 @@ async fn kept_as_0_23_0_keeps_it(connection: &mut PgConnection, run: i64) {
         .await
         .unwrap();
     assert_eq!(completed.rows_affected(), 1);
+}
+
+async fn kept_as_0_23_0_keeps_it(connection: &mut PgConnection, run: i64) {
+    completed_as_0_23_0(connection, run, "MISMATCH", "MERCHANT_ONLY").await;
     sqlx::query(FOUND)
         .bind(run)
         .bind("ACCOUNT_BALANCE_DIFFERS")
@@ -160,7 +164,7 @@ async fn the_statements_of_0_23_0_keep_and_read_a_reading_and_leave_the_kept_sum
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_reading_of_0_23_0_between_two_of_this_release_leaves_one_chain_of_sums() {
+async fn a_clean_reading_of_0_23_0_leaves_one_chain_of_sums_and_a_mismatch_of_it_starts_another() {
     let postgres = Postgres::start().await;
     let database = postgres.database().await;
     let metrics = Metrics::default();
@@ -174,7 +178,9 @@ async fn a_reading_of_0_23_0_between_two_of_this_release_leaves_one_chain_of_sum
     );
     let mut service = PgConnection::connect(&postgres.url).await.unwrap();
     let mut seconds = 3600;
-    for place in 0..3_i64 {
+    for (place, of_0_23_0_finds, roots) in
+        [(0, false, 1), (1, false, 1), (2, true, 1), (3, false, 2)]
+    {
         let entry = format!("of-{place}");
         sqlx::query("INSERT INTO ledger_entry (entry_key, recorded_at) VALUES ($1, now())")
             .bind(&entry)
@@ -209,7 +215,11 @@ async fn a_reading_of_0_23_0_between_two_of_this_release_leaves_one_chain_of_sum
             .fetch_one(&mut service)
             .await
             .unwrap();
-        kept_as_0_23_0_keeps_it(&mut service, of_0_23_0).await;
+        if of_0_23_0_finds {
+            kept_as_0_23_0_keeps_it(&mut service, of_0_23_0).await;
+        } else {
+            completed_as_0_23_0(&mut service, of_0_23_0, "PASS", "CLEAN").await;
+        }
 
         let chain: (i64, i64, bool) = sqlx::query_as(
             "SELECT count(*), count(*) FILTER (WHERE built_on_kept_sum_id IS NULL), \
@@ -218,6 +228,6 @@ async fn a_reading_of_0_23_0_between_two_of_this_release_leaves_one_chain_of_sum
         .fetch_one(&mut service)
         .await
         .unwrap();
-        assert_eq!(chain, (place + 1, 1, true));
+        assert_eq!(chain, (place + 1, roots, true));
     }
 }
