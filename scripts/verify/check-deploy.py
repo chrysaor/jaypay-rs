@@ -9,6 +9,7 @@ import sys
 
 import admission_policy
 import attestation_policy
+import alert_rules
 import collector_start
 import compose_identity
 import database_connections
@@ -490,6 +491,9 @@ def platform_scope(root, rendered_dir):
         ran = rendered_pods(os.path.join(rendered_dir, env + ".json"), "Deployment")
         scraped = services | {name + JOBS for name in services if name + JOBS in ran}
         problems += [f"{variant}: {p}" for p in prometheus_scope(env, scraped, config["prometheus-files"], stores["prometheus"]["template"], files)]
+        if variant == "platform-dev":
+            groups = files["prometheus-files"]["alerts.yml"]["groups"]
+            problems += alert_rules.render_problems(read(os.path.join(root, alert_rules.RULES)), groups)
         receivers = files["otel-collector-files"]["config.yaml"]["receivers"]
         paths = sorted(f"/var/log/pods/{env}_*/{name}/*.log" for name in names)
         components = sorted(f"/var/log/pods/{ns}_*/*/*.log" for ns in (env, "platform", "envoy-gateway-system"))

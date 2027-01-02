@@ -31,6 +31,12 @@ A message names the alert, its service and environment, whether it fires or is r
 
 `scripts/verify/check-alert-delivery.sh`, part of `make verify STEPS=charts`, checks the delivery without a workspace: it runs `start.sh` with every combination of addresses through `amtool check-config`, tests the routes with `amtool config routes test`, and then runs Alertmanager against a local server that records what Slack and Discord would receive, adds alerts with `amtool alert add`, and checks the messages, the mention of a critical alert and the inhibition.
 
+## Operator areas
+
+The [inventory](alert-areas.json) assigns each alert to one of ten areas for the [planned staff page](https://github.com/chrysaor/jaypay-rs/issues/939). When adding, renaming or removing a rule, update the inventory and the table below in the same change. Run `make verify STEPS=charts`. An alert can have several causes or affect several services, but it has one primary area. For example, a failed payment with a debit belongs to payments and refunds even though the evidence comes from the ledger.
+
+This inventory groups checks for display only. Existing severity, inhibition, notification routes and runbooks still apply. A missing evaluation must remain visible as a coverage gap on the future page. Absence of a firing alert alone cannot establish recovery.
+
 ## The alerts
 
 | Alert | Severity | What it means | What to do |

@@ -556,6 +556,10 @@ dir=$(copy_repo charts-built-dependency)
 perl -pi -e 's/^FROM otel\/opentelemetry-collector-contrib:0\.167\.0/FROM otel\/opentelemetry-collector-contrib:0.166.0/' "$dir/infra/docker/otel-collector/Dockerfile"
 expect_later charts fail "$dir" "differs from otel/opentelemetry-collector-contrib:0.166.0"
 
+dir=$(copy_repo alert-area)
+perl -ni -e 'print unless /"WorkerPanicked"/' "$dir/docs/alert-areas.json"
+expect_run "every alert has an operator area" fail "WorkerPanicked appears 0 times" python3 "$dir/scripts/verify/alert_rules.py" "$dir"
+
 dir=$(copy_repo charts-alert-misses-first-failure)
 perl -ni -e 'print unless /^\s*or \(envoy_cluster_ratelimit_failure_mode_allowed unless/' "$dir/infra/docker/prometheus/alerts.yml"
 expect_later charts fail "$dir" "the first failed call of a proxy creates the counter at 1"
