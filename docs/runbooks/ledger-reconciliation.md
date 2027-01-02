@@ -30,6 +30,15 @@ Read the newest completed run in `GET /ledger/reconciliation/runs`. Each finding
 
 The run is `MISMATCH` while one of them is found.
 
+## A seal does not agree
+
+Once a business day the scheduled run checks the kept sum of the ledger and writes a row of `ledger_seal`, see [flow-states.md](../flow-states.md#the-kept-sum-of-the-ledger). `agrees = false` stops no payout and fires no alert: the whole ledger still decides each run. money-service builds the sum again by itself. Find out why it was wrong, because a later release decides from the sum.
+
+1. Take the `run_id` of the row and find the `ERROR` "does not pass its seal" of that run in the log. `differs_in` names the parts.
+2. `wallets` alone: a wallet was changed without an entry, and the sum is probably right. The next run names the wallets as `WALLET_DIFFERS`. Follow that finding. Each scheduled run writes another such row until the wallets are right.
+3. `totals of the day` or `entries of the day`: lines were added to an entry of an earlier day, or a sum was moved wrongly. Lines whose own `posting_xid` differs from the one of their entry show the first. Otherwise keep the log and the rows, and open an issue.
+4. `accounts` alone: a row of `ledger_account_sum` was changed by hand or moved wrongly.
+
 ## Half hours not claimed, `LedgerReconciliationSlotsMissed`
 
 The alert fires when more than 2 of the 12 half hours of the last 6 hours have no run.

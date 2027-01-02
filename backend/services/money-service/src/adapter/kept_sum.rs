@@ -4,7 +4,7 @@ use sqlx::{FromRow, PgConnection, PgPool, Postgres, Transaction};
 use tracing::{error, warn};
 
 use super::{
-    checkpoint,
+    checkpoint, payout_control,
     reconciliation::{
         ACCOUNT_BALANCES_DIFFERING_FROM_A_SUM, AccountBalanceRow, EntriesRow, OpenRow, TotalRow,
         UNBALANCED_ENTRIES_SINCE, UnbalancedRow, WALLETS_DIFFERING_FROM_A_SUM, WalletRow,
@@ -17,7 +17,10 @@ use crate::{
     domain::{
         AccountType, LedgerRead, RECONCILIATION_ALGORITHM, RunReason,
         checkpoint::Generation,
-        kept_sum::{BuiltFrom, Compared, KeptSum, NextSum, Part, SumRead, Totals},
+        kept_sum::{
+            A_SUM_SERVES_AFTER_IT_WAS_CONFIRMED_FOR, BuiltFrom, Compared, KeptSum, NextSum, Part,
+            SumRead, Totals, came_between,
+        },
     },
 };
 
@@ -30,7 +33,10 @@ SELECT kept.kept_sum_id, root.kept_sum_id AS root_kept_sum_id, kept.run_id, run.
     WHERE seal.root_kept_sum_id = root.kept_sum_id AND NOT seal.agrees) \
   AND NOT EXISTS (SELECT 1 FROM ledger_reconciliation_run compared \
     WHERE compared.built_on_kept_sum_id = kept.kept_sum_id \
-      AND NOT compared.sums_agree) AS agreed \
+      AND NOT compared.sums_agree) AS agreed, \
+  greatest(root.written_at, (SELECT max(seal.sealed_at) FROM ledger_seal seal \
+    WHERE seal.root_kept_sum_id = root.kept_sum_id AND seal.agrees)) \
+    > clock_timestamp() - make_interval(secs => $1) AS confirmed_lately \
 FROM ledger_kept_sum kept \
 JOIN ledger_kept_sum root ON root.kept_sum_id = coalesce(kept.root_kept_sum_id, kept.kept_sum_id) \
 JOIN ledger_reconciliation_run run ON run.run_id = kept.run_id \
@@ -131,6 +137,53 @@ INSERT INTO ledger_seal (root_kept_sum_id, from_kept_sum_id, to_kept_sum_id, bus
   lines_recounted, entries_recounted, run_id) \
 VALUES ($1, $1, $2, $3, 'FULL_READING', false, $4, $5, $6)";
 
+const BOUNDARY_NOW: &str = "SELECT pg_snapshot_xmin(pg_current_snapshot())::text::bigint";
+
+const DAY_TO_SEAL: &str = "\
+SELECT today FROM (SELECT (clock_timestamp() AT TIME ZONE $2)::date AS today) clock \
+WHERE NOT EXISTS (SELECT 1 FROM ledger_seal \
+  WHERE root_kept_sum_id = $1 AND business_date = today AND checked_by = 'DAY_RECOUNT' AND agrees)";
+
+const SEALED_LAST: &str = "\
+SELECT kept.kept_sum_id, kept.run_id, kept.entries, run.snapshot_xmin \
+FROM ledger_kept_sum kept JOIN ledger_reconciliation_run run ON run.run_id = kept.run_id \
+WHERE kept.kept_sum_id = coalesce((SELECT max(to_kept_sum_id) FROM ledger_seal \
+  WHERE root_kept_sum_id = $1 AND checked_by = 'DAY_RECOUNT' AND agrees), $1)";
+
+const LINES_OF_THE_ENTRIES_BETWEEN: &str = "\
+SELECT line.account_type, line.currency, sum(line.amount)::bigint AS total, count(*) AS lines \
+FROM ledger_entry entry JOIN ledger_line line ON line.entry_key = entry.entry_key \
+WHERE entry.posting_xid >= $1::text::xid8 AND entry.posting_xid < $2::text::xid8 \
+  AND line.posting_xid < $2::text::xid8 \
+GROUP BY line.account_type, line.currency";
+
+const ENTRIES_BETWEEN: &str = "\
+SELECT count(*) FROM ledger_entry \
+WHERE posting_xid >= $1::text::xid8 AND posting_xid < $2::text::xid8";
+
+const ACCOUNTS_ADD_UP_TO_THE_SUM: &str = "\
+SELECT NOT EXISTS (SELECT 1 FROM ( \
+    SELECT account_type, currency, sum(total) AS total FROM ledger_account_sum GROUP BY account_type, currency \
+  ) accounts FULL JOIN ( \
+    SELECT account_type, currency, kept_total AS total FROM ledger_reconciliation_total \
+    WHERE run_id = $1 AND account_type = ANY($2) \
+  ) kept USING (account_type, currency) \
+  WHERE coalesce(accounts.total, 0) <> coalesce(kept.total, 0))";
+
+const SEALED: &str = "\
+INSERT INTO ledger_seal (root_kept_sum_id, from_kept_sum_id, to_kept_sum_id, business_date, checked_by, agrees, \
+  lines_recounted, entries_recounted, run_id) \
+VALUES ($1, $2, $3, $4, 'DAY_RECOUNT', $5, $6, $7, $8) \
+ON CONFLICT (root_kept_sum_id, business_date, checked_by) WHERE agrees DO NOTHING";
+
+#[derive(FromRow)]
+struct SealedLastRow {
+    kept_sum_id: i64,
+    run_id: i64,
+    entries: i64,
+    snapshot_xmin: i64,
+}
+
 #[derive(FromRow)]
 struct NewestRow {
     kept_sum_id: i64,
@@ -143,6 +196,7 @@ struct NewestRow {
     timeline: Option<i64>,
     algorithm_version: i32,
     agreed: bool,
+    confirmed_lately: bool,
 }
 
 #[derive(FromRow)]
@@ -195,6 +249,14 @@ impl InTime<'_> {
             .await
     }
 
+    async fn totals_of(&mut self, run_id: i64) -> Result<Totals, sqlx::Error> {
+        let rows = sqlx::query_as(TOTALS_OF_A_SUM)
+            .bind(run_id)
+            .fetch_all(self.next().await?)
+            .await?;
+        Ok(by_account(rows))
+    }
+
     async fn lines_balance(&mut self, from: &str, to: Option<&str>) -> Result<bool, sqlx::Error> {
         sqlx::query_scalar(LINES_BALANCE_BETWEEN)
             .bind(from)
@@ -202,6 +264,20 @@ impl InTime<'_> {
             .fetch_one(self.next().await?)
             .await
     }
+}
+
+fn by_account(rows: Vec<TotalRow>) -> Totals {
+    rows.into_iter()
+        .map(|row| {
+            (
+                (row.account_type, row.currency),
+                Part {
+                    total: row.total,
+                    lines: row.lines,
+                },
+            )
+        })
+        .collect()
 }
 
 async fn statements_end_within(
@@ -224,6 +300,7 @@ fn kept_by_account() -> Vec<String> {
 
 async fn newest(connection: &mut PgConnection) -> Result<Option<KeptSum>, sqlx::Error> {
     let row = sqlx::query_as::<_, NewestRow>(NEWEST)
+        .bind(A_SUM_SERVES_AFTER_IT_WAS_CONFIRMED_FOR.as_secs_f64())
         .fetch_optional(connection)
         .await?;
     Ok(row.map(|row| KeptSum {
@@ -239,6 +316,7 @@ async fn newest(connection: &mut PgConnection) -> Result<Option<KeptSum>, sqlx::
         },
         algorithm_version: row.algorithm_version,
         agreed: row.agreed,
+        confirmed_lately: row.confirmed_lately,
     }))
 }
 
@@ -333,21 +411,7 @@ async fn compared(
 ) -> Result<SumRead, NotSummed> {
     let from = kept.boundary.to_string();
     let boundary = read.snapshot_xmin.to_string();
-    let mut moved: Totals = sqlx::query_as::<_, TotalRow>(TOTALS_OF_A_SUM)
-        .bind(kept.run_id)
-        .fetch_all(reading.next().await?)
-        .await?
-        .into_iter()
-        .map(|row| {
-            (
-                (row.account_type, row.currency),
-                Part {
-                    total: row.total,
-                    lines: row.lines,
-                },
-            )
-        })
-        .collect();
+    let mut moved = reading.totals_of(kept.run_id).await?;
     let mut visible = moved.clone();
     let (mut increment_lines, mut tail_lines) = (0, 0);
     for row in since(reading, &from, &boundary).await? {
@@ -520,6 +584,78 @@ async fn read_from_a_sum(
     })
 }
 
+async fn sum_that_serves(sealing: &mut InTime<'_>) -> Result<Option<KeptSum>, sqlx::Error> {
+    let Some(head) = newest(sealing.next().await?).await? else {
+        return Ok(None);
+    };
+    let Some(control) = payout_control::seen(sealing.next().await?).await? else {
+        return Ok(None);
+    };
+    let here =
+        checkpoint::generation_here(sealing.next().await?, control.incarnation.to_string()).await?;
+    let boundary = sqlx::query_scalar(BOUNDARY_NOW)
+        .fetch_one(sealing.next().await?)
+        .await?;
+    Ok(head.serves(&here, boundary).then_some(head))
+}
+
+struct Recounted {
+    kept: Option<Totals>,
+    totals: Totals,
+    entries: i64,
+    differs_in: Vec<&'static str>,
+}
+
+async fn recounted(
+    sealing: &mut InTime<'_>,
+    from: &SealedLastRow,
+    head: &KeptSum,
+) -> Result<Recounted, sqlx::Error> {
+    let boundary = head.boundary.to_string();
+    let before = sealing.totals_of(from.run_id).await?;
+    let after = sealing.totals_of(head.run_id).await?;
+    let kept = came_between(&before, &after);
+    let totals = by_account(
+        sqlx::query_as(LINES_OF_THE_ENTRIES_BETWEEN)
+            .bind(from.snapshot_xmin.to_string())
+            .bind(&boundary)
+            .fetch_all(sealing.next().await?)
+            .await?,
+    );
+    let entries: i64 = sqlx::query_scalar(ENTRIES_BETWEEN)
+        .bind(from.snapshot_xmin.to_string())
+        .bind(&boundary)
+        .fetch_one(sealing.next().await?)
+        .await?;
+    let accounts: bool = sqlx::query_scalar(ACCOUNTS_ADD_UP_TO_THE_SUM)
+        .bind(head.run_id)
+        .bind(kept_by_account())
+        .fetch_one(sealing.next().await?)
+        .await?;
+    let wallets = sqlx::query_as::<_, WalletRow>(WALLETS_DIFFERING_FROM_A_SUM)
+        .bind(0_i64)
+        .bind(vec![AccountType::Wallet.name()])
+        .bind(&boundary)
+        .fetch_all(sealing.next().await?)
+        .await?
+        .is_empty();
+    let differs_in = [
+        ("totals of the day", kept.as_ref() == Some(&totals)),
+        ("entries of the day", head.entries - from.entries == entries),
+        ("accounts", accounts),
+        ("wallets", wallets),
+    ]
+    .into_iter()
+    .filter_map(|(part, agrees)| (!agrees).then_some(part))
+    .collect();
+    Ok(Recounted {
+        kept,
+        totals,
+        entries,
+        differs_in,
+    })
+}
+
 pub(super) struct SumWriter {
     pub writes: PgPool,
     pub business_zone: jaypay_business_zone::BusinessZone,
@@ -552,6 +688,93 @@ impl SumWriter {
                 "The kept sum of the ledger was not moved, so the next reading adds more to the one before"
             );
         }
+    }
+
+    pub async fn seal(&self, run_id: i64, within: Duration) {
+        if let Err(failure) = self.sealed(run_id, within).await {
+            if let NotSummed::Database(failure) = &failure {
+                jaypay_common::database::noted(failure);
+            }
+            warn!(
+                run_id,
+                error = %failure,
+                "The day of the ledger was not sealed, so the next scheduled reading tries again"
+            );
+        }
+    }
+
+    async fn sealed(&self, run_id: i64, within: Duration) -> Result<(), NotSummed> {
+        let until = Instant::now() + within;
+        let mut transaction = self.writes.begin().await?;
+        sqlx::query("SET LOCAL lock_timeout = 0")
+            .execute(&mut *transaction)
+            .await?;
+        let mut sealing = InTime {
+            transaction: &mut transaction,
+            until,
+        };
+        if self.sealed_in(&mut sealing, run_id).await? {
+            transaction.commit().await?;
+        } else {
+            transaction.rollback().await?;
+        }
+        Ok(())
+    }
+
+    async fn sealed_in(&self, sealing: &mut InTime<'_>, run_id: i64) -> Result<bool, NotSummed> {
+        let alone: bool = sqlx::query_scalar(ONE_WRITES_A_SUM_AT_A_TIME)
+            .fetch_one(sealing.next().await?)
+            .await?;
+        if !alone {
+            return Ok(false);
+        }
+        let Some(head) = sum_that_serves(sealing).await? else {
+            return Ok(false);
+        };
+        let due: Option<time::Date> = sqlx::query_scalar(DAY_TO_SEAL)
+            .bind(head.root_kept_sum_id)
+            .bind(self.business_zone.name())
+            .fetch_optional(sealing.next().await?)
+            .await?;
+        let Some(day) = due else {
+            return Ok(false);
+        };
+        let from: SealedLastRow = sqlx::query_as(SEALED_LAST)
+            .bind(head.root_kept_sum_id)
+            .fetch_one(sealing.next().await?)
+            .await?;
+        let recounted = recounted(sealing, &from, &head).await?;
+        if !recounted.differs_in.is_empty() {
+            error!(
+                run_id,
+                from_kept_sum_id = from.kept_sum_id,
+                to_kept_sum_id = head.kept_sum_id,
+                differs_in = ?recounted.differs_in,
+                kept = ?recounted.kept,
+                recounted = ?recounted.totals,
+                kept_entries = head.entries - from.entries,
+                recounted_entries = recounted.entries,
+                "The kept sum of the ledger does not pass its seal, so the sum is thrown away"
+            );
+        }
+        let written = sqlx::query(SEALED)
+            .bind(head.root_kept_sum_id)
+            .bind(from.kept_sum_id)
+            .bind(head.kept_sum_id)
+            .bind(day)
+            .bind(recounted.differs_in.is_empty())
+            .bind(
+                recounted
+                    .totals
+                    .values()
+                    .map(|part| part.lines)
+                    .sum::<i64>(),
+            )
+            .bind(recounted.entries)
+            .bind(run_id)
+            .execute(sealing.next().await?)
+            .await?;
+        Ok(written.rows_affected() == 1)
     }
 
     async fn throw_away(&self, read: &Read, compared: &Compared) -> Result<(), sqlx::Error> {

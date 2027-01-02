@@ -2519,6 +2519,8 @@ pub enum ReadRefused {
     Overloaded(Duration),
 }
 
+pub const A_DAY_IS_SEALED_WITHIN: Duration = Duration::from_secs(60);
+
 pub type KeepsTheSum = std::pin::Pin<Box<dyn Future<Output = ()> + Send>>;
 
 pub trait ReconciliationBooks: Send + Sync + 'static {
@@ -2560,6 +2562,8 @@ pub trait ReconciliationBooks: Send + Sync + 'static {
     ) -> impl Future<Output = Result<Ended, StoreFailed>> + Send;
 
     fn keep_the_sum(&self, read: Read) -> KeepsTheSum;
+
+    fn seal_the_day(&self, run_id: i64, within: Duration) -> impl Future<Output = ()> + Send;
 
     fn not_read(
         &self,
@@ -3159,11 +3163,22 @@ impl<S: ReconciliationBooks> LedgerReconciliations<S> {
                         "A reconciliation of the ledger read the ledger after it was marked abandoned, so its result is not kept"
                     );
                 }
-                if matches!(ended, Ended::Kept(RunOutcome::Completed, _)) && read.sum.is_some() {
-                    let keeps = self.store.keep_the_sum(read.clone());
-                    match claim.reason {
-                        RunReason::Scheduled => keeps.await,
-                        RunReason::OnDemand => drop(tokio::spawn(keeps)),
+                if matches!(ended, Ended::Kept(RunOutcome::Completed, _)) {
+                    let keeps = read
+                        .sum
+                        .is_some()
+                        .then(|| self.store.keep_the_sum(read.clone()));
+                    match (claim.reason, keeps) {
+                        (RunReason::Scheduled, keeps) => {
+                            if let Some(keeps) = keeps {
+                                keeps.await;
+                            }
+                            self.store
+                                .seal_the_day(read.run_id, A_DAY_IS_SEALED_WITHIN)
+                                .await;
+                        }
+                        (RunReason::OnDemand, Some(keeps)) => drop(tokio::spawn(keeps)),
+                        (RunReason::OnDemand, None) => {}
                     }
                 }
                 Ok((ended, Ok(read)))

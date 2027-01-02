@@ -6,7 +6,7 @@
 
 ## Status
 
-accepted. The owner approved the design of [#689](https://github.com/chrysaor/jaypay-rs/issues/689) and its four recommendations on 2027-01-02. Steps 1 to 3 are built: the tables, and the sum that is built, moved and compared. **No decision rests on the sum yet**: every reading still reads the whole ledger and decides as before. What follows lists the steps that are not built.
+accepted. The owner approved the design of [#689](https://github.com/chrysaor/jaypay-rs/issues/689) and its four recommendations on 2027-01-02. Steps 1 to 4 are built: the tables, the sum that is built, moved and compared, and its daily seal. **No decision rests on the sum yet**: every reading still reads the whole ledger and decides as before. What follows lists the steps that are not built.
 
 ## Context
 
@@ -60,14 +60,24 @@ The boundary has no column of its own. `snapshot_xmin` is the same 64-bit number
 - **One transaction writes a sum and its accounts**, after the reading is kept and without the row of the control. It takes an advisory lock or gives up, and gives up when the newest sum is not the one its reading saw. So a late instance adds nothing to accounts that another one filled. It gets 60 seconds, which is not measured on a large ledger.
 - `built_on_kept_sum_id` of a run names the sum it was compared with.
 
-**The 48 hours are not switched on yet.** Until step 4 no seal verifies a sum, so its age would be that of its root, and a sum that agrees would be built again every two days for nothing. Until then the comparison with the whole ledger verifies it at every scheduled reading, which is stricter.
+### How a day is sealed
+
+- **After the scheduled reading kept its result and moved the sum**, it seals the day when the current root has no `DAY_RECOUNT` row that agrees for today. Today is the date of the clock of the database in the business time zone, and the rows of the database alone say whether a seal is due. A reading that was asked for seals nothing.
+- **The seal compares four parts.** The totals and the lines of each type and currency, and the number of entries, that came in between the sum of the last seal, or the root, and the newest sum. It selects them by the id of the entry, while a move selects lines by their own id. Then the account sums against the kept totals, and every wallet against its account sum with the lines since. It reads the ledger of that interval and of the tail only.
+- **When all agree**, one row with `agrees = true`. Days without a seal are in the interval of the next one and get no row of their own. A root is sealed on its first day too, over an empty interval.
+- **When one differs**, one row with `agrees = false`, and the log names the parts with their numbers. The root is not used again, and the next whole reading over a clean journal writes a new one.
+- **A wallet that differs throws the sum away too**, although the wallet may be wrong and not the sum. The seal cannot tell which, and the whole reading that follows can: it names the wallet as a finding, which decides the result. An agreeing seal would keep the difference from every later reading once the sum decides. While the wallet stays wrong, each scheduled reading builds a root and its seal does not agree.
+- **One instance seals.** It takes the advisory lock of the moves or gives up, and looks for the row of the day after it has the lock, so two instances write one row also when it does not agree. It locks no row of the control.
+- **A seal that fails or runs out of its 60 seconds** writes nothing and logs a warning, and the next scheduled reading tries again. The 60 seconds are not measured on a large ledger. Meanwhile no sum is moved and no root is written.
+
+**A sum serves for 48 hours** after its root was written or its last seal agreed, by the clock of the database. After that it is as if there were none: the next reading over a clean journal writes a new root, and an old sum is not sealed after the fact.
 
 Two differences between the ways are known:
 
 | Difference | What the comparison does |
 |---|---|
 | The age of an item that was settled and opened again. The whole reading counts from the first line of its owner, the sum from the last time it left zero | The number of items has to be the same, and the age from the sum may be lower, never higher |
-| Two wallets without entries that change by amounts that cancel. The whole reading finds them and the sum does not | They differ, and the sum is thrown away. While the wallets stay wrong, every second scheduled reading builds a new root |
+| Two wallets without entries that change by amounts that cancel. The whole reading finds them and the sum does not | They differ, and the sum is thrown away, as it is by a seal that finds them first |
 
 The design sums an account that differs again from the ledger before it is reported. The comparison with the whole reading does that for every account now, so this comes with step 6.
 
@@ -75,7 +85,6 @@ The design sums an account that differs again from the ledger before it is repor
 
 | Step | What |
 |---|---|
-| 4 | The seal, and the 48 hours after which a sum is not used |
 | 5 | The measurement at one, five and ten million entries |
 | 6, 7 | The reading before a payout, then the one of every 30 minutes, uses the sum. The owner confirms each merge. One difference between the two ways stops both until its cause is found |
 
@@ -87,6 +96,7 @@ These ways to miss a difference do not exist today and begin with steps 6 and 7:
 - A sum that a defect made wrong can hide a difference until the seal, within a day, or 48 hours when the seal is late. The limit of a round and the 300 seconds bound what leaves until then.
 - Two wallets without entries that change by amounts that cancel are found by the seal and no longer within 30 minutes. Payouts do not rest on a wallet, and every reading compares every merchant.
 - A sum and an account sum that are wrong by the same amount as the balance beside them are found by the seal only.
+- Two account sums of one type other than `WALLET` that are wrong by amounts that cancel are not found by the seal, which compares the wallets one by one and the other types as totals. Every reading compares each merchant with its balance row. For the open clearing items only their number and their age rest on it.
 
 Also:
 
@@ -105,4 +115,4 @@ Also:
 
 - [#689](https://github.com/chrysaor/jaypay-rs/issues/689), [#679](https://github.com/chrysaor/jaypay-rs/issues/679), [#735](https://github.com/chrysaor/jaypay-rs/issues/735), [#1262](https://github.com/chrysaor/jaypay-rs/issues/1262)
 - [0183](archive/0.21.0/0183-the-checkpoint-of-the-bank-balance-is-verified-at-its-own-boundary-and-lines-added-later-are-findings.md)
-- `backend/services/money-service/tests/kept_sum_moves.rs`, `tests/kept_sums.rs`, `tests/reconciliation_as_0_23_0.rs`
+- `backend/services/money-service/tests/kept_sum_moves.rs`, `tests/kept_sum_moves/seals.rs`, `tests/kept_sums.rs`, `tests/reconciliation_as_0_23_0.rs`

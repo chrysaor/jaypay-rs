@@ -618,6 +618,15 @@ impl PgReconciliations {
         self
     }
 
+    fn sum_writer(&self) -> SumWriter {
+        SumWriter {
+            writes: self.writes.clone(),
+            business_zone: self.business_zone.clone(),
+            #[cfg(feature = "failpoints")]
+            failpoints: self.failpoints.clone(),
+        }
+    }
+
     async fn read_within(&self, claim: &Claim) -> Result<Read, Unread> {
         let mut transaction = self.reads.begin().await.map_err(unread)?;
         sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
@@ -1642,13 +1651,11 @@ impl ReconciliationBooks for PgReconciliations {
     }
 
     fn keep_the_sum(&self, read: Read) -> KeepsTheSum {
-        let writer = SumWriter {
-            writes: self.writes.clone(),
-            business_zone: self.business_zone.clone(),
-            #[cfg(feature = "failpoints")]
-            failpoints: self.failpoints.clone(),
-        };
-        Box::pin(writer.keep(read))
+        Box::pin(self.sum_writer().keep(read))
+    }
+
+    async fn seal_the_day(&self, run_id: i64, within: Duration) {
+        self.sum_writer().seal(run_id, within).await;
     }
 
     async fn not_read(&self, claim: &Claim, unread: &Unread) -> Result<Ended, StoreFailed> {
