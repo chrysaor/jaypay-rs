@@ -74,7 +74,7 @@ def selftest_shares(workflow):
     return [int(share) for share in listed.group(1).split(",")], int(count.group(1))
 
 
-WHOLE_GATE_JOBS = ("backend-tests", "frontend")
+WHOLE_GATE_JOBS = ("backend-tests", "frontend", "knowledge")
 BACKEND_BASE = (
     "${{ github.event_name == 'pull_request' && !startsWith(github.base_ref, 'release/')"
     " && format('origin/{0}', github.base_ref) || '' }}"
@@ -94,6 +94,18 @@ def gate_problems(workflow):
             found.append(f"ci.yml has no job {name}")
         elif re.search(r"^    if:", block, re.M):
             found.append(f"the job {name} runs only for some changes, and every pull request reports it")
+    knowledge = job_block(workflow, "knowledge")
+    if knowledge and (not re.search(r"^      - run: make knowledge$", knowledge, re.M)
+                      or re.search(r"^ +(?:- )?(?:if|needs|continue-on-error) *:", knowledge, re.M)):
+        found.append("the knowledge job must run make knowledge independently and report failures")
+    backend = job_block(workflow, "backend") or ""
+    if knowledge and not {
+        "    needs: [changes, backend-tests, knowledge]",
+        "    if: always()",
+        "          KNOWLEDGE: ${{ needs.knowledge.result }}",
+        '          test "$KNOWLEDGE" = success',
+    }.issubset(backend.splitlines()):
+        found.append("the backend summary must require knowledge success for the release gate")
     if f"      BACKEND_BASE: {BACKEND_BASE}\n" not in (job_block(workflow, "changes") or ""):
         found.append("the job changes must name a BACKEND_BASE only for a pull request that is not for a release branch, so main tests every crate")
     if "      VERIFY_BACKEND_AFFECTED: ${{ needs.changes.outputs.backend }}\n" not in (job_block(workflow, "backend-tests") or ""):
