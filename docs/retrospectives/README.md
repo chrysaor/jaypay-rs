@@ -137,3 +137,4 @@ One file for each bug that was worth learning from, in the format of [the Java v
 | 2027-01-02 | [The network check stopped at the Service](2027-01-02-the-network-check-stopped-at-the-service.md) | [#202](https://github.com/chrysaor/jaypay-rs/issues/202) |
 | 2027-01-02 | [Pods could start before admission rules took effect](2027-01-02-pods-could-start-before-admission.md) | [#194](https://github.com/chrysaor/jaypay-rs/issues/194) |
 | 2027-01-02 | [A short registry response stopped checks for other images](2027-01-02-a-short-registry-response-stopped-checks-for-other-images.md) | [#1021](https://github.com/chrysaor/jaypay-rs/issues/1021) |
+| 2027-01-02 | [Backend scope skipped the knowledge tests](2027-01-02-backend-scope-skipped-knowledge-tests.md) | [#514](https://github.com/chrysaor/jaypay-rs/issues/514) |

@@ -35,6 +35,7 @@ Current. Each layer costs more to run and runs less often than the one before it
 | A whole stack under traffic with faults of the bank | Partial | `make traffic` checks the money. A person starts it, and no workflow does |
 | Two transactions deadlock | Partial | It is counted and answered. `tests/lock_order.rs` of money-service checks the order of the wallet and the balance rows, and nothing checks the order of the other locks |
 | The steps of a stop, a lift and a second attempt at the bank arrive in any order | Partial | The `models` step checks the settlement rules described in [testing](../testing.md#models). The models are apart from the code, and [#729](https://github.com/chrysaor/jaypay-rs/issues/729), [#730](https://github.com/chrysaor/jaypay-rs/issues/730) and [#731](https://github.com/chrysaor/jaypay-rs/issues/731) add the tests of the code |
+| CI tests offline knowledge lookup even when no backend crate changed | Verified | The independent `knowledge` job runs `make knowledge` with the agent lockfile. |
 | The stack runs slow, with restarts and a stepping clock | Planned | [#344](https://github.com/chrysaor/jaypay-rs/issues/344) |
 | The sites work in a browser | Planned | [#343](https://github.com/chrysaor/jaypay-rs/issues/343) |
 | PostgreSQL fails over or loses its volume | Not Implemented | [#240](https://github.com/chrysaor/jaypay-rs/issues/240) plans the drill |
