@@ -151,12 +151,12 @@ fn evaluate_replica_slots_together_and_never_clear_on_partial_coverage() {
 
 #[test]
 fn an_incomplete_round_cannot_clear_a_firing_without_a_missing_slot() {
-    let mut series = Series::new(2);
-    series.observe_round(100, &[State::Firing, State::Firing], 100, 30);
     for states in [
         &[State::Clear][..],
         &[State::Clear, State::Clear, State::Clear],
     ] {
+        let mut series = Series::new(2);
+        series.observe_round(100, &[State::Firing, State::Firing], 100, 30);
         series.observe_round(130, states, 130, 30);
         assert!(series.view(130, 30).unknown);
         assert_eq!(series.view(130, 30).opened_at, Some(100));
