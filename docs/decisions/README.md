@@ -8,6 +8,7 @@ Unreleased decisions stay here until their release ships. The release column nam
 
 | # | Decision | Release | Status | Evidence |
 | --- | --- | --- | --- | --- |
+| [0341](0341-agent-boundary.md) | Compare read-only engines inside an independent Rust workspace | 0.24.0 (unreleased) | accepted | [#514](https://github.com/chrysaor/jaypay-rs/issues/514) |
 | [0339](0339-a-round-opens-at-the-end-of-a-clean-reading-less-what-the-reading-saw-and-nothing-holds-the-payouts-while-it-reads.md) | A round opens at the end of a clean reading, less what the reading saw, and nothing holds the payouts while it reads | 0.24.0 (unreleased) | accepted | [#1262](https://github.com/chrysaor/jaypay-rs/issues/1262) |
 | [0338](0338-an-open-finding-about-a-payout-stops-the-payouts-of-its-merchant-from-the-next-run.md) | An open finding about a payout stops the payouts of its merchant from the next run | 0.24.0 (unreleased) | accepted | [#735](https://github.com/chrysaor/jaypay-rs/issues/735) |
 | [0337](0337-the-payment-row-decides-whether-a-close-is-pending.md) | The payment row decides whether a close is pending, and a payment paid despite it waits for a person | 0.24.0 (unreleased) | accepted | [#666](https://github.com/chrysaor/jaypay-rs/issues/666), [#669](https://github.com/chrysaor/jaypay-rs/issues/669) |
