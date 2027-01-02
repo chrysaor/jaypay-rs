@@ -683,7 +683,7 @@ A read checks each currency by itself, decision [0164](decisions/archive/0.20.0/
 
 ### The kept sum of the ledger
 
-The readings also keep a sum of the ledger, decision [0341](decisions/0341-the-ledger-is-verified-from-a-kept-sum-and-what-came-in-since-and-each-day-is-sealed-once.md). No result, block or payout depends on it. A row of `ledger_kept_sum` is one sum, `ledger_account_sum` holds the accounts of the newest one, and `sums_agree` of the scheduled run says whether the sum with what came in since is the same as the whole ledger.
+The readings also keep a sum of the ledger, decision [0342](decisions/0342-the-ledger-is-verified-from-a-kept-sum-and-what-came-in-since-and-each-day-is-sealed-once.md). No result, block or payout depends on it. A row of `ledger_kept_sum` is one sum, `ledger_account_sum` holds the accounts of the newest one, and `sums_agree` of the scheduled run says whether the sum with what came in since is the same as the whole ledger.
 
 | What is seen | What it means | What moves it on | What a person can do |
 | --- | --- | --- | --- |
