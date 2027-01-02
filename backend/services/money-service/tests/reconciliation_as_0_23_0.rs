@@ -1,5 +1,15 @@
 mod support;
 
+use std::time::Duration;
+
+use jaypay_common::metrics::Metrics;
+use money_service::{
+    adapter::{
+        metrics::{LedgerGauges, ReconciliationMetrics},
+        reconciliation::{PgReconciliations, reconciliation_pool},
+    },
+    application::ReconciliationBooks,
+};
 use sqlx::{Connection, PgConnection, Row};
 use support::Postgres;
 use time::OffsetDateTime;
@@ -147,4 +157,67 @@ async fn the_statements_of_0_23_0_keep_and_read_a_reading_and_leave_the_kept_sum
         .await
         .unwrap();
     assert_eq!(latest.get::<i64, _>("run_id"), asked);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_reading_of_0_23_0_between_two_of_this_release_leaves_one_chain_of_sums() {
+    let postgres = Postgres::start().await;
+    let database = postgres.database().await;
+    let metrics = Metrics::default();
+    let store = PgReconciliations::new(
+        database.pool().clone(),
+        reconciliation_pool(&database, 1),
+        "of-0-24-0",
+        LedgerGauges::new(&metrics),
+        ReconciliationMetrics::new(&metrics),
+        support::business_zone(),
+    );
+    let mut service = PgConnection::connect(&postgres.url).await.unwrap();
+    let mut seconds = 3600;
+    for place in 0..3_i64 {
+        let entry = format!("of-{place}");
+        sqlx::query("INSERT INTO ledger_entry (entry_key, recorded_at) VALUES ($1, now())")
+            .bind(&entry)
+            .execute(&mut service)
+            .await
+            .unwrap();
+        sqlx::query(
+            "INSERT INTO ledger_line (entry_key, account_type, account_owner, amount) \
+             VALUES ($1, 'BANK', '', 5), ($1, 'ADJUSTMENTS', '', -5)",
+        )
+        .bind(&entry)
+        .execute(&mut service)
+        .await
+        .unwrap();
+        let claim = loop {
+            seconds += 1;
+            let claimed = store
+                .claim_slot(Duration::from_secs(seconds), Duration::from_secs(20))
+                .await
+                .unwrap();
+            if let Some(claim) = claimed {
+                break claim;
+            }
+        };
+        let read = store.read(&claim).await.unwrap();
+        store.finish(&claim, &read).await.unwrap();
+        store.keep_the_sum(read).await;
+        let of_0_23_0: i64 = sqlx::query_scalar(STARTED)
+            .bind(3)
+            .bind("of-0-23-0")
+            .bind(8.0)
+            .fetch_one(&mut service)
+            .await
+            .unwrap();
+        kept_as_0_23_0_keeps_it(&mut service, of_0_23_0).await;
+
+        let chain: (i64, i64, bool) = sqlx::query_as(
+            "SELECT count(*), count(*) FILTER (WHERE built_on_kept_sum_id IS NULL), \
+               NOT EXISTS (SELECT 1 FROM ledger_reconciliation_run WHERE NOT sums_agree) FROM ledger_kept_sum",
+        )
+        .fetch_one(&mut service)
+        .await
+        .unwrap();
+        assert_eq!(chain, (place + 1, 1, true));
+    }
 }

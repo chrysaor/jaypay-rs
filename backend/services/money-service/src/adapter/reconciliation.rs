@@ -3,6 +3,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+use jaypay_business_zone::BusinessZone;
 use jaypay_common::database::Database;
 use sqlx::{FromRow, PgConnection, PgPool, Postgres, Transaction, postgres::PgPoolOptions};
 use time::OffsetDateTime;
@@ -11,11 +12,12 @@ use tracing::{error, warn};
 use crate::{
     adapter::{
         adjustment_requests,
+        kept_sum::{self, SumWriter},
         metrics::{LedgerGauges, ReconciliationMetrics, RunsState},
         payout_control::{self, Completed},
     },
     application::{
-        Begun, Claim, Ended, Freshness, MISMATCHES_SHOWN, OnDemand, Read, ReadRefused,
+        Begun, Claim, Ended, Freshness, KeepsTheSum, MISMATCHES_SHOWN, OnDemand, Read, ReadRefused,
         ReconciliationBooks, RunningRun, StoreFailed, Unread,
     },
     domain::{
@@ -23,12 +25,14 @@ use crate::{
         Finding, HoldsReserved, Invariant, KeptRun, LedgerRead, MERCHANT_STOP_LIMIT,
         MerchantDifference, Mismatches, RECONCILIATION_ALGORITHM, ReservedMismatch, RoundSeen,
         RunOutcome, RunReason, RunScope, Scoped, UnbalancedEntry, UnknownTotal, WalletMismatch,
+        kept_sum::{Compared, Part, time_beside},
     },
 };
 
 const STATEMENT_ENDED: &str = "57014";
 const LONGEST_FAILURE: usize = 1000;
 const READ_GRACE: Duration = Duration::from_secs(1);
+const SUM_GRACE: Duration = Duration::from_millis(250);
 const MISSED_SLOTS_LOOKED_AT: Duration = Duration::from_secs(6 * 60 * 60);
 pub const RECONCILIATION_POOL: u32 = 3;
 pub const RECONCILIATION_POOL_WAIT: Duration = Duration::from_secs(1);
@@ -82,7 +86,8 @@ const COMPLETED: &str = "\
 UPDATE ledger_reconciliation_run SET outcome = 'COMPLETED', result = $2, read_at = $3, snapshot_xmin = $4, \
   ended_at = greatest(clock_timestamp(), started_at), entries_counted = $5, lines_counted = $6, wallet_balances = $7, bank_claims = $8, \
   scope = $9, merchant_overflow = $10, merchant_differences = $11, \
-  observed_incarnation = $12, observed_revision = $13 \
+  observed_incarnation = $12, observed_revision = $13, \
+  built_on_kept_sum_id = $14, increment_lines = $15, tail_lines = $16, sums_agree = $17 \
 WHERE run_id = $1 AND outcome = 'RUNNING' AND clock_timestamp() <= deadline_at";
 
 const WITHIN_THE_DEADLINE: &str = "\
@@ -110,8 +115,10 @@ SELECT run_id, merchant_id, currency, booked, ledger_balance, reserved, open_hol
 FROM ledger_reconciliation_merchant_difference WHERE run_id = ANY($1) ORDER BY run_id, currency, merchant_id::text";
 
 const TOTALLED: &str = "\
-INSERT INTO ledger_reconciliation_total (run_id, account_type, currency, total, lines, open_items, oldest_item_age_seconds) \
-SELECT $1, * FROM unnest($2::text[], $3::text[], $4::bigint[], $5::bigint[], $6::bigint[], $7::bigint[])";
+INSERT INTO ledger_reconciliation_total (run_id, account_type, currency, total, lines, open_items, oldest_item_age_seconds, \
+  kept_total, kept_lines) \
+SELECT $1, * FROM unnest($2::text[], $3::text[], $4::bigint[], $5::bigint[], $6::bigint[], $7::bigint[], \
+  $8::bigint[], $9::bigint[])";
 
 const RUNS_KEPT: &str = "\
 SELECT run_id, reason, slot, algorithm_version, instance, outcome, result, started_at, \
@@ -180,6 +187,27 @@ const SNAPSHOT_TAKEN: &str = "\
 SELECT pg_snapshot_xmin(pg_current_snapshot())::text::bigint, statement_timestamp(), \
   set_config('statement_timeout', $1, true)";
 
+macro_rules! summed {
+    ($types:literal, $from:literal) => {
+        concat!(
+            "SELECT account_type, account_owner, currency, sum(total) AS total, min(opened_at) AS opened_at FROM ( \
+               SELECT account_type, account_owner, currency, total, opened_at FROM ledger_account_sum \
+               WHERE account_type = ANY(",
+            $types,
+            ") UNION ALL \
+               SELECT line.account_type, line.account_owner, line.currency, sum(line.amount), min(entry.recorded_at) \
+               FROM ledger_line line JOIN ledger_entry entry ON entry.entry_key = line.entry_key \
+               WHERE line.account_type = ANY(",
+            $types,
+            ") AND line.posting_xid >= ",
+            $from,
+            "::text::xid8 GROUP BY line.account_type, line.account_owner, line.currency \
+             ) kept_and_new GROUP BY account_type, account_owner, currency"
+        )
+    };
+}
+pub(super) use summed;
+
 const DEBITS: &str = "\
 SELECT account_type, currency, sum(amount)::bigint AS total, count(*) AS lines \
 FROM ledger_line GROUP BY account_type, currency";
@@ -193,10 +221,14 @@ SELECT account_type, currency, count(*) AS items, \
     GROUP BY line.account_type, line.currency, line.account_owner HAVING sum(line.amount) <> 0 \
 ) open_items GROUP BY account_type, currency";
 
-const WALLETS_DIFFERING: &str = "\
+macro_rules! wallets_differing {
+    ($part:expr) => {
+        concat!(
+"\
 WITH ledger AS ( \
-    SELECT account_owner AS membership_id, currency, -sum(amount) AS balance FROM ledger_line \
-    WHERE account_type = 'WALLET' GROUP BY account_owner, currency \
+    ",
+$part,
+" \
 ), wallets AS ( \
     SELECT membership_id::text AS membership_id, currency, balance FROM wallet \
 ), differing AS ( \
@@ -213,24 +245,51 @@ WITH ledger AS ( \
 ) \
 SELECT c.currency, c.mismatched, p.membership_id, p.wallet_balance, p.ledger_balance \
 FROM counted c LEFT JOIN placed p ON p.currency = c.currency AND p.place <= $1 \
-ORDER BY c.currency, p.place";
+ORDER BY c.currency, p.place"
+)
+    };
+}
+
+const WALLETS_DIFFERING: &str = wallets_differing!(
+    "SELECT account_owner AS membership_id, currency, -sum(amount) AS balance FROM ledger_line \
+     WHERE account_type = 'WALLET' GROUP BY account_owner, currency"
+);
+
+pub(super) const WALLETS_DIFFERING_FROM_A_SUM: &str = wallets_differing!(concat!(
+    "SELECT account_owner AS membership_id, currency, -total AS balance FROM (",
+    summed!("$2", "$3"),
+    ") accounts"
+));
 
 const WALLET_BALANCES: &str = "SELECT coalesce(sum(balance), 0)::bigint FROM wallet";
 
 const BANK_CLAIMS: &str = "\
 SELECT coalesce(sum(amount), 0)::bigint FROM bank_claim WHERE status IN ('OPEN', 'RECOVERABLE')";
 
-const UNBALANCED_ENTRIES: &str = "\
+macro_rules! unbalanced_entries {
+    ($part:expr) => {
+        concat!(
+            "\
 WITH unbalanced AS ( \
     SELECT currency, entry_key::text AS entry_key, \
            row_number() OVER (PARTITION BY currency ORDER BY entry_key) AS place \
-    FROM ledger_line GROUP BY entry_key, currency HAVING sum(amount) <> 0 \
+    FROM ledger_line",
+            $part,
+            " GROUP BY entry_key, currency HAVING sum(amount) <> 0 \
 ), counted AS ( \
     SELECT currency, count(*) AS mismatched FROM unbalanced GROUP BY currency \
 ) \
 SELECT c.currency, c.mismatched, u.entry_key \
 FROM counted c LEFT JOIN unbalanced u ON u.currency = c.currency AND u.place <= $1 \
-ORDER BY c.currency, u.place";
+ORDER BY c.currency, u.place"
+        )
+    };
+}
+
+const UNBALANCED_ENTRIES: &str = unbalanced_entries!("");
+
+pub(super) const UNBALANCED_ENTRIES_SINCE: &str =
+    unbalanced_entries!(" WHERE posting_xid >= $2::text::xid8");
 
 const ENTRIES: &str = "\
 WITH empty AS MATERIALIZED ( \
@@ -241,10 +300,14 @@ SELECT (SELECT count(*) FROM ledger_entry) AS entries, \
        (SELECT count(*) FROM empty) AS empty, \
        ARRAY(SELECT entry_key::text FROM empty ORDER BY entry_key LIMIT $1) AS shown";
 
-const ACCOUNT_BALANCES_DIFFERING: &str = "\
+macro_rules! account_balances_differing {
+    ($part:expr) => {
+        concat!(
+"\
 WITH ledger AS ( \
-    SELECT account_type, account_owner, currency, -sum(amount) AS balance FROM ledger_line \
-    WHERE account_type = ANY($2) GROUP BY account_type, account_owner, currency \
+    ",
+$part,
+" \
 ), held AS ( \
     SELECT account_type, account_owner, currency, \
            sum(authorized - captured - released) AS open_holds \
@@ -295,7 +358,22 @@ FROM merchants m LEFT JOIN LATERAL ( \
     SELECT account_owner, currency, booked, ledger_balance, reserved, open_holds FROM differing \
     WHERE of_a_merchant ORDER BY currency, account_owner LIMIT $5 \
 ) f ON true \
-ORDER BY 1, 2, 12, 5";
+ORDER BY 1, 2, 12, 5"
+)
+    };
+}
+
+const ACCOUNT_BALANCES_DIFFERING: &str = account_balances_differing!(
+    "SELECT account_type, account_owner, currency, -sum(amount) AS balance FROM ledger_line \
+     WHERE account_type = ANY($2) GROUP BY account_type, account_owner, currency"
+);
+
+pub(super) const ACCOUNT_BALANCES_DIFFERING_FROM_A_SUM: &str =
+    account_balances_differing!(concat!(
+        "SELECT account_type, account_owner, currency, -total AS balance FROM (",
+        summed!("$2", "$6"),
+        ") accounts"
+    ));
 
 const RESERVED_DIFFERING: &str = "\
 WITH held AS ( \
@@ -324,15 +402,15 @@ FROM counted c LEFT JOIN placed p ON p.currency = c.currency AND p.place <= $1 \
 ORDER BY c.currency, p.place";
 
 #[derive(FromRow)]
-struct TotalRow {
-    account_type: String,
-    currency: String,
-    total: i64,
-    lines: i64,
+pub(super) struct TotalRow {
+    pub(super) account_type: String,
+    pub(super) currency: String,
+    pub(super) total: i64,
+    pub(super) lines: i64,
 }
 
 #[derive(FromRow)]
-struct OpenRow {
+pub(super) struct OpenRow {
     account_type: String,
     currency: String,
     items: i64,
@@ -340,7 +418,7 @@ struct OpenRow {
 }
 
 #[derive(FromRow)]
-struct WalletRow {
+pub(super) struct WalletRow {
     currency: String,
     mismatched: i64,
     membership_id: Option<String>,
@@ -358,7 +436,7 @@ struct ReservedRow {
 }
 
 #[derive(FromRow)]
-struct AccountBalanceRow {
+pub(super) struct AccountBalanceRow {
     section: String,
     currency: Option<String>,
     mismatched: Option<i64>,
@@ -373,17 +451,17 @@ struct AccountBalanceRow {
 }
 
 #[derive(FromRow)]
-struct UnbalancedRow {
+pub(super) struct UnbalancedRow {
     currency: String,
     mismatched: i64,
     entry_key: Option<String>,
 }
 
 #[derive(FromRow)]
-struct EntriesRow {
-    entries: i64,
-    empty: i64,
-    shown: Vec<String>,
+pub(super) struct EntriesRow {
+    pub(super) entries: i64,
+    pub(super) empty: i64,
+    pub(super) shown: Vec<String>,
 }
 
 #[derive(FromRow)]
@@ -461,7 +539,7 @@ fn scoped(
 }
 
 #[derive(FromRow)]
-struct KeptTotalRow {
+pub(super) struct KeptTotalRow {
     account_type: String,
     currency: String,
     total: i64,
@@ -486,6 +564,7 @@ pub struct PgReconciliations {
     ledger: LedgerGauges,
     metrics: ReconciliationMetrics,
     shown: i64,
+    business_zone: BusinessZone,
     #[cfg(feature = "failpoints")]
     failpoints: std::sync::Arc<crate::failpoints::FailPointRegistry>,
 }
@@ -497,6 +576,7 @@ impl PgReconciliations {
         instance: &str,
         ledger: LedgerGauges,
         metrics: ReconciliationMetrics,
+        business_zone: BusinessZone,
     ) -> Self {
         Self {
             writes,
@@ -505,6 +585,7 @@ impl PgReconciliations {
             ledger,
             metrics,
             shown: MISMATCHES_SHOWN,
+            business_zone,
             #[cfg(feature = "failpoints")]
             failpoints: std::sync::Arc::default(),
         }
@@ -547,7 +628,34 @@ impl PgReconciliations {
             .execute(&mut *transaction)
             .await
             .map_err(unread)?;
-        let read = read_ledger(&mut transaction, claim, self.shown).await;
+        let mut read = read_ledger(&mut transaction, claim, self.shown).await;
+        if let Ok(read) = &mut read
+            && let Some(within) = time_beside(claim.reason, claim.left())
+        {
+            let beside = kept_sum::beside_the_whole_reading(
+                &mut transaction,
+                claim,
+                read,
+                self.shown,
+                within,
+            );
+            match tokio::time::timeout(within + SUM_GRACE, beside).await {
+                Ok(Ok(sum)) => read.sum = Some(sum),
+                Ok(Err(failure)) => warn!(
+                    run_id = read.run_id,
+                    error = %failure,
+                    "The kept sum of the ledger was not read, so the whole reading stands without it"
+                ),
+                Err(_) => {
+                    warn!(
+                        run_id = read.run_id,
+                        "The kept sum of the ledger was not read in its time, so the whole reading stands without it"
+                    );
+                    drop(transaction);
+                    return Ok(read.clone());
+                }
+            }
+        }
         if let Err(not_rolled_back) = transaction.rollback().await {
             jaypay_common::database::noted(&not_rolled_back);
         }
@@ -853,20 +961,17 @@ async fn read_ledger(
         .await
         .map_err(unread)?;
     within_budget(transaction, claim).await?;
-    let (merchant_differences, account_balances): (Vec<_>, Vec<_>) =
-        sqlx::query_as::<_, AccountBalanceRow>(ACCOUNT_BALANCES_DIFFERING)
-            .bind(shown)
-            .bind(names(AccountType::keeps_a_balance_row))
-            .bind(names(|kind| {
-                kind.control().holds == HoldsReserved::InTheWallet
-            }))
-            .bind(names(AccountType::differs_for_one_merchant))
-            .bind(i64::try_from(MERCHANT_STOP_LIMIT + 1).unwrap_or(i64::MAX))
-            .fetch_all(&mut **transaction)
-            .await
-            .map_err(unread)?
-            .into_iter()
-            .partition(|row| row.section == "MERCHANT");
+    let bounds = differing_bounds();
+    let balances = sqlx::query_as::<_, AccountBalanceRow>(ACCOUNT_BALANCES_DIFFERING)
+        .bind(shown)
+        .bind(bounds.with_a_balance_row)
+        .bind(bounds.held_in_the_wallet)
+        .bind(bounds.of_one_merchant)
+        .bind(bounds.merchants_listed)
+        .fetch_all(&mut **transaction)
+        .await
+        .map_err(unread)?;
+    let (mismatched_account_balances, balance_differences) = account_balances_of(balances);
     within_budget(transaction, claim).await?;
     let reserved = sqlx::query_as::<_, ReservedRow>(RESERVED_DIFFERING)
         .bind(shown)
@@ -882,44 +987,9 @@ async fn read_ledger(
         bank_claims,
         empty_entries: entries.empty,
         empty_entries_shown: entries.shown,
-        unbalanced_entries: mismatches(unbalanced, |row| {
-            (
-                row.currency.clone(),
-                row.mismatched,
-                row.entry_key.map(|entry_key| UnbalancedEntry {
-                    entry_key,
-                    currency: row.currency,
-                }),
-            )
-        }),
-        mismatched_wallets: mismatches(wallets, |row| {
-            (
-                row.currency.clone(),
-                row.mismatched,
-                row.membership_id.map(|membership_id| WalletMismatch {
-                    membership_id,
-                    currency: row.currency,
-                    wallet_balance: row.wallet_balance.unwrap_or_default(),
-                    ledger_balance: row.ledger_balance.unwrap_or_default(),
-                }),
-            )
-        }),
-        mismatched_account_balances: mismatches(account_balances, |row| {
-            let currency = row.currency.unwrap_or_default();
-            (
-                currency.clone(),
-                row.mismatched.unwrap_or_default(),
-                row.account_type.map(|account_type| AccountBalanceMismatch {
-                    account_type,
-                    account_owner: row.account_owner.unwrap_or_default(),
-                    currency,
-                    booked: row.booked.unwrap_or_default(),
-                    ledger_balance: row.ledger_balance.unwrap_or_default(),
-                    reserved: row.reserved.unwrap_or_default(),
-                    open_holds: row.open_holds.unwrap_or_default(),
-                }),
-            )
-        }),
+        unbalanced_entries: unbalanced_of(unbalanced),
+        mismatched_wallets: wallets_of(wallets),
+        mismatched_account_balances,
         mismatched_reserved: mismatches(reserved, |row| {
             (
                 row.currency.clone(),
@@ -932,7 +1002,7 @@ async fn read_ledger(
                 }),
             )
         }),
-        balance_differences: balance_differences(merchant_differences),
+        balance_differences,
     };
     Ok(Read {
         run_id: claim.run_id,
@@ -941,7 +1011,76 @@ async fn read_ledger(
         snapshot_xmin,
         control,
         round,
+        sum: None,
     })
+}
+
+pub(super) fn unbalanced_of(rows: Vec<UnbalancedRow>) -> Mismatches<UnbalancedEntry> {
+    mismatches(rows, |row| {
+        (
+            row.currency.clone(),
+            row.mismatched,
+            row.entry_key.map(|entry_key| UnbalancedEntry {
+                entry_key,
+                currency: row.currency,
+            }),
+        )
+    })
+}
+
+pub(super) fn wallets_of(rows: Vec<WalletRow>) -> Mismatches<WalletMismatch> {
+    mismatches(rows, |row| {
+        (
+            row.currency.clone(),
+            row.mismatched,
+            row.membership_id.map(|membership_id| WalletMismatch {
+                membership_id,
+                currency: row.currency,
+                wallet_balance: row.wallet_balance.unwrap_or_default(),
+                ledger_balance: row.ledger_balance.unwrap_or_default(),
+            }),
+        )
+    })
+}
+
+pub(super) fn account_balances_of(
+    rows: Vec<AccountBalanceRow>,
+) -> (Mismatches<AccountBalanceMismatch>, BalanceDifferences) {
+    let (of_merchants, rows): (Vec<_>, Vec<_>) =
+        rows.into_iter().partition(|row| row.section == "MERCHANT");
+    let mismatched = mismatches(rows, |row| {
+        let currency = row.currency.unwrap_or_default();
+        (
+            currency.clone(),
+            row.mismatched.unwrap_or_default(),
+            row.account_type.map(|account_type| AccountBalanceMismatch {
+                account_type,
+                account_owner: row.account_owner.unwrap_or_default(),
+                currency,
+                booked: row.booked.unwrap_or_default(),
+                ledger_balance: row.ledger_balance.unwrap_or_default(),
+                reserved: row.reserved.unwrap_or_default(),
+                open_holds: row.open_holds.unwrap_or_default(),
+            }),
+        )
+    });
+    (mismatched, balance_differences(of_merchants))
+}
+
+pub(super) struct DifferingBounds {
+    pub(super) with_a_balance_row: Vec<String>,
+    pub(super) held_in_the_wallet: Vec<String>,
+    pub(super) of_one_merchant: Vec<String>,
+    pub(super) merchants_listed: i64,
+}
+
+pub(super) fn differing_bounds() -> DifferingBounds {
+    DifferingBounds {
+        with_a_balance_row: names(AccountType::keeps_a_balance_row),
+        held_in_the_wallet: names(|kind| kind.control().holds == HoldsReserved::InTheWallet),
+        of_one_merchant: names(AccountType::differs_for_one_merchant),
+        merchants_listed: i64::try_from(MERCHANT_STOP_LIMIT + 1).unwrap_or(i64::MAX),
+    }
 }
 
 async fn scalar(
@@ -956,7 +1095,7 @@ async fn scalar(
         .map_err(unread)
 }
 
-fn names(covered: impl Fn(AccountType) -> bool) -> Vec<String> {
+pub(super) fn names(covered: impl Fn(AccountType) -> bool) -> Vec<String> {
     AccountType::ALL
         .into_iter()
         .filter(|kind| covered(*kind))
@@ -994,7 +1133,7 @@ fn balance_differences(rows: Vec<AccountBalanceRow>) -> BalanceDifferences {
     differences
 }
 
-fn with_open_items(debits: Vec<TotalRow>, open: Vec<OpenRow>) -> Vec<KeptTotalRow> {
+pub(super) fn with_open_items(debits: Vec<TotalRow>, open: Vec<OpenRow>) -> Vec<KeptTotalRow> {
     let mut open: HashMap<(String, String), OpenRow> = open
         .into_iter()
         .map(|row| ((row.account_type.clone(), row.currency.clone()), row))
@@ -1015,7 +1154,7 @@ fn with_open_items(debits: Vec<TotalRow>, open: Vec<OpenRow>) -> Vec<KeptTotalRo
         .collect()
 }
 
-fn totals(rows: Vec<KeptTotalRow>) -> (Vec<AccountTotal>, Vec<UnknownTotal>) {
+pub(super) fn totals(rows: Vec<KeptTotalRow>) -> (Vec<AccountTotal>, Vec<UnknownTotal>) {
     let mut known = Vec::new();
     let mut unknown = Vec::new();
     for row in rows {
@@ -1092,12 +1231,13 @@ async fn keep_within_the_deadline(
         .execute(&mut **transaction)
         .await?;
     keep_findings(transaction, claim.run_id, findings).await?;
-    keep_totals(transaction, claim.run_id, &read.ledger).await?;
+    keep_totals(transaction, claim.run_id, read).await?;
     keep_merchants(transaction, claim.run_id, &scoped.merchants).await?;
     sqlx::query(WITHIN_THE_DEADLINE)
         .bind(claim.run_id)
         .execute(&mut **transaction)
         .await?;
+    let compared = read.sum.as_ref().and_then(|sum| sum.compared.as_ref());
     let completed = sqlx::query(COMPLETED)
         .bind(claim.run_id)
         .bind(result.name())
@@ -1112,6 +1252,10 @@ async fn keep_within_the_deadline(
         .bind(scoped.differences)
         .bind(read.control.map(|seen| seen.incarnation))
         .bind(read.control.map(|seen| seen.revision))
+        .bind(compared.map(|sum| sum.kept_sum_id))
+        .bind(compared.map(|sum| sum.increment_lines))
+        .bind(compared.map(|sum| sum.tail_lines))
+        .bind(compared.map(Compared::agrees))
         .execute(&mut **transaction)
         .await?
         .rows_affected();
@@ -1250,8 +1394,9 @@ async fn keep_merchants(
 async fn keep_totals(
     connection: &mut PgConnection,
     run_id: i64,
-    ledger: &LedgerRead,
+    read: &Read,
 ) -> Result<(), sqlx::Error> {
+    let ledger = &read.ledger;
     let known = ledger.totals.iter().map(|total| {
         (
             total.account_type.name(),
@@ -1276,6 +1421,18 @@ async fn keep_totals(
     if totals.is_empty() {
         return Ok(());
     }
+    let next = read.sum.as_ref().and_then(|sum| sum.next.as_ref());
+    let kept: Vec<Option<Part>> = totals
+        .iter()
+        .map(|total| {
+            next.map(|next| {
+                next.totals
+                    .get(&(total.0.to_owned(), total.1.clone()))
+                    .copied()
+                    .unwrap_or_default()
+            })
+        })
+        .collect();
     sqlx::query(TOTALLED)
         .bind(run_id)
         .bind(totals.iter().map(|total| total.0).collect::<Vec<_>>())
@@ -1289,6 +1446,16 @@ async fn keep_totals(
         .bind(totals.iter().map(|total| total.3).collect::<Vec<_>>())
         .bind(totals.iter().map(|total| total.4).collect::<Vec<_>>())
         .bind(totals.iter().map(|total| total.5).collect::<Vec<_>>())
+        .bind(
+            kept.iter()
+                .map(|part| part.map(|part| part.total))
+                .collect::<Vec<_>>(),
+        )
+        .bind(
+            kept.iter()
+                .map(|part| part.map(|part| part.lines))
+                .collect::<Vec<_>>(),
+        )
         .execute(&mut *connection)
         .await?;
     Ok(())
@@ -1472,6 +1639,16 @@ impl ReconciliationBooks for PgReconciliations {
                 return Ok(ended);
             }
         }
+    }
+
+    fn keep_the_sum(&self, read: Read) -> KeepsTheSum {
+        let writer = SumWriter {
+            writes: self.writes.clone(),
+            business_zone: self.business_zone.clone(),
+            #[cfg(feature = "failpoints")]
+            failpoints: self.failpoints.clone(),
+        };
+        Box::pin(writer.keep(read))
     }
 
     async fn not_read(&self, claim: &Claim, unread: &Unread) -> Result<Ended, StoreFailed> {

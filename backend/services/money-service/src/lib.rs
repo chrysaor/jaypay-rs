@@ -24,6 +24,9 @@ pub mod failpoints {
     pub const RECONCILE_AFTER_CLAIM: &str = "reconcile-after-claim";
     pub const RECONCILE_AFTER_READ: &str = "reconcile-after-read";
     pub const RECONCILE_BEFORE_COMMIT: &str = "reconcile-before-commit";
+    pub const SUM_AFTER_ITS_ROW: &str = "sum-after-its-row";
+    pub const SUM_AFTER_ITS_ACCOUNTS_ARE_EMPTIED: &str = "sum-after-its-accounts-are-emptied";
+    pub const SUM_BEFORE_COMMIT: &str = "sum-before-commit";
 
     static NOT_POSTABLE: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
 
@@ -623,13 +626,13 @@ pub fn reconciliations(
         instance,
         LedgerGauges::new(metrics),
         ReconciliationMetrics::new(metrics),
+        settings.business_zone.clone(),
     );
     #[cfg(feature = "failpoints")]
     return Reconciliations::new(store.with_failpoints(settings.failpoints.clone()), timing)
         .with_failpoints(settings.failpoints.clone());
     #[cfg(not(feature = "failpoints"))]
     {
-        let _ = settings;
         Reconciliations::new(store, timing)
     }
 }

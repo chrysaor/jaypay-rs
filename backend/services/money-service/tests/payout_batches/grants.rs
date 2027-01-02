@@ -227,6 +227,7 @@ pub(super) fn scheduler(batches: &Batches) -> Reconciliations {
             &new_member(),
             LedgerGauges::new(&metrics),
             ReconciliationMetrics::new(&metrics),
+            crate::support::business_zone(),
         ),
         ReconciliationTiming {
             every: SLOT,
