@@ -34,6 +34,7 @@ Current.
 | --- | --- | --- |
 | Every alert rule fires when it should | Verified | `promtool` runs a test for each rule in the `charts` step |
 | Each alert has one operator area | Verified | The `charts` step checks the [inventory](../alert-areas.json) against all alert rules. Delivery still follows severity. |
+| An incident stays visible when checks go stale | Partial | The [offline projection](../alerts.md#reading-a-series-during-an-outage) keeps an open problem and unknown coverage together. The live page is pending. |
 | An alert is delivered by severity | Verified | `scripts/verify/check-alert-delivery.sh` against a local server that records the messages. No check sends to a real workspace |
 | Every state a flow can stop in has a list and an action | Partial | The Gaps of [flow states](../flow-states.md#gaps): one is open, [#425](https://github.com/chrysaor/jaypay-rs/issues/425) |
 | The payout control is recovered after a restore of money-service | Partial | The request that adopts the new incarnation runs in `tests/payout_adoption.rs` of payment-service. Nothing was rehearsed on a restored database, [#240](https://github.com/chrysaor/jaypay-rs/issues/240) |
