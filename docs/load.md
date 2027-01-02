@@ -629,7 +629,7 @@ The ledger has [three limits](runbooks/payout-budget-limits.md): the amount of a
 
 | Limit | What was measured | How it follows | With 500 merchants, KRW 1,000,000 a batch at most, 1 in 100 not answered and a person who looks the same day |
 | --- | --- | --- | ---: |
-| Amount of all batches in one round | A round is decided each minute, and 500 batches asked together are granted in 2 seconds | The batches of one morning, divided by the minutes the morning may take. Below the sum of a morning, the rest is refused until the next round and leaves a run later | KRW 500,000,000 for one minute, 100,000,000 for five |
+| Amount of all batches in one round | A round opens at the end of each clean reading, which a payout run asks for before money moves, and 500 batches asked together are granted in 2 seconds | The batches of one morning, divided by the payout runs the morning may take, one every 5 minutes. Below the sum of a morning, the rest is refused until the next round and leaves a run later | KRW 500,000,000 for one run, 100,000,000 for five |
 | Unresolved amount | Every batch is unresolved from its grant to its evidence, 0.5 to 1.0 seconds, and 487 of 500 asked together were unresolved at once. Unanswered batches stay until a person acts | The batches on their way at once, plus the share not answered × the batches × the amount, for as many days as nobody looks | KRW 500,000,000 for the morning, of which 5,000,000 stay |
 | Largest batch of a merchant | The grant of 10,000 payments took 60 ms. No amount changes its time | The most a merchant whose books are wrong can be sent before a stop holds, since a stop does not take back a grant | KRW 1,000,000 |
 
