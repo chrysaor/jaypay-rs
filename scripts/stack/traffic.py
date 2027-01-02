@@ -810,7 +810,7 @@ class Traffic:
             explained += held
             excused = {item["id"] for item in held}
             mismatches = [item for item in mismatches if str(item.get("mismatchId")) not in excused]
-        status, ledger = self.internal("/ledger/reconciliation")
+        status, ledger = self.internal("/ledger/reconciliation?freshness=strict")
         if status != 200 or not isinstance(ledger, dict):
             self.unexpected("GET /ledger/reconciliation", status, ledger)
             ledger = None

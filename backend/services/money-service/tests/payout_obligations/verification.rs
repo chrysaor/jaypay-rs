@@ -357,7 +357,10 @@ async fn deciding_slot_holds_new_writes_but_keeps_ledger_reads() {
     assert_eq!(first.0, StatusCode::CONFLICT);
     assert_eq!(first.1["error"], "PAYOUTS_BLOCKED");
     assert_eq!(entries_of(&money, &fresh).await, 0);
-    assert_eq!(money.get("/ledger/reconciliation").await.0, StatusCode::OK);
+    assert_eq!(
+        money.get("/ledger/reconciliation?freshness=strict").await.0,
+        StatusCode::OK
+    );
     assert_eq!(deciding_owner(&money).await, Some(claim.run_id));
     assert_eq!(rounds(&money).await, [1]);
     assert!(claim.left() > Duration::ZERO);
@@ -419,7 +422,10 @@ async fn deciding_slots_compete_for_one_owner_and_a_failed_read_keeps_the_hold()
     assert_eq!(control(&money).await.revision, before.revision + 1);
     let unread = Unread::Failed("The ledger could not be read".to_owned());
     store.not_read(&winner, &unread).await.unwrap();
-    assert_eq!(money.get("/ledger/reconciliation").await.0, StatusCode::OK);
+    assert_eq!(
+        money.get("/ledger/reconciliation?freshness=strict").await.0,
+        StatusCode::OK
+    );
     assert!(
         loser
             .claim_deciding_slot(other_slot, BUDGET)

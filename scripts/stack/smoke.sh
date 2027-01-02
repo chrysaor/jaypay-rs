@@ -1474,7 +1474,7 @@ assert all(change["staff"] is None for change in changes), changes
 PY
 
 log "the bank and the clearing accounts hold the wallets, the payables of the merchants and the fee revenue, by the ledger of money-service"
-request "the ledger reconciliation" GET "$money/ledger/reconciliation" "$(hex 16)"
+request "the ledger reconciliation" GET "$money/ledger/reconciliation?freshness=strict" "$(hex 16)"
 python3 - "$work/body" <<'PY' || fail "the ledger does not reconcile the wallets with the bank: $(response)"
 import json, sys
 ledger = json.load(open(sys.argv[1]))

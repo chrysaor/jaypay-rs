@@ -90,7 +90,7 @@ impl Books {
     }
 
     async fn read(&self) -> Value {
-        self.get("/ledger/reconciliation").await
+        self.get("/ledger/reconciliation?freshness=strict").await
     }
 
     async fn kept(&self, read: &Value) -> Value {

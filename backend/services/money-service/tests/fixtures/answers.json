@@ -42,7 +42,7 @@
       },
       "feeRevenue": 90,
       "findings": [],
-      "freshness": "SHARED",
+      "freshness": "STRICT",
       "merchantDifferenceCount": 0,
       "merchantDifferences": [],
       "merchantOverflow": false,
@@ -71,7 +71,7 @@
     "contentType": "application/json",
     "headers": [],
     "method": "GET",
-    "path": "/ledger/reconciliation",
+    "path": "/ledger/reconciliation?freshness=strict",
     "status": 200
   },
   {

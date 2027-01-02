@@ -294,7 +294,7 @@ class Compose:
         return subprocess.run(["docker", "info", "--format", "{{.NCPU}} CPUs and {{.MemTotal}} bytes for Docker"], capture_output=True, text=True, check=False).stdout.strip()
 
     def ledger(self, traffic):
-        return traffic.internal("/ledger/reconciliation")
+        return traffic.internal("/ledger/reconciliation?freshness=strict")
 
 
 class Load:

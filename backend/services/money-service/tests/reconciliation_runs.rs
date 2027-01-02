@@ -769,7 +769,7 @@ async fn a_read_that_cannot_lock_the_ledger_answers_an_error_and_keeps_its_run_i
         .await
         .unwrap();
 
-    let (status, body) = service.get("/ledger/reconciliation").await;
+    let (status, body) = service.get("/ledger/reconciliation?freshness=strict").await;
     locker.close().await.unwrap();
 
     assert!(!status.is_success(), "{status} {body}");
@@ -794,7 +794,7 @@ async fn the_runs_are_listed_and_shown_with_their_findings() {
         .execute("UPDATE wallet SET balance = balance + 500 WHERE membership_id = 7")
         .await;
 
-    let (status, read) = service.get("/ledger/reconciliation").await;
+    let (status, read) = service.get("/ledger/reconciliation?freshness=strict").await;
     assert_eq!(status, StatusCode::OK, "{read}");
     assert_eq!(read["result"], "MISMATCH");
     assert_eq!(read["difference"], -500);
@@ -1049,7 +1049,14 @@ async fn a_read_asked_as_before_starts_the_spaced_read_waiting_for_its_turn_at_o
     let bare = Bare::start().await;
     let reconciliations = bare.instance(
         "hurried",
-        spaced(Duration::from_secs(10), ASKED_AT_ONCE.callers),
+        ReconciliationTiming {
+            asked: AskedReads {
+                spacing: Duration::from_secs(10),
+                shared_for: Duration::ZERO,
+                ..ASKED_AT_ONCE
+            },
+            ..timing(Duration::from_secs(5))
+        },
     );
     reconciliations
         .read_now(Freshness::Strict, soon())
@@ -1139,6 +1146,7 @@ async fn the_reconciliation_route_answers_strict_reads_refuses_bad_requests_and_
         ReconciliationTiming {
             asked: AskedReads {
                 spacing: Duration::from_secs(10),
+                shared_for: Duration::ZERO,
                 ..ASKED_AT_ONCE
             },
             ..timing(Duration::from_secs(5))
