@@ -59,6 +59,7 @@ The boundary has no column of its own. `snapshot_xmin` is the same 64-bit number
 - **Nothing moves over half an entry.** Besides the findings of the journal, each entry has to add up to zero below the new boundary alone. A line added later to an old entry can lie on either side of it.
 - **One transaction writes a sum and its accounts**, after the reading is kept and without the row of the control. It takes an advisory lock or gives up, and gives up when the newest sum is not the one its reading saw. So a late instance adds nothing to accounts that another one filled. It gets 60 seconds. The longest root took 18 and the longest move 23 ([measured](#what-step-5-measured)).
 - `built_on_kept_sum_id` of a run names the sum it was compared with.
+- **Each statement over the sum is planned for its own values.** PostgreSQL would otherwise keep one plan for an increment of half an hour and one of several days, and that plan can read the whole ledger.
 
 ### How a day is sealed
 
@@ -70,7 +71,7 @@ The boundary has no column of its own. `snapshot_xmin` is the same 64-bit number
 - **One instance seals.** It takes the advisory lock of the moves or gives up, and looks for the row of the day after it has the lock, so two instances write one row also when it does not agree. It locks no row of the control.
 - **A seal that fails or runs out of its 60 seconds** writes nothing and logs a warning, and the next scheduled reading tries again. The longest seal measured took 7. Meanwhile no sum is moved and no root is written.
 
-**A sum serves for 48 hours** after its root was written or its last seal agreed, by the clock of the database. After that it is as if there were none: the next reading over a clean journal writes a new root, and an old sum is not sealed after the fact.
+**A sum serves for 48 hours** after its root was written, or after the newest sum that a seal agreed to was written, by the clock of the database. The time of the seal does not count: a seal of a sum that has not moved checks an empty interval and proves nothing new. After that it is as if there were none: the next reading over a clean journal writes a new root, and an old sum is not sealed after the fact.
 
 Two differences between the ways are known:
 
@@ -86,12 +87,12 @@ The design sums an account that differs again from the ledger before it is repor
 Up to ten million entries on one machine, with the numbers and what was left out in [load.md](../load.md#the-kept-sum-of-a-large-ledger-measured-on-2027-01-02):
 
 - **From the sum, a reading over half an hour takes about 0.5 seconds at every size**, where the whole ledger takes 2, 12 and 20. It is a total of statements, because no reading works from the sum alone yet. A day of 864,000 entries takes 4 to 5 seconds, and one of 4,320,000 takes 11 to 17, more than the 8 of a reading before a payout.
-- **The comparison of today does not fit in the 25 seconds at ten million entries**, and at five million not after a day without a move. Such a sum is not compared and does not move.
-- **A root that does not move is not given up after 48 hours.** Each day seals the empty interval from the root to itself, which agrees and confirms the root again, while the increment grows. That is not what the rule of 48 hours is for.
-- **Two statements can read the whole ledger.** The check for half an entry before a move does at every size, 2.4 seconds at ten million. The count of the new entries does after a connection read a large increment several times, 3.2 seconds in place of 0.13.
+- **The comparison did not fit in the 25 seconds at ten million entries**, and at five million not after a day without a move. Such a sum is not compared and does not move.
+- **A root that did not move was not given up after 48 hours.** Each day sealed the empty interval from the root to itself, which agreed and confirmed the root again, while the increment grew.
+- **Two statements could read the whole ledger.** The check for half an entry before a move did at every size, 2.4 seconds at ten million. The count of the new entries did after a connection read a large increment several times, 3.2 seconds in place of 0.13.
 - Every root, move and seal ended within its 60 seconds.
 
-Nothing of this was changed. The root that is confirmed without moving and the two statements are open, and step 6 rests on them.
+The three faults were mended after the measurement ([retrospective](../retrospectives/2027-01-02-a-sum-that-stood-still-was-confirmed-each-day.md)), and it was run again. At ten million entries the comparison of half an hour takes 0.5 seconds in place of 2.9 and fits, so the sum moves. After a day without a move it still does not fit there: the sum stands still until the 48 hours end, and the next whole reading builds a new root. Steps 6 and 7 end that, because the whole ledger is then not read first.
 
 ### Not built yet
 

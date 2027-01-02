@@ -396,6 +396,42 @@ async fn a_sum_serves_for_48_hours_after_its_root_or_its_last_seal_that_agreed()
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_sum_that_is_sealed_each_day_and_does_not_move_is_given_up_after_48_hours() {
+    let books = Books::start().await;
+    books.posted("before", PAID).await;
+    books.reconciled_and_sealed().await;
+    books.posted("moved", TOP_UP).await;
+    books.reconciled().await;
+    let moved = books.newest().await;
+    books.posted("waits", TOP_UP).await;
+    for _ in 0..2 {
+        books.days_pass(1).await;
+        books.hours_pass(23).await;
+        books.sealed().await;
+    }
+    assert_eq!(
+        books.seals().await.len(),
+        3,
+        "a sum of 46 hours ago is sealed"
+    );
+    books.days_pass(1).await;
+    books.hours_pass(2).await;
+    books.sealed().await;
+    assert_eq!(
+        books.seals().await.len(),
+        3,
+        "a sum of 48 hours ago is not sealed"
+    );
+
+    assert_eq!(books.reconciled().await, read_whole());
+
+    let rebuilt = books.newest().await;
+    assert_ne!(rebuilt.kept_sum_id, moved.kept_sum_id);
+    assert_eq!(rebuilt.root_kept_sum_id, None);
+    books.assert_kept_is_the_ledger().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_sum_that_does_not_serve_is_not_sealed() {
     let books = Books::start().await;
     books.sealed_by(&books.reader(), BUDGET).await;

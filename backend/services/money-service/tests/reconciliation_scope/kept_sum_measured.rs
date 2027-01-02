@@ -103,7 +103,7 @@ const STATEMENTS: [(&str, &str, [&str; 2]); 27] = [
     (
         OF_THE_MOVE,
         "no_half_entry",
-        ["SELECT NOT EXISTS (SELECT", "GROUP BY entry_key"],
+        ["AS half", "GROUP BY entry_key"],
     ),
     (
         OF_THE_WHOLE_LEDGER,

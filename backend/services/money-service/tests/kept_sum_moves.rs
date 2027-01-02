@@ -63,6 +63,19 @@ SELECT (SELECT count(*) FROM whole FULL JOIN kept USING (account_type, currency)
   + (SELECT count(*) FROM newest WHERE entries <> (SELECT count(*) FROM ledger_entry entry \
     WHERE entry.posting_xid IS NULL OR entry.posting_xid < newest.boundary))";
 
+const LINES_MANY: i64 = 100_000;
+
+fn many_entries(name: &str, entries: i64) -> String {
+    format!(
+        "INSERT INTO ledger_entry (entry_key, recorded_at) \
+           SELECT '{name}-' || number, now() FROM generate_series(1, {entries}) number; \
+         INSERT INTO ledger_line (entry_key, account_type, account_owner, amount) \
+           SELECT '{name}-' || number, 'BANK', '', side.amount \
+           FROM generate_series(1, {entries}) number, (VALUES (1), (-1)) side (amount); \
+         ANALYZE ledger_line; ANALYZE ledger_entry"
+    )
+}
+
 #[derive(Debug, FromRow, PartialEq, Eq)]
 struct Run {
     outcome: String,
@@ -100,11 +113,20 @@ fn reader_in(
     database: &Database,
     failpoints: Arc<FailPointRegistry>,
 ) -> Arc<Reconciliations> {
+    reader_over(zone, database, reconciliation_pool(database, 3), failpoints)
+}
+
+fn reader_over(
+    zone: BusinessZone,
+    database: &Database,
+    reads: sqlx::PgPool,
+    failpoints: Arc<FailPointRegistry>,
+) -> Arc<Reconciliations> {
     let metrics = Metrics::default();
     Arc::new(Reconciliations::new(
         PgReconciliations::new(
             database.pool().clone(),
-            reconciliation_pool(database, 3),
+            reads,
             "reader",
             LedgerGauges::new(&metrics),
             ReconciliationMetrics::new(&metrics),
@@ -1319,6 +1341,60 @@ async fn a_comparison_that_fails_or_takes_too_long_leaves_the_whole_reading_as_i
     }
     assert_eq!(books.kept().await, std::slice::from_ref(&root));
     assert_eq!(books.reconciled().await, agreed(2, 0, root.kept_sum_id));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_move_looks_for_half_an_entry_in_what_came_in_and_not_in_the_whole_ledger() {
+    let books = Books::on(Postgres::start_with_statements_timed().await).await;
+    books.sql(many_entries("before", LINES_MANY / 2)).await;
+    books.reconciled().await;
+    books.sql(many_entries("moved", LINES_MANY / 20)).await;
+    books.sql("SELECT pg_stat_statements_reset()").await;
+
+    assert_eq!(books.reconciled().await.sums_agree, Some(true));
+
+    let pages: i64 = books
+        .scalar(
+            "SELECT sum(shared_blks_hit + shared_blks_read)::bigint FROM pg_stat_statements \
+             WHERE query LIKE '%GROUP BY entry_key, currency HAVING sum(amount) <> $%' \
+               AND query NOT LIKE 'WITH %' AND query NOT LIKE '%pg_stat_statements%'",
+        )
+        .await;
+    assert!(pages < LINES_MANY / 100, "{pages} pages");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn no_statement_over_the_kept_sum_keeps_one_plan_for_every_increment() {
+    let books = Books::start().await;
+    books.posted("before", PAID).await;
+    books.reconciled().await;
+    let reads = reconciliation_pool(&books.database, 1);
+    let reader = reader_over(
+        support::business_zone(),
+        &books.database,
+        reads.clone(),
+        Arc::default(),
+    );
+    for number in 0..12 {
+        books.posted(&format!("moved-{number}"), TOP_UP).await;
+        let read = books.read(&reader).await;
+        books.finished(&reader, &read).await;
+        reader.store().keep_the_sum(read.1).await;
+    }
+
+    let (planned_each_time, planned_once): (i64, i64) = sqlx::query_as(
+        "SELECT coalesce(sum(custom_plans), 0)::bigint, coalesce(sum(generic_plans), 0)::bigint \
+         FROM pg_prepared_statements \
+         WHERE statement LIKE '%posting_xid >= %' AND statement NOT LIKE '%pg_prepared_statements%'",
+    )
+    .fetch_one(&reads)
+    .await
+    .unwrap();
+
+    assert!(
+        planned_each_time >= 12 && planned_once == 0,
+        "{planned_each_time} and {planned_once}"
+    );
 }
 
 #[test]
