@@ -52,7 +52,6 @@ impl Series {
         }
     }
 
-    /// Slots are stable indices in the authenticated source inventory, never arrival order.
     pub fn observe_round(&mut self, at: u64, replicas: &[(usize, State)], now: u64, interval: u64) {
         let mut seen = std::collections::HashSet::new();
         let complete = !replicas.is_empty()
