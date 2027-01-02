@@ -1,4 +1,4 @@
-# 0341. The ledger is verified from a kept sum and what came in since, and each day is sealed once
+# 0342. The ledger is verified from a kept sum and what came in since, and each day is sealed once
 
 ## Release
 

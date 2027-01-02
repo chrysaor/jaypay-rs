@@ -33,10 +33,22 @@ WORKFLOW = """jobs:
         share: [1, 2, 3]
     env:
       SELFTEST_SHARE: ${{ matrix.share }}/3
+  backend:
+    needs: [changes, backend-tests, knowledge]
+    if: always()
+    steps:
+      - env:
+          KNOWLEDGE: ${{ needs.knowledge.result }}
+        run: |
+          test "$KNOWLEDGE" = success
   frontend:
     needs: changes
     steps:
       - run: make verify STEPS=frontend
+  knowledge:
+    runs-on: ubuntu-latest
+    steps:
+      - run: make knowledge
 """
 
 SELFTEST = 'perl -pi -e s/a/b/ "$dir/backend/Cargo.toml"\nrm -r "$dir/backend/services/one"\nmkdir "$repo/backend/services/planted-service"\n'
@@ -138,10 +150,43 @@ class CiWorkflowTest(unittest.TestCase):
                 "ci.yml names no shares of the self-test",
                 "ci.yml has no job backend-tests",
                 "ci.yml has no job frontend",
+                "ci.yml has no job knowledge",
                 "the job changes must name a BACKEND_BASE only for a pull request that is not for a release branch, so main tests every crate",
                 "the job backend-tests does not take the affected crates from the job changes",
             ],
         )
+
+    def test_backend_scope_cannot_skip_the_knowledge_workspace(self):
+        moved = WORKFLOW.split("  knowledge:", 1)[0].replace(
+            "  selftest-shares:",
+            "    steps:\n      - run: make knowledge\n        if: matrix.part == 'rest' && steps.scope.outputs.work == 'true'\n  selftest-shares:",
+        )
+        self.assertIn("ci.yml has no job knowledge", ci_workflow.gate_problems(moved))
+
+    def test_the_knowledge_job_must_run_independently_and_report_failure(self):
+        for condition in ("if: github.event_name == 'push'", "needs: backend", "continue-on-error: true", "if : false"):
+            with self.subTest(condition=condition):
+                workflow = WORKFLOW.replace("  knowledge:\n", f"  knowledge:\n    {condition}\n")
+                self.assertIn("knowledge", " ".join(ci_workflow.gate_problems(workflow)))
+
+    def test_the_release_summary_requires_knowledge_success(self):
+        for field in (", knowledge]", "          KNOWLEDGE: ${{ needs.knowledge.result }}", 'test "$KNOWLEDGE" = success'):
+            with self.subTest(field=field):
+                workflow = WORKFLOW.replace(field, "]" if field.startswith(",") else "")
+                self.assertIn("knowledge", " ".join(ci_workflow.gate_problems(workflow)))
+
+    def test_the_knowledge_step_must_run_and_report_failure(self):
+        for step in (
+            "- run: echo skipped",
+            "- run: make knowledge\n        continue-on-error : true",
+            "- run: make knowledge || true",
+            "- run: make knowledge\n        if: github.event_name == 'push'",
+            "- if: github.event_name == 'push'\n        run: make knowledge",
+            "- run: make knowledge\n        continue-on-error: true",
+        ):
+            with self.subTest(step=step):
+                workflow = WORKFLOW.replace("- run: make knowledge", step)
+                self.assertIn("knowledge", " ".join(ci_workflow.gate_problems(workflow)))
 
     def test_a_share_of_the_selftest_that_no_job_runs_is_named(self):
         found = ci_workflow.problems(repository(WORKFLOW.replace("share: [1, 2, 3]", "share: [1, 2]")))
