@@ -18,6 +18,7 @@ pub mod defects;
 pub mod facts;
 pub mod flow;
 pub mod holds;
+mod kept_sum;
 pub mod membership;
 pub mod metrics;
 pub mod new_entries;

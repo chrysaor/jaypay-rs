@@ -48,6 +48,7 @@ impl Reader {
             &new_member(),
             LedgerGauges::new(&metrics),
             ReconciliationMetrics::new(&metrics),
+            crate::support::business_zone(),
         )
         .with_failpoints(failpoints);
         Self {

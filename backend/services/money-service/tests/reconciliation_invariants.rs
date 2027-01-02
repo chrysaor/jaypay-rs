@@ -63,6 +63,7 @@ impl Books {
                 "reader",
                 LedgerGauges::new(&self.metrics),
                 ReconciliationMetrics::new(&self.metrics),
+                crate::support::business_zone(),
             )
             .showing(shown),
             ReconciliationTiming {
