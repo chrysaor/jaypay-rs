@@ -70,22 +70,21 @@ async fn reconciles_as_in_production(paying: &Paying) {
         money_service::RECONCILIATION_TIMING,
     );
     tokio::spawn(money_service::reconcile_every(Arc::new(reconciliations)));
-    the_first_slot_decided_its_round(money.owner.pool()).await;
+    the_first_slot_ended(money.owner.pool()).await;
 }
 
-async fn the_first_slot_decided_its_round(owner: &PgPool) {
+async fn the_first_slot_ended(owner: &PgPool) {
     let waited = Instant::now();
     loop {
-        let decided: bool = sqlx::query_scalar(
-            "SELECT deciding_run_id IS NULL AND EXISTS (
+        let ended: bool = sqlx::query_scalar(
+            "SELECT EXISTS (
                  SELECT 1 FROM ledger_reconciliation_run
-                 WHERE instance = 'measured' AND outcome <> 'RUNNING')
-             FROM payout_control",
+                 WHERE instance = 'measured' AND outcome <> 'RUNNING')",
         )
         .fetch_one(owner)
         .await
         .unwrap();
-        if decided {
+        if ended {
             return;
         }
         assert!(

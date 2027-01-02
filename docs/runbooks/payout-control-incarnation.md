@@ -38,7 +38,7 @@ A settlement manager stops every payout on the Payout stop page, with the refere
 
 ## 3. Let a reconciliation of the new incarnation complete
 
-Follow [the reconciliation of the ledger](ledger-reconciliation.md) until `GET /ledger/reconciliation/runs` shows a completed scheduled run that began after step 1. It closes an evidence gap of the old life, and it opens the block of the ledger when the restored ledger does not reconcile, which is then handled as [the payout stop](payout-stop.md) says. Until a run of the new incarnation completed, step 5 answers 409 `NO_RECONCILIATION_OF_THE_INCARNATION`.
+Follow [the reconciliation of the ledger](ledger-reconciliation.md) until `GET /ledger/reconciliation/runs` shows a completed run that began after step 1, scheduled or asked for. The schedule brings one within 30 minutes. [Ask for one](ledger-reconciliation.md#ask-for-a-run) with `freshness=strict` instead of waiting. It closes an evidence gap that 0.23.0 left in the old life, and it opens the block of the ledger when the restored ledger does not reconcile, which is then handled as [the payout stop](payout-stop.md) says. Until a run of the new incarnation completed, step 5 answers 409 `NO_RECONCILIATION_OF_THE_INCARNATION`.
 
 ## 4. Put back the stops of the merchants that the backup lost
 
@@ -92,7 +92,7 @@ The Payout stop page reads the control again and lists the stop of step 2 and ea
 ## 7. Confirm
 
 - The Payout stop page reads the control and lists the blocks that are meant to be open.
-- `jaypay_payout_control_enforced` is 1, `jaypay_settlement_payout_authority{state="MONEY"}` is 1, and `PayoutAuthorityWithoutEnforcement`, `SettlementPayoutsStopped` and `PayoutEvidenceGettingOld` end.
+- `jaypay_payout_control_enforced` is 1, `jaypay_settlement_payout_authority{state="MONEY"}` is 1, and `PayoutAuthorityWithoutEnforcement` and `SettlementPayoutsStopped` end.
 - The next settlement run pays out what no block holds.
 - The row of `payout_authority_change` of step 5 is attached to the incident.
 
@@ -110,7 +110,7 @@ Do not deploy payment-service 0.21.x on a new database before `jaypay_settlement
 
 - A caller of [`GET /ledger/payment-entries`](../api-contract.md#get-ledgerpayment-entries) gives up its place when the incarnation changes. After a dump was loaded into another server the walk stays refused, see [the walk of the new entries](money-migrations.md#the-walk-of-the-new-entries).
 - The request compares the stops of the merchants with `payout_block_read` and nothing else. A stop that was opened and lost between the last read of the control and the incident is found only by the change tickets of step 4, and so is a stop of every payout.
-- The request does not look at the age of the reconciliation. When it is older than the control allows, the adoption is taken and the payouts wait with `EVIDENCE_TOO_OLD` until the next run completes.
+- The request does not look at the age of the reconciliation. When it is older than the control allows, the adoption is taken, and the next run that pays the merchants asks for a reading before it moves money.
 - A block that is lifted by a request to money-service itself, between the read of the request and its commit, is not noticed. No step here sends such a request.
 - One person sends the adoption. Nothing asks a second person to approve it: the new incarnation comes from the owner of money-service, the request compares it with the control that answers, and the payouts wait for the lift of step 6.
 - Nothing was rehearsed on a restored database, [#240](https://github.com/chrysaor/jaypay-rs/issues/240).

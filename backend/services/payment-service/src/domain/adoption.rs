@@ -95,7 +95,6 @@ mod tests {
             activation: None,
             evidence_max_age_seconds: Some(300),
             evidence_read_at: Some("2026-12-25T00:00:00Z".to_owned()),
-            runs_past_their_deadline: 0,
             blocks,
         }
     }

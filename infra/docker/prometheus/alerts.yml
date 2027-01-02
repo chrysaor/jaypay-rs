@@ -26,29 +26,14 @@ groups:
         expr: max by (namespace) (jaypay_payout_blocks_open{cause="LEDGER"}) > 0
         annotations:
           summary: "{{ $value }} blocks of the ledger keep new payout entries from being recorded, and each is lifted only by a reconciliation that balances, which a settlement manager asks for on the Payout stop page of the settlement site"
-      - alert: PayoutEvidenceGapOpen
-        labels:
-          severity: warning
-          service: money-service
-        expr: max by (namespace) (jaypay_payout_block_oldest_age_seconds{cause="EVIDENCE_GAP"}) > 300
-        annotations:
-          summary: A scheduled reconciliation of the ledger did not complete and the block it left has kept new payout entries from being recorded for {{ $value | humanizeDuration }}, until the next reconciliation completes
       - alert: PayoutEvidenceGettingOld
         labels:
           severity: warning
           service: money-service
-        expr: >-
-          max by (namespace) (jaypay_payout_evidence_age_seconds) > 150
-          and on (namespace) max by (namespace) (jaypay_payout_control_enforced) == 1
+        expr: sum by (namespace) (increase(jaypay_payout_gate_answers_total{answer="evidence_too_old"}[7m])) > 0
+        for: 10m
         annotations:
-          summary: The last completed reconciliation of the ledger read it {{ $value | humanizeDuration }} ago, and money-service refuses new payout entries once that passes PAYOUT_EVIDENCE_MAX_AGE_SECONDS
-      - alert: PayoutReconciliationPastItsDeadline
-        labels:
-          severity: warning
-          service: money-service
-        expr: max by (namespace) (jaypay_payout_runs_past_their_deadline) > 0
-        annotations:
-          summary: "{{ $value }} scheduled reconciliations of the ledger are still running past their deadline, and each keeps new payout entries from being recorded until it ends"
+          summary: money-service has refused new payout entries for more than 10 minutes because the last completed reading of the ledger was older than the payout control allows, so the runs that pay the merchants do not get a young one or go on for longer than it lasts
       - alert: PayoutControlNotRead
         labels:
           severity: critical
@@ -260,18 +245,18 @@ groups:
         labels:
           severity: critical
           service: money-service
-        expr: time() - max by (namespace) (max_over_time(jaypay_ledger_reconciled_timestamp_seconds[1h])) > 120 or absent(jaypay_ledger_reconciled_timestamp_seconds)
-        for: 3m
+        expr: time() - max by (namespace) (max_over_time(jaypay_ledger_reconciled_timestamp_seconds[3h])) > 2100 or absent(jaypay_ledger_reconciled_timestamp_seconds)
+        for: 5m
         annotations:
-          summary: No money-service has reconciled the ledger for 5 minutes, so the ledger alerts read an old answer or none
+          summary: No money-service has reconciled the ledger for 40 minutes, so the ledger alerts read an old answer or none
       - alert: LedgerReconciliationSlotsMissed
         labels:
           severity: warning
           service: money-service
-        expr: max by (namespace) (jaypay_ledger_reconciliation_slots_missed) > 5
+        expr: max by (namespace) (jaypay_ledger_reconciliation_slots_missed) > 2
         for: 10m
         annotations:
-          summary: No money-service claimed {{ $value }} of the scheduled reconciliations of the ledger of the last hour, so the ledger was checked less often than each minute
+          summary: No money-service claimed {{ $value }} of the scheduled reconciliations of the ledger of the last 6 hours, so the ledger was checked less often than every 30 minutes
       - alert: BankTransferNotConfirmed
         labels:
           severity: warning

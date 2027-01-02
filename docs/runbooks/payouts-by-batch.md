@@ -11,7 +11,7 @@ The release sends no money by itself. A batch leaves for a merchant only when al
 
 ## What the services need to pay by batch
 
-No switch is left at banking-service, money-service and remittance-service, decision [0325](../decisions/archive/0.23.0/0325-a-merchant-is-paid-by-batch-and-in-no-other-way.md): the routes of the batches, of the payout accounts and of the proofs are always there, the ledger decides a round at each scheduled reconciliation, and banking-service delivers what the bank did with a batch.
+No switch is left at banking-service, money-service and remittance-service, decision [0325](../decisions/archive/0.23.0/0325-a-merchant-is-paid-by-batch-and-in-no-other-way.md): the routes of the batches, of the payout accounts and of the proofs are always there, the ledger opens a round at the end of each clean reconciliation, and banking-service delivers what the bank did with a batch.
 
 The routes take a caller by its token alone, so the services prove their names, `SERVICE_IDENTITY` `proven`, and a caller whose name is only declared gets 403. `deploy/envs` and `infra/docker/compose.yaml` [prove them](compose-identity.md). banking-service does not start without `SERVICE_REMITTANCE_URL`. `make verify STEPS=charts` fails on a file where payment-service, money-service, banking-service or remittance-service only declares its name, where banking-service has no address of remittance-service, and where payment-service is deployed without one of the three, `scripts/verify/payouts_by_batch.py`.
 
@@ -33,7 +33,7 @@ payment-service has the first payout account of a merchant designated after its 
 | # | Service | What it brings | Check on every instance |
 | --- | --- | --- | --- |
 | 1 | remittance-service | The proof of a transfer of a member, which banking-service asks for from 3 on | `POST /remittance/transfer-proof` is no 404 |
-| 2 | money-service | The routes of the batches and the grants, and the reconciliation that decides a round | `POST /ledger/payout-batches/readiness` is no 404 |
+| 2 | money-service | The routes of the batches and the grants, and the reconciliation that opens a round | `POST /ledger/payout-batches/readiness` is no 404 |
 | 3 | banking-service | The payout accounts, the preparation of a batch and the delivery of what the bank did with it. A transfer is taken from remittance-service only | A read of a payout account is no 404 without a body, and one remittance of a member goes through |
 | 4 | payment-service | The job of the batches, after [the start read what the old sender left](old-payouts-before-0-23-0.md#what-the-start-does) | The instance started |
 
@@ -45,16 +45,22 @@ payment-service has the first payout account of a merchant designated after its 
 
 What comes after the last service, the merchants, their accounts, the limits, the last reads and the lift, is in [the order of the upgrade](old-payouts-before-0-23-0.md#the-order-of-the-upgrade). Going back is [a stop](#stop-the-batches), not the old sender.
 
+### The order of the rollout to 0.24.0
+
+Roll payment-service out before money-service. Before a batch is sent, money-service asks for a reading of the ledger of the last 300 seconds. payment-service 0.24.0 asks for that reading itself before it moves money. payment-service 0.23.0 looks after the batches an earlier run left open before it reads the ledger, and it could rely on the reading of every minute, which money-service 0.24.0 makes every 30 minutes. Beside that money-service such a batch waits for a run that comes soon after a scheduled reading, up to 30 minutes. It is late and not lost, and nothing is sent twice. payment-service 0.24.0 beside money-service 0.23.0 reads the ledger once more in each run that moves money and is safe.
+
+`make deploy-dev` and `make promote-prod` write the images of all services in one change, and Argo CD keeps no order between them. Rolled out that way, such a batch can wait only until the last instance of payment-service 0.23.0 is gone: the next run of 0.24.0 reads the ledger and sends it.
+
 ## The first batches after a lift
 
 Under a stop of every payout no batch is granted. The first run of `pay-merchants-by-batch` after the lift asks again for every batch that waited, without a person, also after a round had no room.
 
-The scheduled reconciliation of the ledger decides a round each minute: a clean one starts the next round and sets what the round used back to zero. It decides no round while the staff stop is in force or a limit is missing. After the lift read whether the newest clean check of each instance of money-service decided a round. An empty `payout_round_id` on a row that ended after the lift names a check that has not published its round yet, which the check after it does, or an instance of 0.22.0. One instance runs each check, so wait until every instance has a row that ended after the lift. An instance that is gone keeps its old row:
+A clean reconciliation of the ledger opens a round at its end, scheduled or asked for: the next round starts with what was granted while the ledger was read, see [the states](../flow-states.md#blocks-of-the-payouts). It opens no round while the staff stop is in force or a limit is missing, and nothing holds the payouts while it reads. Approve the limits only when no instance of money-service 0.23.0 is left: beside one, two limits of a round can be permitted, and the hold it writes under the stop refuses the approval with `no deciding run` until a clean reconciliation ends after the lift. Going back to 0.23.0 with limits approved needs the staff stop first, and the lift only when no instance of 0.24.0 is left. After the lift read the newest clean check of each instance of money-service. `payout_round_id` is the round it opened and `payout_round_carried` the amount that round began with. An empty `payout_round_id` on a row that ended after the lift names a check during which the control changed or another check opened the round, and the check after it opens the next. An instance that is gone keeps its old row:
 
 ```sql
-SELECT DISTINCT ON (instance) instance, run_id, ended_at, payout_round_id
+SELECT DISTINCT ON (instance) instance, run_id, reason, ended_at, payout_round_id, payout_round_carried
 FROM ledger_reconciliation_run
-WHERE reason = 'SCHEDULED' AND result = 'PASS'
+WHERE result = 'PASS'
 ORDER BY instance, run_id DESC;
 ```
 
@@ -114,6 +120,11 @@ The Payout batches page of the admin console lists the merchants that wait with 
 | Any other | Told by money-service, see [the table](../api-contract.md#post-ledgerpayout-batches) |
 
 The stop of every merchant writes no row. The run ends as `PAYOUTS_STOPPED` then.
+
+A run that ends as `LEDGER_UNREAD` or `LEDGER_NOT_RECONCILED` writes no row for it either, and a merchant keeps the reason of the run before. The [reading of the ledger before the money moves](../flow-states.md#the-reading-before-the-money-moves) did not end or found a mismatch, so that run recorded nothing, made no batch and sent none:
+
+- `LEDGER_UNREAD`: do nothing for one run. The next one reads again and pays. When it goes on, no reading that was asked for completes, which no alert names before `LedgerNotReconciled` after 40 minutes and `PaidPaymentNotPaidOut` after an hour, so follow [the reconciliation of the ledger](ledger-reconciliation.md): money-service does not complete a reading.
+- `LEDGER_NOT_RECONCILED`: money-service stopped the payouts. Follow [the block of the ledger](payout-stop.md).
 
 ## How far a merchant is
 

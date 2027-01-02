@@ -23,7 +23,6 @@ use uuid::Uuid;
 
 use crate::domain::{
     ControlResult, ControlSeen, LiftOf, PayoutBlockedBy, PayoutGate, RECONCILIATION_ALGORITHM,
-    RunReason,
 };
 
 const LOCK_NOT_GIVEN: &str = "55P03";
@@ -32,7 +31,6 @@ pub const WAIT_OF_A_COMMAND: Duration = Duration::from_secs(5);
 pub const STAFF: &str = "STAFF";
 const PAYMENT_CHECK: &str = "PAYMENT_CHECK";
 const LEDGER: &str = "LEDGER";
-const EVIDENCE_GAP: &str = "EVIDENCE_GAP";
 const CLOSED: &str = "CLOSED";
 const STOP: &str = "STOP";
 const LIFT: &str = "LIFT";
@@ -128,7 +126,7 @@ pub(super) fn not_given<T>(answer: &Result<T, sqlx::Error>) -> bool {
 }
 
 pub struct Gates {
-    answers: [AtomicU64; 6],
+    answers: [AtomicU64; 5],
     waits: Histogram,
 }
 
@@ -137,11 +135,10 @@ pub static GATES: LazyLock<Gates> = LazyLock::new(|| Gates {
     waits: Histogram::new(exponential_buckets(0.001, 2.0, 13)),
 });
 
-const GATE_ANSWERS: [&str; 6] = [
+const GATE_ANSWERS: [&str; 5] = [
     "open",
     "not_enforced",
     "block",
-    "run_past_its_deadline",
     "evidence_too_old",
     "not_read",
 ];
@@ -152,9 +149,8 @@ impl Gates {
             PayoutGate::Open => 0,
             PayoutGate::Blocked(PayoutBlockedBy::NotEnforced) => 1,
             PayoutGate::Blocked(PayoutBlockedBy::Block) => 2,
-            PayoutGate::Blocked(PayoutBlockedBy::RunPastItsDeadline) => 3,
-            PayoutGate::Blocked(PayoutBlockedBy::EvidenceTooOld) => 4,
-            PayoutGate::NotRead => 5,
+            PayoutGate::Blocked(PayoutBlockedBy::EvidenceTooOld) => 3,
+            PayoutGate::NotRead => 4,
         };
         self.answers[answer].fetch_add(1, Ordering::Relaxed);
         self.waits.observe(waited.as_secs_f64());
@@ -209,16 +205,15 @@ async fn gate_read(
     connection: &mut PgConnection,
     merchant_id: &str,
 ) -> Result<PayoutGate, sqlx::Error> {
-    let (enforced, blocked, past, fresh): (bool, bool, bool, bool) = sqlx::query_as(GATE)
+    let (enforced, blocked, fresh): (bool, bool, bool) = sqlx::query_as(GATE)
         .bind(merchant_id)
         .fetch_one(&mut *connection)
         .await?;
-    Ok(match (enforced, blocked, past, fresh) {
+    Ok(match (enforced, blocked, fresh) {
         (false, ..) => PayoutGate::Blocked(PayoutBlockedBy::NotEnforced),
-        (true, true, ..) => PayoutGate::Blocked(PayoutBlockedBy::Block),
-        (true, false, true, _) => PayoutGate::Blocked(PayoutBlockedBy::RunPastItsDeadline),
-        (true, false, false, false) => PayoutGate::Blocked(PayoutBlockedBy::EvidenceTooOld),
-        (true, false, false, true) => PayoutGate::Open,
+        (true, true, _) => PayoutGate::Blocked(PayoutBlockedBy::Block),
+        (true, false, false) => PayoutGate::Blocked(PayoutBlockedBy::EvidenceTooOld),
+        (true, false, true) => PayoutGate::Open,
     })
 }
 
@@ -226,24 +221,21 @@ async fn gate_read(
 pub struct ControlCounted {
     pub enforced: bool,
     pub evidence_age_seconds: Option<f64>,
-    pub runs_past_their_deadline: i64,
     pub blocks: Vec<(String, i64, f64)>,
 }
 
 pub async fn counted(pool: &PgPool) -> Result<Option<ControlCounted>, sqlx::Error> {
-    let control: Option<(bool, Option<f64>, i64)> = sqlx::query_as(
+    let control: Option<(bool, Option<f64>)> = sqlx::query_as(
         "SELECT control.enforced_since IS NOT NULL, \
            (SELECT extract(epoch FROM clock_timestamp() - max(read_at))::float8 \
               FROM ledger_reconciliation_run \
               WHERE outcome = 'COMPLETED' AND observed_incarnation = control.incarnation \
-                AND algorithm_version = control.algorithm_version), \
-           (SELECT count(*) FROM ledger_reconciliation_run \
-              WHERE outcome = 'RUNNING' AND reason = 'SCHEDULED' AND deadline_at < clock_timestamp()) \
+                AND algorithm_version = control.algorithm_version) \
          FROM payout_control control",
     )
     .fetch_optional(pool)
     .await?;
-    let Some((enforced, evidence_age_seconds, runs_past_their_deadline)) = control else {
+    let Some((enforced, evidence_age_seconds)) = control else {
         return Ok(None);
     };
     let blocks = sqlx::query_as(
@@ -255,7 +247,6 @@ pub async fn counted(pool: &PgPool) -> Result<Option<ControlCounted>, sqlx::Erro
     Ok(Some(ControlCounted {
         enforced,
         evidence_age_seconds,
-        runs_past_their_deadline,
         blocks,
     }))
 }
@@ -278,10 +269,8 @@ pub fn lift_outcome(outcome: &str) -> &'static str {
 
 const GATE: &str = "\
 SELECT control.enforced_since IS NOT NULL, \
-  control.deciding_run_id IS NOT NULL OR EXISTS (SELECT 1 FROM payout_block \
+  EXISTS (SELECT 1 FROM payout_block \
     WHERE closed_at IS NULL AND (scope = 'GLOBAL' OR merchant_id = $1)), \
-  EXISTS (SELECT 1 FROM ledger_reconciliation_run \
-    WHERE outcome = 'RUNNING' AND reason = 'SCHEDULED' AND deadline_at < clock_timestamp()), \
   COALESCE((SELECT max(read_at) FROM ledger_reconciliation_run \
     WHERE outcome = 'COMPLETED' AND observed_incarnation = control.incarnation \
       AND algorithm_version = control.algorithm_version) \
@@ -788,7 +777,6 @@ pub struct ControlRead {
     pub enforced_since: Option<OffsetDateTime>,
     pub evidence_max_age_seconds: Option<i32>,
     pub evidence_read_at: Option<OffsetDateTime>,
-    pub runs_past_their_deadline: i64,
 }
 
 pub struct WholeControl {
@@ -806,9 +794,7 @@ pub async fn read(connection: &mut PgConnection) -> Result<Option<WholeControl>,
            control.evidence_max_age_seconds, \
            (SELECT max(read_at) FROM ledger_reconciliation_run \
               WHERE outcome = 'COMPLETED' AND observed_incarnation = control.incarnation \
-                AND algorithm_version = control.algorithm_version) AS evidence_read_at, \
-           (SELECT count(*) FROM ledger_reconciliation_run \
-              WHERE outcome = 'RUNNING' AND reason = 'SCHEDULED' AND deadline_at < clock_timestamp()) AS runs_past_their_deadline \
+                AND algorithm_version = control.algorithm_version) AS evidence_read_at \
          FROM payout_control control",
     )
     .fetch_optional(&mut *connection)
@@ -1027,18 +1013,6 @@ async fn closed(
     .execute(&mut *connection)
     .await?;
     Ok(())
-}
-
-pub async fn run_not_read(
-    connection: &mut PgConnection,
-    run_id: i64,
-    reason: RunReason,
-) -> Result<(), sqlx::Error> {
-    if reason != RunReason::Scheduled {
-        return Ok(());
-    }
-    let control = raised(connection).await?;
-    observed_by_a_run(connection, control, EVIDENCE_GAP, run_id).await
 }
 
 async fn gap_seen_by(

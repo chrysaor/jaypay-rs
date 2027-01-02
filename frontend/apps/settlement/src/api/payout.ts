@@ -109,7 +109,6 @@ const controlSchema = z.object({
   revision: z.number().nullable(),
   evidenceReadAt: z.string().nullable(),
   evidenceMaxAgeSeconds: z.number().nullable(),
-  runsPastTheirDeadline: z.number().nullish(),
   blocks: z.array(controlBlockSchema),
 })
 

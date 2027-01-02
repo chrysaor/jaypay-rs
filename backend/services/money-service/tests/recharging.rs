@@ -71,7 +71,7 @@ fn statuses(answers: &[TopUpAnswer]) -> Vec<(&'static str, Option<ChangeStatus>)
 }
 
 async fn suspense(money: &Money) -> Value {
-    let (_, reconciled) = money.get("/ledger/reconciliation").await;
+    let (_, reconciled) = money.get("/ledger/reconciliation?freshness=strict").await;
     assert_eq!(reconciled["difference"], 0, "{reconciled}");
     reconciled["rechargeSuspense"].clone()
 }

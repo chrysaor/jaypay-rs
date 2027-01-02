@@ -108,6 +108,10 @@ expect_run "CI runs every step of verify.sh" pass "" diff <(steps_of '^ALL_STEPS
 
 expect_run "CI tests every backend package in one part and runs the self-test for every file it reads" pass "" python3 "$root/scripts/verify/ci_workflow.py" "$root"
 
+dir=$(copy_repo ci-knowledge)
+perl -pi -e 's/^      - run: make knowledge$/      - run: make knowledge || true/' "$dir/.github/workflows/ci.yml"
+expect_run "CI reports a failed knowledge check" fail "the knowledge job must run make knowledge" python3 "$root/scripts/verify/ci_workflow.py" "$dir"
+
 dir=$(copy_repo ci-parts)
 perl -pi -e 's/^(\s+exclude: payment-service) remittance-service/$1/' "$dir/.github/workflows/ci.yml"
 expect_run "a backend package in a part of its own and in the last part" fail "remittance-service is tested in a part of its own and again in the part that excludes the others" python3 "$root/scripts/verify/ci_workflow.py" "$dir"

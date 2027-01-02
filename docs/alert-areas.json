@@ -2,9 +2,7 @@
   "Payouts and settlement": [
     "SettlementPayoutsStopped",
     "PayoutsBlockedByTheLedger",
-    "PayoutEvidenceGapOpen",
     "PayoutEvidenceGettingOld",
-    "PayoutReconciliationPastItsDeadline",
     "PayoutControlNotRead",
     "PayoutAuthorityWithoutEnforcement",
     "PaidPaymentNotPaidOut",

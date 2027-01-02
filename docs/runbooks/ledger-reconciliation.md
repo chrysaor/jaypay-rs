@@ -1,6 +1,6 @@
 # Reconciliation of the ledger
 
-money-service keeps every reconciliation of the ledger as a run, see [flow-states.md](../flow-states.md#reconciliation-of-the-ledger) and decisions [0163](../decisions/archive/0.20.0/0163-a-reconciliation-of-the-ledger-is-a-kept-run-that-one-instance-claims-for-each-minute.md) and [0164](../decisions/archive/0.20.0/0164-the-reconciliation-of-the-ledger-checks-each-currency-by-itself-and-every-account-type-states-its-control.md). This page says what to do when the runs stop completing or stop being claimed. When a run completes with `MISMATCH`, follow the alert that names the broken number in [alerts.md](../alerts.md).
+money-service keeps every reconciliation of the ledger as a run, see [flow-states.md](../flow-states.md#reconciliation-of-the-ledger) and decisions [0163](../decisions/archive/0.20.0/0163-a-reconciliation-of-the-ledger-is-a-kept-run-that-one-instance-claims-for-each-minute.md) and [0164](../decisions/archive/0.20.0/0164-the-reconciliation-of-the-ledger-checks-each-currency-by-itself-and-every-account-type-states-its-control.md). One is scheduled every 30 minutes, and each run that pays the merchants asks for one before it moves money. This page says what to do when the runs stop completing or stop being claimed. When a run completes with `MISMATCH`, follow the alert that names the broken number in [alerts.md](../alerts.md).
 
 ## Read the runs
 
@@ -11,12 +11,14 @@ money-service keeps every reconciliation of the ledger as a run, see [flow-state
 
 ## No run completes, `LedgerNotReconciled`
 
+The alert fires 40 minutes after the last completed run, scheduled or asked for. One scheduled run that did not complete is enough when nobody was paid and nobody asked meanwhile. Read why it failed first, then [ask for a run](#ask-for-a-run): when that one completes, the alert ends within two minutes and the schedule goes on by itself.
+
 1. When the newest runs are `TIMED_OUT`, the read takes longer than its 25 seconds. Look for a statement that holds a lock on `ledger_line`, `ledger_entry`, `wallet`, `ledger_hold` or `account_balance` in `pg_stat_activity`, and for a load that slows the database. `jaypay_ledger_reconciliation_duration_seconds` shows how long the reads take.
 2. When they are `FAILED`, `failure` holds the error of the database. A failure that names a pool timeout means the 3 connections of `DATABASE_RECONCILIATION_POOL_SIZE` were in use, which an instance cannot reach by itself: look for connections of `application_name` `money-service-reconciliation` that stay open.
 3. When they are `ABANDONED`, the instance named in `instance` stopped during the run. Check its restarts and its memory.
 4. When there are no new runs at all, follow the next section.
 
-The payouts stay stopped while no run completes, because payment-service reads the reconciliation before it pays. Nothing needs to be lifted by hand for this: the next run that completes with `PASS` is read by the next settlement run.
+No merchant is paid while no run completes: each run that pays them asks for a reading first and ends as `LEDGER_UNREAD` without one. Nothing needs to be lifted by hand for this. The next run that pays the merchants, within 5 minutes, asks again and pays once its reading completes with `PASS`.
 
 ## A run finds a broken invariant, `LedgerInvariantBroken`
 
@@ -28,14 +30,18 @@ Read the newest completed run in `GET /ledger/reconciliation/runs`. Each finding
 
 The run is `MISMATCH` while one of them is found.
 
-## Minutes not claimed, `LedgerReconciliationSlotsMissed`
+## Half hours not claimed, `LedgerReconciliationSlotsMissed`
 
-1. Check that at least one money-service runs and that it reaches its database. Each instance logs a `WARN` when it could not run the minute.
+The alert fires when more than 2 of the 12 half hours of the last 6 hours have no run.
+
+1. Check that at least one money-service runs and that it reaches its database. Each instance logs a `WARN` when it could not run the half hour.
 2. The worker `reconcile` restarts after a panic, and `jaypay_worker_panics_total{worker="reconcile"}` counts them.
-3. A restart of every instance at once leaves a minute or two unclaimed, which stays under the alert.
+3. A restart of every instance at once leaves no half hour unclaimed, because an instance claims the one it starts in. An environment that was off for more than an hour and a half is over the alert, which then stays until those half hours are more than 6 hours old. Nothing is read again for them: one run reads the whole ledger.
 
 ## Ask for a run
 
-`GET /ledger/reconciliation` reads the ledger at once and keeps the read as a run with `reason` `ON_DEMAND`. It answers 503 `LEDGER_RECONCILIATION_TIMED_OUT` when the read did not end within 8 seconds. Add `?freshness=strict` to get a read that starts after you asked. Reads asked of one instance start at least 5 seconds apart, so a 429 `RECONCILIATION_BUSY` says to ask again after the seconds of `Retry-After`. `jaypay_ledger_reconciliation_asked_total{answer="busy"}` counts those answers, and many of them mean that callers ask more often than the reads can start.
+A run that pays the merchants asks for one itself [before it moves money](../flow-states.md#the-reading-before-the-money-moves), so runs with `reason` `ON_DEMAND` that nobody asked for are its readings.
+
+`GET /ledger/reconciliation?freshness=strict` reads the ledger after you asked and keeps the read as a run with `reason` `ON_DEMAND`. Use it after you corrected something: the alerts of the ledger follow the newest completed run, so without it they keep the numbers of before the correction until the next half hour or the next payout. Without `?freshness=strict` the answer is the newest run of any instance when it passed and ended in the last 60 seconds, or the run that is being read now when it passes, and else a new read, so a mismatch is always read again. `runId` and `readAt` say which run answered and when it read. Either way it answers 503 `LEDGER_RECONCILIATION_TIMED_OUT` when the read did not end in time, 8 seconds for a read that was asked for. Ask again: a run past its deadline is not waited for any more, and the next request marks it `ABANDONED`. Reads asked of one instance start at least 5 seconds apart, so a 429 `RECONCILIATION_BUSY` says to ask again after the seconds of `Retry-After`. `jaypay_ledger_reconciliation_asked_total{answer="busy"}` counts those answers, and many of them mean that callers ask more often than the reads can start.
 
 The `scope` of a completed run says what its differences stop. `MERCHANT_ONLY` names in `merchantDifferences` each merchant whose payables differ, and `GLOBAL` means something else differs or more than 100 rows of merchants did, with `merchantOverflow` true. payment-service still stops every payout on a `MISMATCH` of either scope.

@@ -4,12 +4,13 @@ use super::{ACCOUNT, Batches, NOT_OF_THE_ACCOUNT, PRICE, StatusCode, Value, json
 use crate::support::concurrently;
 use money_service::{
     RECONCILIATION_TIMING, Reconciliations,
-    application::{PayoutRounds, ReconciliationBooks, ReconciliationTiming, SlotRun},
+    application::{Ended, ReconciliationTiming},
+    domain::{ControlResult, RunOutcome},
 };
 
 const MANY: i64 = 1_000 * PRICE;
 const SLOT: Duration = Duration::from_secs(100 * 365 * 24 * 60 * 60);
-const BUDGET: Duration = Duration::from_secs(60);
+const CLEAN: Option<Ended> = Some(Ended::Kept(RunOutcome::Completed, ControlResult::Pass));
 
 async fn batch_of(batches: &Batches, amount: i64) -> Value {
     let merchant = new_member();
@@ -97,40 +98,6 @@ async fn a_stop_refuses_a_first_and_an_open_grant_and_its_end_lets_both_go_on() 
     assert_eq!(batches.usage().await, (1, PRICE, PRICE));
     batches.granted(&fresh).await;
     assert_eq!(batches.usage().await, (1, 2 * PRICE, 2 * PRICE));
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn a_run_that_decides_the_round_refuses_a_first_and_an_open_grant_until_it_published() {
-    let batches = Batches::with_limits(MANY, MANY, MANY).await;
-    let (open, fresh) = (
-        batch_of(&batches, PRICE).await,
-        batch_of(&batches, PRICE).await,
-    );
-    batches.granted(&open).await;
-    let deciding = scheduler(&batches);
-    let store = deciding.store();
-    let claim = store
-        .claim_deciding_slot(SLOT, BUDGET)
-        .await
-        .unwrap()
-        .unwrap();
-    for held in [&open, &fresh] {
-        let (status, refused) = batches.dispatch(held).await;
-        assert_eq!(status, StatusCode::CONFLICT, "{refused}");
-    }
-    assert_eq!(batches.usage().await, (1, PRICE, PRICE));
-    assert_eq!(
-        batches
-            .total("SELECT count(*) FROM payout_batch_reservation")
-            .await,
-        1
-    );
-    let read = store.read(&claim).await.unwrap();
-    store.finish(&claim, &read).await.unwrap();
-    assert!(store.publish_deciding_round(claim.run_id).await.unwrap());
-    batches.granted(&open).await;
-    batches.granted(&fresh).await;
-    assert_eq!(batches.usage().await, (2, PRICE, 2 * PRICE));
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -270,7 +237,8 @@ pub(super) fn scheduler(batches: &Batches) -> Reconciliations {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_new_round_empties_the_round_and_keeps_what_is_unresolved() {
+async fn a_round_opened_by_one_of_two_instances_of_a_slot_begins_empty_and_keeps_what_is_unresolved()
+ {
     let batches = Batches::with_limits(PRICE, 2 * PRICE, PRICE).await;
     let (first, second, third) = (
         batch_of(&batches, PRICE).await,
@@ -281,11 +249,9 @@ async fn a_new_round_empties_the_round_and_keeps_what_is_unresolved() {
     assert_eq!(batches.dispatch(&second).await.0, StatusCode::CONFLICT);
     let (one, two) = (scheduler(&batches), scheduler(&batches));
     let (one, two) = tokio::join!(one.run_slot(), two.run_slot());
-    let published = [one.unwrap(), two.unwrap()]
-        .into_iter()
-        .filter(|run| matches!(run, SlotRun::Published(_)))
-        .count();
-    assert_eq!(published, 1);
+    let mut ran = [one.unwrap(), two.unwrap()];
+    ran.sort_by_key(Option::is_some);
+    assert_eq!(ran, [None, CLEAN]);
     assert_eq!(batches.usage().await, (2, 0, PRICE));
     assert_eq!(
         batches
@@ -326,7 +292,7 @@ async fn published_as_0_23_0_does(batches: &Batches) -> i64 {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_round_goes_up_by_one_whether_0_23_0_or_this_release_publishes_it() {
+async fn a_round_goes_up_by_one_whether_0_23_0_or_this_release_opens_it() {
     let batches = Batches::with_limits(MANY, MANY, MANY).await;
     batch_of(&batches, PRICE).await;
     batches
@@ -342,7 +308,7 @@ async fn a_round_goes_up_by_one_whether_0_23_0_or_this_release_publishes_it() {
 
     assert_eq!(published_as_0_23_0_does(&batches).await, 2);
     let run = scheduler(&batches).run_slot().await.unwrap();
-    assert!(matches!(run, SlotRun::Published(_)));
+    assert_eq!(run, CLEAN);
 
     assert_eq!(batches.usage().await, (3, 0, 0));
     assert_eq!(batches.total(rounds_of_the_old_limits).await, 2);
@@ -358,7 +324,7 @@ async fn a_round_goes_up_by_one_whether_0_23_0_or_this_release_publishes_it() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_round_is_published_once_the_tables_of_the_payouts_sent_alone_are_dropped() {
+async fn a_round_is_opened_once_the_tables_of_the_payouts_sent_alone_are_dropped() {
     let batches = Batches::with_limits(MANY, MANY, MANY).await;
     batch_of(&batches, PRICE).await;
     batches
@@ -368,6 +334,6 @@ async fn a_round_is_published_once_the_tables_of_the_payouts_sent_alone_are_drop
 
     let run = scheduler(&batches).run_slot().await.unwrap();
 
-    assert!(matches!(run, SlotRun::Published(_)));
+    assert_eq!(run, CLEAN);
     assert_eq!(batches.usage().await, (2, 0, 0));
 }

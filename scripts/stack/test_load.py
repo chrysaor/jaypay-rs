@@ -76,6 +76,11 @@ class ComposeTest(unittest.TestCase):
             load.Compose("compose.yaml").rows("money", "SELECT 1")
         self.assertEqual(docker.commands, [["docker", "compose", "-f", "compose.yaml", "ps", "-q", "postgres"], ["docker", "exec", "postgres-id", "psql", "-U", "jaypay", "-d", "money", "-tA", "-F", "\t", "-c", "SELECT 1"]])
 
+    def test_the_ledger_is_read_after_the_load_and_not_shared_from_before_it(self):
+        asked = mock.Mock()
+        load.Compose("compose.yaml").ledger(asked)
+        asked.internal.assert_called_once_with("/ledger/reconciliation?freshness=strict")
+
 
 class LoadTest(unittest.TestCase):
     def test_a_percentile_is_the_smallest_value_that_covers_its_share(self):

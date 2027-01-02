@@ -45,7 +45,7 @@ With PostgreSQL stopped by `docker pause` for 5 seconds during a step of 160 top
 
 The time of the claim of an outbox row is not measured, because the stack does not load `pg_stat_statements`.
 
-After the last step it asks `GET /ledger/reconciliation` of money-service. The run fails when the ledger and the wallets differ.
+After the last step it asks `GET /ledger/reconciliation?freshness=strict` of money-service. The run fails when the ledger and the wallets differ.
 
 The gateway limits the requests of one address only on Kubernetes, so the numbers below are without a rate limit.
 
@@ -141,7 +141,7 @@ It then starts a port-forward to the listeners `web`, `admin` and `settlement` o
 | CPU and memory of a pod | `cpu.usageNanoCores` and `memory.workingSetBytes` of each pod in `stats/summary` of the kubelet of each node, every three seconds | `evidence.containers` of a step: `cpu` in percent of one core, `cores` and `memory` in percent against the limits of the pod, `memoryBytes` the highest working set. `samples.podSamples` counts the reads and the ones that failed |
 | Restarts of a pod | `restartCount` and `lastState.terminated.reason` of its containers, before and after the step | `restarts`, and `oomKilled` when a container that started again was killed for its memory. Either names the pod in the text report |
 | Connections of PostgreSQL by address | `pg_stat_activity` grouped by `client_addr`, every second | `samples.connections`: `open` and `busy`, the most connections at once and the most that were not idle, for all and in `byAddress` for each pod, or for its address when no pod of the namespace has it |
-| Ledger after the run | `GET /ledger/reconciliation` of money-service through the port-forward, as the gateway, with a token of its service account that lasts 10 minutes | As on Compose |
+| Ledger after the run | `GET /ledger/reconciliation?freshness=strict` of money-service through the port-forward, as the gateway, with a token of its service account that lasts 10 minutes | As on Compose |
 
 The pool of a service, the outbox, the oldest transaction and the work of a service come from Prometheus as on Compose. The cgroup files of a container and the pressure of the virtual machine are not read on the cluster, so `samples.memory` and `samples.pressureMs` are empty. A pod without a limit of memory reports `memory` 0, and one without a limit of CPU is measured against the CPUs of the nodes.
 
@@ -229,7 +229,7 @@ So the memory does not grow without an end. It stops at the limit, and the part 
 
 The tool added to the anonymous memory. `make load --stack kubernetes` left two `psql` processes with an idle connection in the pod of PostgreSQL after every step, 30 after 15 steps, with 52 MiB of private memory. They ended with the cluster. PostgreSQL allows 200 connections, so about 70 steps on one cluster would have used them up. Ending the `kubectl` of the tool on this machine did not end the `psql` in the pod. After this measurement the tool names the session of each `psql` it starts, on the cluster and on Compose, and ends the backend of that name when the step ends, fails or is interrupted, and `psql` then leaves because its statement failed.
 
-What grows with the ledger and is not changed is in [the limits](limitations.md#money-service): the reconciliation of every minute and the rows of `outlast_inbox` of the last 14 days.
+What grows with the ledger and is not changed is in [the limits](limitations.md#money-service): the reconciliation, which ran every minute until 0.24.0 and runs every 30 minutes since, and the rows of `outlast_inbox` of the last 14 days.
 
 ## Payout stops and recovery, measured on 2026-12-27
 
@@ -572,6 +572,8 @@ The ledger had one million entries of two lines each for 1,000 merchants, made b
 | Grant at the ledger, p99 and maximum, refusals among them | 29.852 and 82.743 |
 | Batches that left once | 720 |
 
+Measured on 0.23.0, whose reconciliation held the payouts while it read. Since 0.24.0 nothing is refused for a reading, decision [0339](decisions/0339-a-round-opens-at-the-end-of-a-clean-reading-less-what-the-reading-saw-and-nothing-holds-the-payouts-while-it-reads.md), and the test now counts the rounds that were opened and that every batch left once. The numbers above were not measured again.
+
 The limit held: 1.3 seconds of the 25. A batch waits as long as the reconciliation runs, and no longer. The 60 are the batches of 10 a second that were asked in the 1.1 seconds of five reconciliations. Here the test asked again after 50 ms. In the product a refused batch is asked again by the next run of `pay-merchants-by-batch`, so a batch that meets the reconciliation of its minute leaves a run later, and how long that is was not measured.
 
 ### Batches the bank did not answer for
@@ -627,7 +629,7 @@ The ledger has [three limits](runbooks/payout-budget-limits.md): the amount of a
 
 | Limit | What was measured | How it follows | With 500 merchants, KRW 1,000,000 a batch at most, 1 in 100 not answered and a person who looks the same day |
 | --- | --- | --- | ---: |
-| Amount of all batches in one round | A round is decided each minute, and 500 batches asked together are granted in 2 seconds | The batches of one morning, divided by the minutes the morning may take. Below the sum of a morning, the rest is refused until the next round and leaves a run later | KRW 500,000,000 for one minute, 100,000,000 for five |
+| Amount of all batches in one round | A round opens at the end of each clean reading, which a payout run asks for before money moves, and 500 batches asked together are granted in 2 seconds | The batches of one morning, divided by the payout runs the morning may take, one every 5 minutes. Below the sum of a morning, the rest is refused until the next round and leaves a run later | KRW 500,000,000 for one run, 100,000,000 for five |
 | Unresolved amount | Every batch is unresolved from its grant to its evidence, 0.5 to 1.0 seconds, and 487 of 500 asked together were unresolved at once. Unanswered batches stay until a person acts | The batches on their way at once, plus the share not answered × the batches × the amount, for as many days as nobody looks | KRW 500,000,000 for the morning, of which 5,000,000 stay |
 | Largest batch of a merchant | The grant of 10,000 payments took 60 ms. No amount changes its time | The most a merchant whose books are wrong can be sent before a stop holds, since a stop does not take back a grant | KRW 1,000,000 |
 

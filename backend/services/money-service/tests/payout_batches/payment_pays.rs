@@ -20,17 +20,17 @@ use uuid::Uuid;
 use super::paying::{A_BATCH, FRIDAY, Fault, Instance, MONDAY, MOST, Paying, TEN, TUESDAY, day};
 use crate::support::business_zone;
 
-const NET: i64 = 9_700;
-const PRICE: i64 = 10_000;
-const RECORD: &str = "/ledger/payout-batches/payouts";
+pub(super) const NET: i64 = 9_700;
+pub(super) const PRICE: i64 = 10_000;
+pub(super) const RECORD: &str = "/ledger/payout-batches/payouts";
 const READINESS: &str = "/ledger/payout-batches/readiness";
-const MAKE: &str = "/ledger/payout-batches";
-const PREPARE: &str = "/banking/payout-batches/prepare";
+pub(super) const MAKE: &str = "/ledger/payout-batches";
+pub(super) const PREPARE: &str = "/banking/payout-batches/prepare";
 const ACCOUNT_OF_JAYPAY: &str = "123-333-9999";
 const BEFORE_THE_BATCH: usize = 8;
 const NINE: Time = time!(9:00);
 
-struct Unleased;
+pub(super) struct Unleased;
 
 impl HeldRun for Unleased {
     async fn goes_on(&self) -> Result<bool, StoreFailed> {
@@ -40,11 +40,11 @@ impl HeldRun for Unleased {
     fn recorded_payouts(&self, _: usize) {}
 }
 
-fn all(ids: &[i64], status: &str) -> Vec<(i64, String)> {
+pub(super) fn all(ids: &[i64], status: &str) -> Vec<(i64, String)> {
     ids.iter().map(|id| (*id, status.to_owned())).collect()
 }
 
-fn moved(merchant: &str, amount: i64, payments: i64, returned: bool) -> Kept {
+pub(super) fn moved(merchant: &str, amount: i64, payments: i64, returned: bool) -> Kept {
     ended(merchant, amount, payments, "MOVED", returned)
 }
 
@@ -64,11 +64,11 @@ fn ended(merchant: &str, amount: i64, payments: i64, outcome: &str, returned: bo
     )
 }
 
-fn waits(merchant: &str, reason: &str, amount: i64) -> Vec<(String, String, i64)> {
+pub(super) fn waits(merchant: &str, reason: &str, amount: i64) -> Vec<(String, String, i64)> {
     vec![(merchant.to_owned(), reason.to_owned(), amount)]
 }
 
-async fn paid_to(account: &str, prices: &[i64]) -> (Paying, String, Vec<i64>) {
+pub(super) async fn paid_to(account: &str, prices: &[i64]) -> (Paying, String, Vec<i64>) {
     let paying = Paying::start().await;
     let merchant = paying.merchant("1042", account).await;
     let mut ids = Vec::new();
@@ -911,7 +911,7 @@ async fn a_transfer_the_bank_never_proves_is_cancelled_at_the_bank_closed_by_two
     paying.books_agree(&instance).await;
 }
 
-async fn the_held_batch_of(paying: &Paying) -> serde_json::Value {
+pub(super) async fn the_held_batch_of(paying: &Paying) -> serde_json::Value {
     let held: Uuid =
         sqlx::query_scalar("SELECT batch_id FROM payout_batch ORDER BY made_at LIMIT 1")
             .fetch_one(paying.pay.pool())

@@ -36,6 +36,8 @@ use uuid::Uuid;
 const STAFF: &str = "operator-kim";
 const THE_FENCE: i64 = 60;
 
+const LONG_ENOUGH_TO_BE_SEEN_WAITING: Duration = Duration::from_secs(3);
+
 struct Books {
     database: Database,
     owner: Database,
@@ -2083,7 +2085,7 @@ async fn a_verification_that_waits_too_long_for_a_comparison_writes_nothing_and_
         &books.settings,
         &books.metrics,
         BalanceTiming {
-            verifies_the_sums_for_at_most: Duration::from_millis(300),
+            verifies_the_sums_for_at_most: LONG_ENOUGH_TO_BE_SEEN_WAITING,
             a_verification_waits_for_a_comparison_for_at_most: Duration::from_millis(600),
             ..BALANCE_TIMING
         },
@@ -4643,7 +4645,7 @@ async fn a_checkpoint_failure_kept_from_its_write_by_a_comparison_writes_nothing
         &books.settings,
         &books.metrics,
         BalanceTiming {
-            verifies_the_sums_for_at_most: Duration::from_millis(300),
+            verifies_the_sums_for_at_most: LONG_ENOUGH_TO_BE_SEEN_WAITING,
             a_verification_waits_for_a_comparison_for_at_most: Duration::from_millis(300),
             ..BALANCE_TIMING
         },
@@ -5026,7 +5028,7 @@ async fn a_failed_verification_of_the_sums_writes_nothing_once_an_activation_com
         &books.settings,
         &Metrics::default(),
         BalanceTiming {
-            verifies_the_sums_for_at_most: Duration::from_millis(300),
+            verifies_the_sums_for_at_most: LONG_ENOUGH_TO_BE_SEEN_WAITING,
             ..BALANCE_TIMING
         },
     ));
@@ -5056,7 +5058,7 @@ async fn a_failed_verification_of_the_checkpoint_writes_nothing_once_an_activati
         &books.settings,
         &Metrics::default(),
         BalanceTiming {
-            verifies_the_sums_for_at_most: Duration::from_millis(300),
+            verifies_the_sums_for_at_most: LONG_ENOUGH_TO_BE_SEEN_WAITING,
             ..BALANCE_TIMING
         },
     ));
@@ -8350,45 +8352,4 @@ async fn a_step_whose_reason_holds_a_nul_character_is_refused_before_it_is_writt
         (StatusCode::BAD_REQUEST, Some("REASON_REQUIRED")),
         "{answer}"
     );
-}
-
-#[tokio::test]
-async fn a_deciding_slot_keeps_bank_statement_inquiry_and_recording_open() {
-    let books = Books::start().await;
-    let worker = money_service::reconciliations(
-        &books.database,
-        &books.settings,
-        &Metrics::default(),
-        "deciding",
-        2,
-        support::RECONCILIATION_TIMING,
-    );
-    sqlx::query(
-        "WITH used AS (
-             INSERT INTO payout_usage (currency, incarnation, round_id, round_amount, unresolved_amount)
-             SELECT 'KRW', incarnation, 1, 0, 0 FROM payout_control)
-         INSERT INTO payout_total_limit (currency, round_amount, unresolved_amount) VALUES ('KRW', 0, 0)",
-    )
-    .execute(books.owner.pool())
-    .await
-    .unwrap();
-    let claim = worker
-        .store()
-        .claim_deciding_slot(Duration::from_secs(3600), Duration::from_secs(300))
-        .await
-        .unwrap()
-        .unwrap();
-    books
-        .banking
-        .answer("", reconciled("2026-01-10", 0, [0, 0, 0], [0, 0]));
-    books.compare().await;
-    let compared = books.comparisons().await;
-    assert_eq!(compared.len(), 1);
-    assert_eq!(compared[0]["day"], "2026-01-10");
-    assert_eq!(compared[0]["outcome"], "AGREES");
-    let owner: Option<i64> = sqlx::query_scalar("SELECT deciding_run_id FROM payout_control")
-        .fetch_one(books.database.pool())
-        .await
-        .unwrap();
-    assert_eq!(owner, Some(claim.run_id));
 }
