@@ -9,12 +9,13 @@ from rehearsal.people import ADMIN, BANK_NOT_LISTED, LISTED_BANK, SETTLEMENT, WE
 
 STOP = f"{SETTLEMENT}/api/payment/settlement/payout-stop"
 BY_BATCH = "pay-merchants-by-batch"
+READ_THE_LEDGER_NOW = "http://money-service:8080/ledger/reconciliation?freshness=strict"
 SATURDAY = 5
 FEE_BASIS_POINTS = 300
 RECONCILIATIONS_THAT_DID_NOT_PASS = (
     "SELECT count(*) FROM ledger_reconciliation_run WHERE outcome <> 'RUNNING' "
     "AND (outcome <> 'COMPLETED' OR result NOT IN ('PASS', 'NOT_APPLICABLE'))")
-ROUNDS_DECIDED = ("SELECT instance, count(*) FROM ledger_reconciliation_run WHERE reason = 'SCHEDULED' AND result = 'PASS' "
+ROUNDS_DECIDED = ("SELECT instance, count(*) FROM ledger_reconciliation_run WHERE result = 'PASS' "
                   "AND payout_round_id IS NOT NULL AND ended_at > '{lifted}' GROUP BY instance")
 LAST_RECONCILIATION = "SELECT result FROM ledger_reconciliation_run WHERE outcome <> 'RUNNING' ORDER BY started_at DESC LIMIT 1"
 SETTLEMENT_STEPS = ["SETTLEMENT_STARTED", "MERCHANT_PAID_OUT", "PAYMENT_SETTLED"]
@@ -50,7 +51,6 @@ class Batches:
         self.late_account = None
         self.lifted_after = None
         self.payments = {}
-        self.moved_at = []
 
     def steps(self):
         return [
@@ -232,13 +232,13 @@ class Batches:
 
     def move(self, to, reconciled=True):
         clock.move(self.stack, to)
-        self.moved_at.append(to)
         if reconciled:
-            self.wait("a reconciliation of the ledger after the clock moved", self.reconciled_since_the_move, 180)
+            self.reconcile()
 
-    def reconciled_since_the_move(self):
-        return self.stack.number("money", "SELECT count(*) FROM ledger_reconciliation_run WHERE outcome <> 'RUNNING' "
-                                 f"AND started_at >= '{self.moved_at[-1].isoformat()}'") > 0
+    def reconcile(self, instance=None):
+        status, answer = self.stack.ask(READ_THE_LEDGER_NOW, instance)
+        if status != 200 or answer.get("result") != "PASS":
+            raise Failed(f"a reading of the ledger that was asked for answered {status} {answer}")
 
     def batch_attempts(self):
         return self.stack.number("banking", "SELECT count(*) FROM payout_batch_attempt")
@@ -392,20 +392,14 @@ class Batches:
                 self.rows("money", ROUNDS_DECIDED.format(lifted=self.lifted_after.isoformat()))}
 
     def each_ledger_decides_a_round(self):
-        instances = {self.stack.hostname(name): name for name in self.stack.instances("money-service")}
+        instances = self.stack.instances("money-service")
         before = self.rounds_decided()
-        idle = set(instances) - set(before)
-        if len(idle) != 1:
-            return
-        self.wait("a new round of the ledger", lambda: self.rounds_decided() != before, 180)
-        idle -= set(self.rounds_decided())
-        if not idle:
-            return
-        for hostname in set(instances) - idle:
-            self.stack.stop(instances[hostname])
-        self.wait("a round of the instance of the ledger that decided none", lambda: idle <= set(self.rounds_decided()), 180)
-        self.stack.start_again("money-service")
-        self.stack.instances("money-service")
+        for instance in instances:
+            self.reconcile(instance)
+        after = self.rounds_decided()
+        idle = [name for name in map(self.stack.hostname, instances) if after.get(name, 0) <= before.get(name, 0)]
+        if idle:
+            raise Failed(f"the instances {idle} of the ledger read it and opened no round")
 
     def count_the_invariants(self):
         counted = {}

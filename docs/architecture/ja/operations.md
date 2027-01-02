@@ -33,6 +33,7 @@ flowchart LR
 | 能力 | 状態 | 根拠と範囲 |
 | --- | --- | --- |
 | すべてのアラートルールが、鳴るべきときに鳴る | Verified | `charts` ステップで `promtool` がルールごとにテストを実行します |
+| 各アラートに運用領域が一つ割り当てられる | Verified | `charts` で[領域の一覧](../../alert-areas.json)と全アラートルールを照合します。通知は引き続き重大度に従います。 |
 | アラートが重大度に応じて届けられる | Verified | `scripts/verify/check-alert-delivery.sh` が、メッセージを記録するローカルのサーバーを相手に確認します。実際の workspace へ送ってみる検査はありません |
 | フローが止まりうるすべての状態に一覧と操作がある | Partial | [フローごとの状態](../../flow-states.md#gaps)の Gaps の表: 一つ開いています。[#425](https://github.com/chrysaor/jaypay-rs/issues/425) |
 | money-service を復旧した後に支払い制御を戻す | Partial | 新しい incarnation を採用するリクエストは payment-service の `tests/payout_adoption.rs` で実行します。復旧したデータベースでの予行はしていません。[#240](https://github.com/chrysaor/jaypay-rs/issues/240) |
