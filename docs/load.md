@@ -843,10 +843,27 @@ The statement took 1 to 4 per cent longer with the index. The rate went either w
 | 10,000,000 | 1,728,000 | **Timed out**, the whole ledger alone |
 
 - **The comparison of today does not fit at ten million entries.** It gets half of what the whole reading leaves of 23 seconds, 1.4 here, and needs 2.9. At five million it fits for half an hour, and not after a day without a move.
-- **A sum that is not compared does not move, and then does not recover.** The increment only grows. The rule of 48 hours does not end it: the seal counts the empty interval from the root to the root, agrees, and so confirms the root for another 48 hours. A small ledger whose rows were aged by four days kept its root so. That was run by hand and is in no test. Only a whole reading that leaves enough time, or a person, ends it.
+- **A sum that is not compared does not move, and then does not recover.** The increment only grows. The rule of 48 hours does not end it: the seal counts the empty interval from the root to the root, agrees, and so confirms the root for another 48 hours. A small ledger whose rows were aged by four days kept its root so. That was run by hand. Only a whole reading that left enough time, or a person, ended it. It was mended since, see [below](#the-comparison-after-the-faults-were-mended).
 - **From the sum alone, half an hour fits the 8 seconds of a reading that is asked for**, also by the rule of three times the p99. A day of 864,000 entries takes 3.9 to 5.2 seconds, which is inside the limit and not inside that rule. Two days of them pass 8 seconds at ten million, and a day of 4,320,000 does at every size measured.
 - **With its move, a scheduled reading fits in 25 seconds up to 4,320,000 entries**, by 3 seconds at five million, and not at 8,640,000.
 - **Every root, move and seal fits in its 60 seconds.** The longest were 18.0, 22.7 and 6.8.
+
+### The comparison after the faults were mended
+
+The runs above found a root that is confirmed without moving, a check that walks the whole ledger and a plan that is kept for every increment, see [the retrospective](retrospectives/2027-01-02-a-sum-that-stood-still-was-confirmed-each-day.md). With the three mended the same test ran again on the same day, with 5 readings a row and each sum and seal once. Seconds, p50 and then the longest:
+
+| Root | Came in | The comparison before | The comparison now | `LINES_BALANCE_BETWEEN` before, p50 | Now | One scheduled reading with 25 seconds |
+| ---: | --- | ---: | ---: | ---: | ---: | --- |
+| 5,000,000 | 90,000 | 1.750, 1.765 | 0.605, 0.628 | 1.288 | 0.061 | Compared, in 15.1 |
+| 5,000,000 | 864,000 | 6.587, 7.086 | 6.163, 8.187 | not listed | 0.740 | Read and **not compared**, 18.5 |
+| 10,000,000 | 90,000 | 2.885, 2.943 | 0.506, 0.533 | 2.438 | 0.049 | Compared, in 20.8 |
+| 10,000,000 | 90,000, beside payments | 3.630, 3.710 | 0.613, 0.630 | not listed | 0.070 | not run |
+| 10,000,000 | 864,000 | 7.162, 7.460 | 4.686, 4.704 | 3.060 | 0.681 | Read and **not compared**, 22.4 |
+
+- **The comparison of half an hour no longer grows with the ledger**, and fits at ten million entries.
+- **A day without a move still does not fit at five and ten million**, because the whole ledger is read first. The sum then stands still until its 48 hours end, and the next whole reading over a clean journal builds a new root.
+- At five million, a build and other tests ran on the machine during part of the first two rows, and the load average was up to 6.7. Those two rows are slower than they would be alone.
+- The increments after 8,640,000 entries, where one plan was kept, were not run again. A test looks at the plans PostgreSQL keeps.
 
 ### What these runs did not measure
 

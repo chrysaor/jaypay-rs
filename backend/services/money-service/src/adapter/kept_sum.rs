@@ -34,7 +34,8 @@ SELECT kept.kept_sum_id, root.kept_sum_id AS root_kept_sum_id, kept.run_id, run.
   AND NOT EXISTS (SELECT 1 FROM ledger_reconciliation_run compared \
     WHERE compared.built_on_kept_sum_id = kept.kept_sum_id \
       AND NOT compared.sums_agree) AS agreed, \
-  greatest(root.written_at, (SELECT max(seal.sealed_at) FROM ledger_seal seal \
+  greatest(root.written_at, (SELECT max(sealed.written_at) FROM ledger_seal seal \
+    JOIN ledger_kept_sum sealed ON sealed.kept_sum_id = seal.to_kept_sum_id \
     WHERE seal.root_kept_sum_id = root.kept_sum_id AND seal.agrees)) \
     > clock_timestamp() - make_interval(secs => $1) AS confirmed_lately \
 FROM ledger_kept_sum kept \
@@ -55,9 +56,9 @@ SELECT account_type, currency, \
 FROM ledger_line WHERE posting_xid >= $1::text::xid8 GROUP BY account_type, currency";
 
 const LINES_BALANCE_BETWEEN: &str = "\
-SELECT NOT EXISTS (SELECT 1 FROM ledger_line \
+SELECT count(*) = 0 FROM (SELECT FROM ledger_line \
   WHERE posting_xid >= $1::text::xid8 AND ($2::text IS NULL OR posting_xid < $2::text::xid8) \
-  GROUP BY entry_key, currency HAVING sum(amount) <> 0)";
+  GROUP BY entry_key, currency HAVING sum(amount) <> 0) AS half";
 
 const ENTRIES_FROM: &str = "SELECT count(*) FROM ledger_entry WHERE posting_xid >= $1::text::xid8";
 
@@ -94,6 +95,9 @@ SELECT EXISTS (SELECT 1 FROM came \
 
 const ONE_WRITES_A_SUM_AT_A_TIME: &str =
     "SELECT pg_try_advisory_xact_lock(hashtext('ledger-sums'))";
+
+const NEXT_ENDS_WITHIN_AND_IS_PLANNED_FOR_ITS_VALUES: &str = "\
+SELECT set_config('statement_timeout', $1, true), set_config('plan_cache_mode', 'force_custom_plan', true)";
 
 const NEWEST_IS_STILL: &str =
     "SELECT max(kept_sum_id) IS NOT DISTINCT FROM $1 FROM ledger_kept_sum";
@@ -238,7 +242,7 @@ struct InTime<'a> {
 impl InTime<'_> {
     async fn next(&mut self) -> Result<&mut PgConnection, sqlx::Error> {
         let left = self.until.saturating_duration_since(Instant::now());
-        statements_end_within(self.transaction, left).await?;
+        next_ends_within(self.transaction, left).await?;
         Ok(&mut **self.transaction)
     }
 
@@ -280,11 +284,11 @@ fn by_account(rows: Vec<TotalRow>) -> Totals {
         .collect()
 }
 
-async fn statements_end_within(
+async fn next_ends_within(
     connection: &mut PgConnection,
     left: Duration,
 ) -> Result<(), sqlx::Error> {
-    sqlx::query("SELECT set_config('statement_timeout', $1, true)")
+    sqlx::query(NEXT_ENDS_WITHIN_AND_IS_PLANNED_FOR_ITS_VALUES)
         .bind(left.as_millis().max(1).to_string())
         .execute(connection)
         .await
