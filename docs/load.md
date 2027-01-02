@@ -720,6 +720,143 @@ The rule of the design of #1262 is three times the p99 at the size the reading h
 - Payments that lock what a reading needs. A reading takes no lock, and the payments here wrote rows no other payment wrote.
 - More than one reading at a time, and the scheduled reading.
 
+## The kept sum of a large ledger, measured on 2027-01-02
+
+For step 5 of [#689](https://github.com/chrysaor/jaypay-rs/issues/689), decision [0342](decisions/0342-the-ledger-is-verified-from-a-kept-sum-and-what-came-in-since-and-each-day-is-sealed-once.md). The decision to let the sum answer before a payout needs its time beside that of the whole ledger. No product code and no constant was changed by these runs.
+
+### How the kept sum was measured
+
+The test is `a_kept_sum_of_a_large_ledger` under [Running it again](#running-it-again), on the code of `4e463dc9`, built with optimisation. The machine, the PostgreSQL and its settings are those of [the section before](#the-reading-of-a-large-ledger-statement-by-statement-measured-on-2027-01-02), and the ledger has the same groups of four entries. Two things differ. Each entry has the transaction id it would have if it had been posted alone, because an index over one id for a million entries is much smaller than a real one. And the tables are vacuumed after the ledger is made.
+
+- **An increment** is what came in since the root. Half an hour is 90,000 entries, 50 a second. A day has two sizes, because nobody knows the day of the product: 864,000 entries are 10 a second on average, and 4,320,000 are 50 a second without a pause. Two days are 1,728,000 and 8,640,000. The tables were not analysed by hand after an increment came in.
+- **No reading works from the sum alone yet.** The scheduled reading reads the whole ledger and then the sum, in one transaction. The time of the sum is therefore the total of its statements in `pg_stat_statements`. **From the sum alone is an estimate**: the statements that read the sum and the increment, and the three of today that stay, `WALLET_BALANCES`, `BANK_CLAIMS` and `RESERVED_DIFFERING`. It leaves out the snapshot, the control and the round trips. With its move, it has the two statements that only a move needs.
+- Each row of readings has 10 of them, each sum written and each seal 3, one after another. Before a sum was written again, the accounts were put back as the root left them. A run asked for 270 seconds in place of 25, so that it ended, and then once for the 25 of the product.
+- The load average was 2.6 to 5.5 in nearly all of it. It reached 8.4 once at five million with 4,320,000 entries come in, 6.0 at ten million at the end of the largest tail, and 5.1 to 7.7 in the first readings of the second run at five million.
+
+### The reading from the whole ledger and from the sum
+
+Seconds, p50 and then the longest.
+
+| Root | Came in | Load average | The whole ledger | The comparison | Both, the scheduled reading of today | From the sum alone, estimated | With its move, estimated |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1,000,000 | 90,000 | 4.0 to 4.2 | 1.977, 2.006 | 0.752, 0.773 | 2.764, 2.803 | 0.455, 0.462 | 0.760, 0.781 |
+| 1,000,000 | 864,000 | 3.8 to 4.0 | 3.311, 3.382 | 4.738, 4.830 | 8.090, 8.252 | 3.893, 3.976 | 4.747, 4.839 |
+| 1,000,000 | 1,728,000 | 2.9 to 3.4 | 5.034, 5.162 | 6.423, 6.994 | 11.553, 12.190 | 4.945, 5.509 | 6.431, 7.002 |
+| 1,000,000 | 4,320,000 | 3.2 to 4.3 | 10.165, 10.249 | 14.405, 14.743 | 24.680, 24.821 | 11.120, 11.459 | 14.414, 14.752 |
+| 5,000,000 | 90,000 | 3.5 to 4.0 | 12.132, 12.307 | 1.750, 1.765 | 13.922, 14.033 | 0.513, 0.546 | 1.800, 1.816 |
+| 5,000,000 | 864,000 | 2.9 to 3.8 | 12.685, 13.007 | 6.587, 7.086 | 19.448, 19.938 | 4.779, 5.231 | 6.638, 7.141 |
+| 5,000,000 | 1,728,000 | 3.1 to 4.2 | 13.972, 15.337 | 10.102, 10.450 | 24.164, 25.930 | 7.673, 7.928 | 10.154, 10.503 |
+| 5,000,000 | 4,320,000 | 4.1 to 8.4 | 18.784, 19.633 | 20.889, 21.593 | 39.760, 41.368 | 16.645, 17.304 | 20.943, 21.651 |
+| 5,000,000 | 8,640,000 | 3.4 to 4.0 | 31.192, 32.544 | 32.101, 35.630 | 63.796, 67.688 | 25.660, 28.224 | 32.158, 35.685 |
+| 10,000,000 | 90,000 | 3.0 to 3.8 | 20.180, 20.381 | 2.885, 2.943 | 23.107, 23.180 | 0.499, 0.546 | 2.939, 2.994 |
+| 10,000,000 | 864,000 | 2.7 to 4.7 | 21.737, 22.044 | 7.162, 7.460 | 29.103, 29.482 | 4.165, 4.448 | 7.215, 7.515 |
+| 10,000,000 | 1,728,000 | 2.9 to 5.0 | 27.120, 27.436 | 12.467, 12.577 | 39.729, 40.033 | 8.850, 8.971 | 12.518, 12.627 |
+
+- **For half an hour the sum answers in about half a second at every size**, where the whole ledger takes 2, 12 and 20 seconds.
+- **It is the increment that costs**, nearly in proportion: a day of 864,000 entries is 9.6 times half an hour and takes 8 to 9 times as long. An entry of the increment costs more than one of the whole ledger, so a day of 4,320,000 entries over a root of a million takes longer from the sum than from the whole ledger.
+
+After the last increment the sum was moved, 90,000 entries came in, and the ten readings ran beside 50 payments a second. Then a transaction was left open, so that what came in after it was a tail and no increment. The ledger is the one that the rows above left, so it is larger.
+
+| Root | Entries of the ledger | Came in | The whole ledger | The comparison | From the sum alone, estimated | With its move, estimated |
+| ---: | ---: | --- | ---: | ---: | ---: | ---: |
+| 1,000,000 | 5,410,000 | 90,000, beside payments | 10.649, 10.779 | 1.873, 1.889 | 0.442, 0.464 | 1.882, 1.899 |
+| 1,000,000 | 5,500,000 | 90,000 in the tail | 10.606, 10.715 | 1.786, 1.811 | 0.410, 0.419 | 1.796, 1.820 |
+| 1,000,000 | 6,274,000 | 864,000 in the tail | 12.093, 13.057 | 6.157, 6.309 | 4.516, 4.643 | 6.170, 6.322 |
+| 5,000,000 | 13,730,000 | 90,000, beside payments | 32.009, 32.449 | 8.368, 8.668 | **4.738, 4.810** | 8.427, 8.727 |
+| 5,000,000 | 13,820,000 | 90,000 in the tail | 31.723, 31.946 | 7.876, 8.245 | **4.340, 4.385** | 7.935, 8.304 |
+| 5,000,000 | 14,594,000 | 864,000 in the tail | 33.653, 35.592 | 10.562, 11.236 | 6.773, 7.364 | 10.626, 11.302 |
+| 5,000,000, again, 3 readings | 13,730,000 | 90,000, beside payments | 31.669, 31.746 | 4.078, 4.091 | 0.567, 0.590 | 4.136, 4.152 |
+| 5,000,000, again, 3 readings | 13,820,000 | 90,000 in the tail | 31.351, 31.531 | 3.888, 3.904 | 0.549, 0.578 | 3.946, 3.969 |
+| 10,000,000 | 11,818,000 | 90,000, beside payments | 27.525, 27.959 | 3.630, 3.710 | 0.658, 0.720 | 3.682, 3.764 |
+| 10,000,000 | 11,908,000 | 90,000 in the tail | 27.492, 27.815 | 0.509, 3.472 | 0.534, 0.569 | 0.563, 3.530 |
+| 10,000,000 | 12,682,000 | 864,000 in the tail | 29.496, 30.247 | 8.040, 8.244 | 4.775, 4.961 | 8.096, 8.311 |
+
+A tail costs what an increment of its size does. The two rows in bold are the same work at eight times the time, and the next section says why.
+
+### The statements that read the sum
+
+The p50 of each, in seconds. `NEWEST` and `TOTALS_OF_A_SUM` were below a millisecond.
+
+| Statement | What it reads | 1,000,000 and 90,000 | 5,000,000 and 90,000 | 10,000,000 and 90,000 | 10,000,000 and 864,000 |
+| --- | --- | ---: | ---: | ---: | ---: |
+| `A_WALLET_THAT_CHANGED_DIFFERS` | The new lines of a wallet, joined to the account sums and `wallet` | 0.106 | 0.148 | 0.152 | 1.387 |
+| `ENTRIES_SINCE` | The new entries, each joined to its lines | 0.103 | 0.117 | 0.118 | 1.043 |
+| `UNBALANCED_ENTRIES_SINCE` | The new lines, summed by entry | 0.051 | 0.049 | 0.050 | 0.681 |
+| `OPEN_ITEMS_FROM_A_SUM` | The account sums and the new lines of what is cleared | 0.081 | 0.056 | 0.048 | 0.502 |
+| `ACCOUNT_BALANCES_DIFFERING_FROM_A_SUM` | The account sums and the new lines of every merchant | 0.077 | 0.062 | 0.054 | 0.355 |
+| `LINES_SINCE` | The new lines, summed by account type | 0.029 | 0.031 | 0.024 | 0.140 |
+| `LINES_BALANCE_BETWEEN`, for the move only | The new lines, summed by entry, until one does not add up | **0.306** | **1.288** | **2.438** | 3.060 |
+| `ENTRIES_FROM`, for the move only | The entries of the tail | 0.000 | 0.000 | 0.000 | 0.000 |
+
+- **`LINES_BALANCE_BETWEEN` grows with the whole ledger.** Its plan at five and ten million walks the index of `entry_key` over every line and filters by the id, because PostgreSQL expects `NOT EXISTS` to stop at the first row, and in a clean ledger there is none. `UNBALANCED_ENTRIES_SINCE` has the same lines in 0.05 seconds through the index of the id. It is most of the comparison at ten million. In the tail of 90,000 at ten million, at least half of the readings had the other plan and took no time.
+- **`ENTRIES_SINCE` can change to a plan that reads every line.** In the rows in bold it took 3.2 seconds in place of 0.13. The connection had just read the increment of 8,640,000 several times, and PostgreSQL then keeps one plan for every value of a prepared statement. That was seen again by hand, as plans that were not run: twelve of them over the large increment, and the next one for 90,000 entries was the kept plan, a hash over all lines. In the second run, with fewer readings, it did not happen. A connection of the product lives for 30 minutes at most, so it takes many readings over a large increment within that time.
+
+### What the sum costs to write, move and seal
+
+Seconds, p50 and then the longest of 3. All have 60.
+
+| Root | Written the first time | Written over the accounts of an older one | Sum of 90,000 moved | Of 864,000 | Of 1,728,000 | Of 4,320,000 | Of 8,640,000 |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1,000,000 | 1.357, 1.385 | 1.587, 1.675 | 0.335, 0.347 | 1.771, 1.809 | 2.832, 2.844 | 6.803, 6.829 | not measured |
+| 5,000,000 | 8.464, 8.582 | 11.143, 12.986 | 1.114, 1.126 | 3.222, 3.246 | 5.669, 9.477 | 22.697, 22.742 | 19.211, 19.382 |
+| 10,000,000 | 14.532, 14.833 | 16.782, 17.953 | 1.787, 1.792 | 5.646, 5.657 | 6.205, 9.636 | not measured | not measured |
+
+A root is written after a reading of the whole ledger, 1.9, 11.9 and 20.4 seconds here, one each. So a root of ten million takes about 35 seconds from its start, and only the reading has the limit of 25.
+
+| Root | Day of 90,000 sealed | Of 864,000 | Of 1,728,000 | Of 4,320,000 | Of 8,640,000 |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 1,000,000 | 0.278, 0.286 | 0.681, 0.692 | 0.922, 0.931 | 3.104, 3.656 | not measured |
+| 5,000,000 | 3.043, 3.053 | 3.599, 3.609 | 4.447, 4.546 | 4.803, 6.826 | 5.889, 5.942 |
+| 10,000,000 | 3.281, 3.313 | 4.459, 4.628 | 5.294, 5.456 | not measured | not measured |
+
+With a million wallets, 2.4 to 2.7 seconds of each seal compare every wallet with its account sum. The second count of 8,640,000 entries took 3.0.
+
+`ledger_account_sum` has one row for each wallet and merchant here, because every clearing account nets to zero. Filled once, 101,000 rows take 5.9 MiB and 5.0 MiB of index, and 1,010,000 rows take 58 MiB and 51 to 52 MiB. A root over the accounts of an older one deletes and fills in one transaction, so the table of 1,010,000 rows had 116 MiB and 73 MiB of index after one such root, and 212 to 233 MiB and 83 to 85 MiB after three without a vacuum between them.
+
+### The index of the lines by their transaction id
+
+It took 20.2 bytes a line, a fifth of all indexes of `ledger_line`: 38.6 MiB for two million lines, 193 MiB for ten and 386 MiB for twenty. `CREATE INDEX CONCURRENTLY` with nothing beside it took 2.4 to 2.6 seconds over 12.8 to 13.1 million lines, 4.9 to 5.0 over 25.6 to 26.0 million and 5.7 to 6.0 over 27.9 to 29.5 million. It was not timed on the sizes of the roots.
+
+An entry is the payment of the section before: one entry, two lines, a wallet and a balance in a transaction of its own. 20,000 were written for each of four rounds with the index and four without, in turn. The table has the mean of the four. The first run at five million failed in this part, because its payments emptied a wallet, so its row is from the second run. The wallets have more since.
+
+| Root | Writers | With the index, entries a second | Without | With, ms in the statement | Without |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 1,000,000 | 1 | 2,215 | 2,304 | 0.0781 | 0.0752 |
+| 1,000,000 | 8 | 10,192 | 10,207 | 0.1123 | 0.1088 |
+| 5,000,000, again | 1 | 2,014 | 1,850 | 0.0918 | 0.0908 |
+| 5,000,000, again | 8 | 9,399 | 8,940 | 0.1297 | 0.1262 |
+| 10,000,000 | 1 | 2,134 | 2,091 | 0.0877 | 0.0862 |
+| 10,000,000 | 8 | 9,236 | 9,684 | 0.1277 | 0.1255 |
+
+The statement took 1 to 4 per cent longer with the index. The rate went either way, by as much as two rounds of one kind differ, so these runs show no slower rate.
+
+### What the numbers say about the limits of the sum
+
+| Root | Came in | One scheduled reading with the 25 seconds of the product |
+| ---: | ---: | --- |
+| 1,000,000 | up to 1,728,000 | Compared, in 2.8, 7.3 and 11.5 seconds |
+| 1,000,000 | 4,320,000 | Read and **not compared**, 16.7 |
+| 5,000,000 | 90,000 | Compared, 14.0 |
+| 5,000,000 | 864,000, 1,728,000 and 4,320,000 | Read and **not compared**, 17.9, 18.6 and 20.9 |
+| 5,000,000 | 8,640,000 | **Timed out**, the whole ledger alone |
+| 10,000,000 | 90,000 and 864,000 | Read and **not compared**, 21.6 and 22.4 |
+| 10,000,000 | 1,728,000 | **Timed out**, the whole ledger alone |
+
+- **The comparison of today does not fit at ten million entries.** It gets half of what the whole reading leaves of 23 seconds, 1.4 here, and needs 2.9. At five million it fits for half an hour, and not after a day without a move.
+- **A sum that is not compared does not move, and then does not recover.** The increment only grows. The rule of 48 hours does not end it: the seal counts the empty interval from the root to the root, agrees, and so confirms the root for another 48 hours. A small ledger whose rows were aged by four days kept its root so. That was run by hand and is in no test. Only a whole reading that leaves enough time, or a person, ends it.
+- **From the sum alone, half an hour fits the 8 seconds of a reading that is asked for**, also by the rule of three times the p99. A day of 864,000 entries takes 3.9 to 5.2 seconds, which is inside the limit and not inside that rule. Two days of them pass 8 seconds at ten million, and a day of 4,320,000 does at every size measured.
+- **With its move, a scheduled reading fits in 25 seconds up to 4,320,000 entries**, by 3 seconds at five million, and not at 8,640,000.
+- **Every root, move and seal fits in its 60 seconds.** The longest were 18.0, 22.7 and 6.8.
+
+### What these runs did not measure
+
+- A reading from the sum alone. Its time is a total of statements until step 6 is built.
+- A day of 4,320,000 entries over a root of ten million, and two such days over one of a million, for the disk and the time.
+- The index built on two, ten and twenty million lines, or beside payments, and a seal or a move beside payments.
+- A ledger that was loaded into another server. Its tail was measured as one that an open transaction holds.
+- An increment that leaves clearing items open, a mismatch, and the readings that then name the accounts.
+- A cache that was emptied, PostgreSQL with other settings, 20 million entries, Aurora and AWS.
+
 ## What is open
 
 - The look that judges the days read again takes 30.5 seconds for four million items, with the row of `cash_pass` held, and has 180. It was not measured above that size, with open lines, or with one day of more than 54,000 matches, see [the look that judges the days read again](#the-look-that-judges-the-days-read-again).
@@ -758,6 +895,7 @@ PAYOUT_BATCH_RESTORES=3 PAYOUT_BATCH_LEDGER_ENTRIES=1000000 cargo test -p money-
 PAYOUT_PROCESS_ENDS=6 cargo test -p money-service --test reconciliation_runs a_ledger_process_ended
 RECONCILED_ENTRIES=1000000 cargo test -p money-service --test reconciliation_scope a_large_ledger
 RECONCILED_ENTRIES=5000000 RECONCILED_WALLETS=1000000 RECONCILED_MERCHANTS=10000 RECONCILED_READS=30 RECONCILED_PAYMENTS_A_SECOND=50 RECONCILIATION_BUDGET_SECONDS=900 cargo test --release -p money-service --test reconciliation_scope the_statements_of_a_reading -- --nocapture
+RECONCILED_ENTRIES=5000000 RECONCILED_WALLETS=1000000 RECONCILED_MERCHANTS=10000 RECONCILED_READS=10 KEPT_SUM_INCREMENTS=90000,864000,1728000,4320000,8640000 KEPT_SUM_TAILS=90000,864000 KEPT_SUM_WRITES=3 KEPT_SUM_INDEX_ROUNDS=4 KEPT_SUM_PAYMENTS=20000 cargo test --release -p money-service --test reconciliation_scope a_kept_sum_of_a_large_ledger -- --ignored --nocapture
 CASH_JUDGED_DAYS=40 CASH_JUDGED_MATCHES=500000 CASH_JUDGED_OPEN=0 cargo test -p money-service --test cash_pass measured
 ```
 
@@ -773,6 +911,7 @@ CASH_JUDGED_DAYS=40 CASH_JUDGED_MATCHES=500000 CASH_JUDGED_OPEN=0 cargo test -p 
 | `a_ledger_process_ended` of `reconciliation_runs` | Starts the ledger as a process of its own, pauses it by a trigger before or inside the commit of the lift by reconciliation, or holds its answer back after the commit, and kills it there | How often each commit is ended. The boundaries follow each other: inside the commit, before it, after it |
 | `a_large_ledger` | Reconciles a ledger made by SQL with 0, 1, 100 and 101 merchants that differ | The entries, of two lines each, and `RECONCILIATION_BUDGET_SECONDS` when the read takes longer than the 8 seconds of a read asked for |
 | `the_statements_of_a_reading` | Makes a ledger of top-ups, their settlements and payments from wallets by SQL, a million entries in a transaction, reads it over the endpoint one reading after another and takes the time of each statement from `pg_stat_statements`, alone and then beside payments written at a steady rate | The entries, the wallets, the merchants, the readings, the payments a second and `RECONCILIATION_BUDGET_SECONDS`, which also becomes the deadline of the caller |
+| `a_kept_sum_of_a_large_ledger` | Makes the same ledger with a transaction id for each entry, writes a root, lets each increment come in and reads it both ways, moves and seals it, then reads beside payments and with a tail, and writes payments with and without the index of the lines. It is ignored in every other run. With these values it takes 70 minutes and up to 12 GB of disk | The entries, wallets, merchants, readings and payments a second as above, the increments since the root, the tails, how often each sum and seal is written, and the rounds and payments with and without the index. `RECONCILIATION_BUDGET_SECONDS` is 270 and has to stay below the 300 of a transaction |
 | `cash_pass measured` | Plays days from a seed, adds matches that close two items each and open lines by SQL, and looks until the days read are judged again, at most eight times, timing each look and the longest statement of its judgement, with the lease of 180 seconds | The days, the matches and the open lines |
 
 A lift that was ended before its commit answers `PAYOUT_LIFT_NOT_ENDED` for a minute, so each such end takes a minute. The bank is not called by any of these. The matches of `cash_pass measured` are rows no flow wrote, placed behind the walk of the entries, and every tenth lies across two days.
