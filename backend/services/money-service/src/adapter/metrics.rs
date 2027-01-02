@@ -796,12 +796,6 @@ impl Collector for ReconciliationMetrics {
                     age,
                 )?;
             }
-            gauge(
-                &mut encoder,
-                "jaypay_payout_runs_past_their_deadline",
-                "Scheduled reconciliations of the ledger still running past their deadline, which the next sweep abandons",
-                control.runs_past_their_deadline as f64,
-            )?;
         }
         let mut durations = encoder.encode_descriptor(
             "jaypay_ledger_reconciliation_duration_seconds",
@@ -852,7 +846,7 @@ impl Collector for ReconciliationMetrics {
         gauge(
             &mut encoder,
             "jaypay_ledger_reconciliation_slots_missed",
-            "Scheduled slots of the last hour, since the first scheduled run, that no instance claimed",
+            "Scheduled slots of the last 6 hours, since the first scheduled run, that no instance claimed",
             state.slots_missed as f64,
         )?;
         gauge(

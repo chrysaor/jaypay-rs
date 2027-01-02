@@ -29,7 +29,7 @@ use crate::{
 const STATEMENT_ENDED: &str = "57014";
 const LONGEST_FAILURE: usize = 1000;
 const READ_GRACE: Duration = Duration::from_secs(1);
-const MISSED_SLOTS_LOOKED_AT: Duration = Duration::from_secs(60 * 60);
+const MISSED_SLOTS_LOOKED_AT: Duration = Duration::from_secs(6 * 60 * 60);
 pub const RECONCILIATION_POOL: u32 = 3;
 pub const RECONCILIATION_POOL_WAIT: Duration = Duration::from_secs(1);
 const RECONCILIATION_APPLICATION: &str = "money-service-reconciliation";
@@ -133,7 +133,8 @@ ORDER BY read_at DESC, run_id DESC LIMIT 1";
 
 const STATE: &str = "\
 WITH since AS ( \
-  SELECT min(slot) AS first_slot FROM ledger_reconciliation_run WHERE reason = 'SCHEDULED' \
+  SELECT date_bin(make_interval(secs => $1), min(slot) + make_interval(secs => $1) - interval '1 microsecond', \
+    timestamptz 'epoch') AS first_slot FROM ledger_reconciliation_run WHERE reason = 'SCHEDULED' \
 ), slots AS ( \
   SELECT slot FROM generate_series( \
     greatest(date_bin(make_interval(secs => $1), clock_timestamp() - make_interval(secs => $2), timestamptz 'epoch'), \

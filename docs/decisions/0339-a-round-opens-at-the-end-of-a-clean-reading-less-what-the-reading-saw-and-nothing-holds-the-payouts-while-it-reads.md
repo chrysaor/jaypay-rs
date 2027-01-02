@@ -6,7 +6,7 @@
 
 ## Status
 
-accepted. This record and the model are the first change of [#1262](https://github.com/chrysaor/jaypay-rs/issues/1262). The code still follows the rule this replaces until the later changes of that issue are merged, and the section "What follows" says which change brings which part.
+accepted. This record and the model are the first change of [#1262](https://github.com/chrysaor/jaypay-rs/issues/1262). The section "What follows" says which change of that issue brought which part. The last one, the schedule of 30 minutes, is in the code since 2027-01-02. The time limit of a reading, 8 and 25 seconds, is as it was and waits for the size of the ledger the owner aims at.
 
 ## Context
 
@@ -81,7 +81,7 @@ What was read and tried in PostgreSQL 18:
 | 3 | money-service shares a reading that was asked for, for 60 seconds, in the database, without a new table or column. A kept run names the wallets, balance rows and reserved amounts that differ without all their amounts, so only a reading whose kept run gives back the whole answer is shared: a pass without the warning `RESERVED_DIFFERS`. After any other the next request reads again |
 | 4 | payment-service asks for a reading before each run that moves money |
 | 5 | The rule of this record: the round at the end of a reading, no hold, no gap of evidence, the migration. Approved again before the merge |
-| 6 | The schedule of 30 minutes, the alerts, the runbooks and the views. Approved again before the merge |
+| 6 | The schedule of 30 minutes, the alerts, the runbooks and the views. Approved again before the merge. `LedgerNotReconciled` waits 40 minutes, `LedgerReconciliationSlotsMissed` counts the 12 half hours of 6 hours, `PayoutEvidenceGettingOld` counts refused payout entries in place of the age, and the alerts of the gap and of a run past its deadline are gone, with the field `runsPastTheirDeadline` and its gauge. The question whether a batch could be made names a wait that no reading ends also when the evidence is too old, so a merchant that waits for a limit does not make each run read the ledger. The gate, the making of a batch, its seal and its grant refuse as before |
 
 Change 5 widens the constraint `payout_round_follows_a_clean_pass` of migration `0073`, which lets only a scheduled run open a round, and empties `deciding_run_id` in the commit that opens a round while an instance of 0.23.0 can still set it.
 

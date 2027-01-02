@@ -36,6 +36,8 @@ use uuid::Uuid;
 const STAFF: &str = "operator-kim";
 const THE_FENCE: i64 = 60;
 
+const LONG_ENOUGH_TO_BE_SEEN_WAITING: Duration = Duration::from_secs(3);
+
 struct Books {
     database: Database,
     owner: Database,
@@ -2083,7 +2085,7 @@ async fn a_verification_that_waits_too_long_for_a_comparison_writes_nothing_and_
         &books.settings,
         &books.metrics,
         BalanceTiming {
-            verifies_the_sums_for_at_most: Duration::from_millis(300),
+            verifies_the_sums_for_at_most: LONG_ENOUGH_TO_BE_SEEN_WAITING,
             a_verification_waits_for_a_comparison_for_at_most: Duration::from_millis(600),
             ..BALANCE_TIMING
         },
@@ -4643,7 +4645,7 @@ async fn a_checkpoint_failure_kept_from_its_write_by_a_comparison_writes_nothing
         &books.settings,
         &books.metrics,
         BalanceTiming {
-            verifies_the_sums_for_at_most: Duration::from_millis(300),
+            verifies_the_sums_for_at_most: LONG_ENOUGH_TO_BE_SEEN_WAITING,
             a_verification_waits_for_a_comparison_for_at_most: Duration::from_millis(300),
             ..BALANCE_TIMING
         },
@@ -5026,7 +5028,7 @@ async fn a_failed_verification_of_the_sums_writes_nothing_once_an_activation_com
         &books.settings,
         &Metrics::default(),
         BalanceTiming {
-            verifies_the_sums_for_at_most: Duration::from_millis(300),
+            verifies_the_sums_for_at_most: LONG_ENOUGH_TO_BE_SEEN_WAITING,
             ..BALANCE_TIMING
         },
     ));
@@ -5056,7 +5058,7 @@ async fn a_failed_verification_of_the_checkpoint_writes_nothing_once_an_activati
         &books.settings,
         &Metrics::default(),
         BalanceTiming {
-            verifies_the_sums_for_at_most: Duration::from_millis(300),
+            verifies_the_sums_for_at_most: LONG_ENOUGH_TO_BE_SEEN_WAITING,
             ..BALANCE_TIMING
         },
     ));

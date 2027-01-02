@@ -67,10 +67,8 @@ const refusalsOfMoney: Record<string, string> = {
 const heldBy: Record<string, string> = {
   CONTROL_NOT_READ: 'Do not start: the payout control was not read',
   BLOCK: 'Do not start: a block of every merchant is open',
-  RUN_PAST_ITS_DEADLINE:
-    'Do not start: a scheduled reconciliation of the ledger is past its deadline, and money-service refuses every new payout entry until none is',
   EVIDENCE_TOO_OLD:
-    'Do not start: the last completed read of the ledger is older than it may be, and money-service refuses every new payout entry until a reconciliation completes',
+    'Start once the ledger is read again, which the run that pays the merchants asks for when it has money to send',
 }
 
 function CommandError({ error, again }: { error: Error | null; again: (() => void) | null }) {
@@ -398,9 +396,9 @@ function ControlOfMoney({ stop }: { stop: Stop }) {
             ? 'Start for every merchant without a block of its own'
             : (heldBy[stop.newPayoutsHeldBy ?? ''] ?? 'Do not start')}
         </dd>
-        <dt>Ledger read at</dt>
+        <dt>Ledger last read at</dt>
         <dd>{control.evidenceReadAt ? formatDateTime(control.evidenceReadAt) : '-'}</dd>
-        <dt>Oldest ledger read that still counts</dt>
+        <dt>Longest time a payout may follow a ledger read</dt>
         <dd>
           {control.evidenceMaxAgeSeconds === null ? '-' : `${String(control.evidenceMaxAgeSeconds)} seconds`}
         </dd>

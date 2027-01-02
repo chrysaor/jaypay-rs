@@ -119,15 +119,13 @@ tests:
         alertname: SettlementPayoutsStopped
         exp_alerts: []
 
-  - name: a block of the ledger raises the alert until a reconciliation lifts it, and a gap only after five minutes
+  - name: a block of the ledger raises the alert until a reconciliation lifts it
     interval: 1m
     input_series:
       - series: 'jaypay_payout_blocks_open{cause="LEDGER", instance="money-service-0:9080", job="jaypay", namespace="prod", service="money-service"}'
         values: '0x3 2x5 0x5'
       - series: 'jaypay_payout_blocks_open{cause="LEDGER", instance="money-service-1:9080", job="jaypay", namespace="prod", service="money-service"}'
         values: '0x3 2x5 0x5'
-      - series: 'jaypay_payout_block_oldest_age_seconds{cause="EVIDENCE_GAP", instance="money-service-0:9080", job="jaypay", namespace="prod", service="money-service"}'
-        values: '60+60x9'
     alert_rule_test:
       - eval_time: 2m
         alertname: PayoutsBlockedByTheLedger
@@ -144,33 +142,76 @@ tests:
       - eval_time: 10m
         alertname: PayoutsBlockedByTheLedger
         exp_alerts: []
-      - eval_time: 4m
-        alertname: PayoutEvidenceGapOpen
-        exp_alerts: []
-      - eval_time: 6m
-        alertname: PayoutEvidenceGapOpen
-        exp_alerts:
-          - exp_labels:
-              severity: warning
-              service: money-service
-              namespace: prod
-            exp_annotations:
-              summary: A scheduled reconciliation of the ledger did not complete and the block it left has kept new payout entries from being recorded for 7m 0s, until the next reconciliation completes
 
-  - name: a ledger read that gets old raises the alert only while the control is enforced
+  - name: a day without a payout and a payout that reads the ledger first raise no alert for an old reading
     interval: 1m
     input_series:
       - series: 'jaypay_payout_evidence_age_seconds{instance="money-service:9080", job="jaypay", namespace="prod", service="money-service"}'
-        values: '30 90 180 30 200 200'
+        values: '30+60x29 30+60x29 30+60x29'
       - series: 'jaypay_payout_control_enforced{instance="money-service:9080", job="jaypay", namespace="prod", service="money-service"}'
-        values: '1 1 1 1 0 0'
-      - series: 'jaypay_payout_runs_past_their_deadline{instance="money-service:9080", job="jaypay", namespace="prod", service="money-service"}'
-        values: '0 0 1 0 0 0'
+        values: '1x89'
+      - series: 'jaypay_payout_gate_answers_total{answer="evidence_too_old", instance="money-service:9080", job="jaypay", namespace="prod", service="money-service"}'
+        values: '0x89'
+      - series: 'jaypay_payout_gate_answers_total{answer="open", instance="money-service:9080", job="jaypay", namespace="prod", service="money-service"}'
+        values: '0x40 20x49'
+      - series: 'jaypay_ledger_reconciled_timestamp_seconds{instance="money-service:9080", job="jaypay", namespace="prod", service="money-service"}'
+        values: '0x29 1800x29 3600x29'
+      - series: 'jaypay_ledger_reconciliation_slots_missed{instance="money-service:9080", job="jaypay", namespace="prod", service="money-service"}'
+        values: '0x89'
     alert_rule_test:
-      - eval_time: 1m
+      - eval_time: 20m
         alertname: PayoutEvidenceGettingOld
         exp_alerts: []
-      - eval_time: 2m
+      - eval_time: 20m
+        alertname: LedgerNotReconciled
+        exp_alerts: []
+      - eval_time: 20m
+        alertname: LedgerReconciliationSlotsMissed
+        exp_alerts: []
+      - eval_time: 29m
+        alertname: PayoutEvidenceGettingOld
+        exp_alerts: []
+      - eval_time: 29m
+        alertname: LedgerNotReconciled
+        exp_alerts: []
+      - eval_time: 29m
+        alertname: LedgerReconciliationSlotsMissed
+        exp_alerts: []
+      - eval_time: 59m
+        alertname: PayoutEvidenceGettingOld
+        exp_alerts: []
+      - eval_time: 59m
+        alertname: LedgerNotReconciled
+        exp_alerts: []
+      - eval_time: 59m
+        alertname: LedgerReconciliationSlotsMissed
+        exp_alerts: []
+      - eval_time: 88m
+        alertname: PayoutEvidenceGettingOld
+        exp_alerts: []
+      - eval_time: 88m
+        alertname: LedgerNotReconciled
+        exp_alerts: []
+      - eval_time: 88m
+        alertname: LedgerReconciliationSlotsMissed
+        exp_alerts: []
+
+  - name: payouts refused for an old reading in two runs in a row raise the alert, and those of one run do not
+    interval: 1m
+    input_series:
+      - series: 'jaypay_payout_gate_answers_total{answer="evidence_too_old", instance="money-service:9080", job="jaypay", namespace="prod", service="money-service"}'
+        values: '0x5 3x30 5x4 9x4 12x25'
+    alert_rule_test:
+      - eval_time: 12m
+        alertname: PayoutEvidenceGettingOld
+        exp_alerts: []
+      - eval_time: 20m
+        alertname: PayoutEvidenceGettingOld
+        exp_alerts: []
+      - eval_time: 44m
+        alertname: PayoutEvidenceGettingOld
+        exp_alerts: []
+      - eval_time: 48m
         alertname: PayoutEvidenceGettingOld
         exp_alerts:
           - exp_labels:
@@ -178,21 +219,9 @@ tests:
               service: money-service
               namespace: prod
             exp_annotations:
-              summary: The last completed reconciliation of the ledger read it 3m 0s ago, and money-service refuses new payout entries once that passes PAYOUT_EVIDENCE_MAX_AGE_SECONDS
-      - eval_time: 4m
+              summary: money-service has refused new payout entries for more than 10 minutes because the last completed reading of the ledger was older than the payout control allows, so the runs that pay the merchants do not get a young one or go on for longer than it lasts
+      - eval_time: 60m
         alertname: PayoutEvidenceGettingOld
-        exp_alerts: []
-      - eval_time: 2m
-        alertname: PayoutReconciliationPastItsDeadline
-        exp_alerts:
-          - exp_labels:
-              severity: warning
-              service: money-service
-              namespace: prod
-            exp_annotations:
-              summary: 1 scheduled reconciliations of the ledger are still running past their deadline, and each keeps new payout entries from being recorded until it ends
-      - eval_time: 3m
-        alertname: PayoutReconciliationPastItsDeadline
         exp_alerts: []
 
   - name: a control row that money-service could not read raises the alert for the entries it refused
@@ -379,69 +408,75 @@ tests:
         alertname: WalletReservesOtherThanItsHolds
         exp_alerts: []
 
-  - name: a ledger that reconciles every minute raises no alert
+  - name: a ledger that reconciles every half hour raises no alert
     interval: 1m
     input_series:
       - series: 'jaypay_ledger_reconciled_timestamp_seconds{instance="money-service:9080", job="jaypay", service="money-service"}'
-        values: '0+60x30'
+        values: '0x31 1830x29 3630x29 5430x29'
       - series: 'jaypay_ledger_difference{instance="money-service:9080", job="jaypay", service="money-service"}'
-        values: '0x30'
+        values: '0x120'
       - series: 'jaypay_ledger_mismatched_wallets{instance="money-service:9080", job="jaypay", service="money-service"}'
-        values: '0x30'
+        values: '0x120'
       - series: 'jaypay_ledger_unbalanced_entries{instance="money-service:9080", job="jaypay", service="money-service"}'
-        values: '0x30'
+        values: '0x120'
     alert_rule_test:
-      - eval_time: 25m
+      - eval_time: 31m
         alertname: LedgerNotReconciled
         exp_alerts: []
-      - eval_time: 25m
+      - eval_time: 61m
+        alertname: LedgerNotReconciled
+        exp_alerts: []
+      - eval_time: 119m
+        alertname: LedgerNotReconciled
+        exp_alerts: []
+      - eval_time: 119m
         alertname: LedgerDoesNotReconcile
         exp_alerts: []
-      - eval_time: 25m
+      - eval_time: 119m
         alertname: LedgerEntryUnbalanced
         exp_alerts: []
 
-  - name: a reconciliation that stops raises the alert 5 minutes after its last success
+  - name: a reconciliation that stops raises the alert 40 minutes after its last success
     interval: 1m
     input_series:
       - series: 'jaypay_ledger_reconciled_timestamp_seconds{instance="money-service:9080", job="jaypay", service="money-service"}'
-        values: '0+60x10 600x30'
+        values: '0x9 600x60'
     alert_rule_test:
-      - eval_time: 14m
+      - eval_time: 49m
         alertname: LedgerNotReconciled
         exp_alerts: []
-      - eval_time: 16m
+      - eval_time: 51m
         alertname: LedgerNotReconciled
         exp_alerts:
           - exp_labels:
               severity: critical
               service: money-service
             exp_annotations:
-              summary: No money-service has reconciled the ledger for 5 minutes, so the ledger alerts read an old answer or none
+              summary: No money-service has reconciled the ledger for 40 minutes, so the ledger alerts read an old answer or none
 
-  - name: no money-service reporting a reconciliation raises the alert after 3 minutes
+  - name: no money-service reporting a reconciliation raises the alert after 5 minutes
     interval: 1m
     input_series:
       - series: 'jaypay_ledger_reconciled_timestamp_seconds{instance="money-service:9080", job="jaypay", service="money-service"}'
         values: '0+60x5 stale'
     alert_rule_test:
-      - eval_time: 8m
+      - eval_time: 10m
         alertname: LedgerNotReconciled
         exp_alerts: []
-      - eval_time: 10m
+      - eval_time: 12m
         alertname: LedgerNotReconciled
         exp_alerts:
           - exp_labels:
               severity: critical
               service: money-service
             exp_annotations:
-              summary: No money-service has reconciled the ledger for 5 minutes, so the ledger alerts read an old answer or none
+              summary: No money-service has reconciled the ledger for 40 minutes, so the ledger alerts read an old answer or none
 
   - name: scheduled reconciliations that no instance claims raise the alert after 10 minutes
     interval: 1m
     input_series:
       - series: 'jaypay_ledger_reconciliation_slots_missed{instance="money-service:9080", job="jaypay", service="money-service"}'
-        values: '0x5 6x20'
+        values: '0x5 3x20'
     alert_rule_test:
       - eval_time: 14m
         alertname: LedgerReconciliationSlotsMissed
@@ -453,13 +488,13 @@ tests:
               severity: warning
               service: money-service
             exp_annotations:
-              summary: No money-service claimed 6 of the scheduled reconciliations of the ledger of the last hour, so the ledger was checked less often than each minute
+              summary: No money-service claimed 3 of the scheduled reconciliations of the ledger of the last 6 hours, so the ledger was checked less often than every 30 minutes
 
   - name: a few missed slots raise no alert
     interval: 1m
     input_series:
       - series: 'jaypay_ledger_reconciliation_slots_missed{instance="money-service:9080", job="jaypay", service="money-service"}'
-        values: '5x30'
+        values: '2x30'
     alert_rule_test:
       - eval_time: 25m
         alertname: LedgerReconciliationSlotsMissed
@@ -469,11 +504,14 @@ tests:
     interval: 1m
     input_series:
       - series: 'jaypay_ledger_reconciled_timestamp_seconds{instance="10.244.0.21:9080", job="jaypay", service="money-service"}'
-        values: '0+60x5 300x30'
+        values: '0x120'
       - series: 'jaypay_ledger_reconciled_timestamp_seconds{instance="10.244.0.22:9080", job="jaypay", service="money-service"}'
-        values: '0+60x30'
+        values: '0x31 1830x29 3630x29 5430x29'
     alert_rule_test:
-      - eval_time: 25m
+      - eval_time: 61m
+        alertname: LedgerNotReconciled
+        exp_alerts: []
+      - eval_time: 119m
         alertname: LedgerNotReconciled
         exp_alerts: []
 
@@ -591,9 +629,9 @@ tests:
       - series: 'jaypay_ledger_reconciled_timestamp_seconds{instance="money-service.local.svc.cluster.local:9080", job="jaypay", namespace="local", service="money-service"}'
         values: '0+60x5 stale'
       - series: 'jaypay_ledger_reconciled_timestamp_seconds{instance="money-service.dev.svc.cluster.local:9080", job="jaypay", namespace="dev", service="money-service"}'
-        values: '0+60x30'
+        values: '0x31 1830x29 3630x29 5430x29'
     alert_rule_test:
-      - eval_time: 14m
+      - eval_time: 47m
         alertname: LedgerNotReconciled
         exp_alerts:
           - exp_labels:
@@ -601,7 +639,16 @@ tests:
               service: money-service
               namespace: local
             exp_annotations:
-              summary: No money-service has reconciled the ledger for 5 minutes, so the ledger alerts read an old answer or none
+              summary: No money-service has reconciled the ledger for 40 minutes, so the ledger alerts read an old answer or none
+      - eval_time: 119m
+        alertname: LedgerNotReconciled
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              service: money-service
+              namespace: local
+            exp_annotations:
+              summary: No money-service has reconciled the ledger for 40 minutes, so the ledger alerts read an old answer or none
 
   - name: an old bank transfer in one environment names that environment
     interval: 1m

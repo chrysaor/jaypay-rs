@@ -511,7 +511,7 @@ async fn the_read_names_what_keeps_new_payouts_from_starting_without_a_block() {
     let now = controlled.stop_now().await;
     assert_eq!(now["newPayoutsStart"], true, "{now}");
     assert_eq!(now.get("newPayoutsHeldBy"), None, "{now}");
-    assert_eq!(now["control"]["runsPastTheirDeadline"], 0);
+    assert_eq!(now["control"].get("runsPastTheirDeadline"), None, "{now}");
 
     sqlx::query(
         "INSERT INTO ledger_reconciliation_run \
@@ -526,7 +526,6 @@ async fn the_read_names_what_keeps_new_payouts_from_starting_without_a_block() {
     assert_eq!(late["stopped"], false, "{late}");
     assert_eq!(late["newPayoutsStart"], true, "{late}");
     assert_eq!(late.get("newPayoutsHeldBy"), None, "{late}");
-    assert_eq!(late["control"]["runsPastTheirDeadline"], 1);
 
     sqlx::query("DELETE FROM ledger_reconciliation_run WHERE outcome = 'RUNNING'")
         .execute(controlled.money.database.pool())

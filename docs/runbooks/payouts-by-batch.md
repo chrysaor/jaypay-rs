@@ -45,6 +45,12 @@ payment-service has the first payout account of a merchant designated after its 
 
 What comes after the last service, the merchants, their accounts, the limits, the last reads and the lift, is in [the order of the upgrade](old-payouts-before-0-23-0.md#the-order-of-the-upgrade). Going back is [a stop](#stop-the-batches), not the old sender.
 
+### The order of the rollout to 0.24.0
+
+Roll payment-service out before money-service. Before a batch is sent, money-service asks for a reading of the ledger of the last 300 seconds. payment-service 0.24.0 asks for that reading itself before it moves money. payment-service 0.23.0 looks after the batches an earlier run left open before it reads the ledger, and it could rely on the reading of every minute, which money-service 0.24.0 makes every 30 minutes. Beside that money-service such a batch waits for a run that comes soon after a scheduled reading, up to 30 minutes. It is late and not lost, and nothing is sent twice. payment-service 0.24.0 beside money-service 0.23.0 reads the ledger once more in each run that moves money and is safe.
+
+`make deploy-dev` and `make promote-prod` write the images of all services in one change, and Argo CD keeps no order between them. Rolled out that way, such a batch can wait only until the last instance of payment-service 0.23.0 is gone: the next run of 0.24.0 reads the ledger and sends it.
+
 ## The first batches after a lift
 
 Under a stop of every payout no batch is granted. The first run of `pay-merchants-by-batch` after the lift asks again for every batch that waited, without a person, also after a round had no room.
@@ -117,7 +123,7 @@ The stop of every merchant writes no row. The run ends as `PAYOUTS_STOPPED` then
 
 A run that ends as `LEDGER_UNREAD` or `LEDGER_NOT_RECONCILED` writes no row for it either, and a merchant keeps the reason of the run before. The [reading of the ledger before the money moves](../flow-states.md#the-reading-before-the-money-moves) did not end or found a mismatch, so that run recorded nothing, made no batch and sent none:
 
-- `LEDGER_UNREAD`: do nothing for one run. The next one reads again and pays. When it goes on, follow [the reconciliation of the ledger](ledger-reconciliation.md): money-service does not complete a reading.
+- `LEDGER_UNREAD`: do nothing for one run. The next one reads again and pays. When it goes on, no reading that was asked for completes, which no alert names before `LedgerNotReconciled` after 40 minutes and `PaidPaymentNotPaidOut` after an hour, so follow [the reconciliation of the ledger](ledger-reconciliation.md): money-service does not complete a reading.
 - `LEDGER_NOT_RECONCILED`: money-service stopped the payouts. Follow [the block of the ledger](payout-stop.md).
 
 ## How far a merchant is

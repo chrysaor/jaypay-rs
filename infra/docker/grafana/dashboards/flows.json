@@ -969,7 +969,7 @@
       "id": 17,
       "type": "stat",
       "title": "Time since the last reconciliation",
-      "description": "LedgerNotReconciled fires after 5 minutes without a reconciliation of the ledger, MerchantsNotReconciled 15 minutes past the schedule of the reconciliation of each merchant.",
+      "description": "LedgerNotReconciled fires after 40 minutes without a reconciliation of the ledger, MerchantsNotReconciled 15 minutes past the schedule of the reconciliation of each merchant.",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"

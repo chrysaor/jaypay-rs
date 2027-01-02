@@ -229,7 +229,7 @@ So the memory does not grow without an end. It stops at the limit, and the part 
 
 The tool added to the anonymous memory. `make load --stack kubernetes` left two `psql` processes with an idle connection in the pod of PostgreSQL after every step, 30 after 15 steps, with 52 MiB of private memory. They ended with the cluster. PostgreSQL allows 200 connections, so about 70 steps on one cluster would have used them up. Ending the `kubectl` of the tool on this machine did not end the `psql` in the pod. After this measurement the tool names the session of each `psql` it starts, on the cluster and on Compose, and ends the backend of that name when the step ends, fails or is interrupted, and `psql` then leaves because its statement failed.
 
-What grows with the ledger and is not changed is in [the limits](limitations.md#money-service): the reconciliation of every minute and the rows of `outlast_inbox` of the last 14 days.
+What grows with the ledger and is not changed is in [the limits](limitations.md#money-service): the reconciliation, which ran every minute until 0.24.0 and runs every 30 minutes since, and the rows of `outlast_inbox` of the last 14 days.
 
 ## Payout stops and recovery, measured on 2026-12-27
 
@@ -629,7 +629,7 @@ The ledger has [three limits](runbooks/payout-budget-limits.md): the amount of a
 
 | Limit | What was measured | How it follows | With 500 merchants, KRW 1,000,000 a batch at most, 1 in 100 not answered and a person who looks the same day |
 | --- | --- | --- | ---: |
-| Amount of all batches in one round | A round is decided each minute, and 500 batches asked together are granted in 2 seconds | The batches of one morning, divided by the minutes the morning may take. Below the sum of a morning, the rest is refused until the next round and leaves a run later | KRW 500,000,000 for one minute, 100,000,000 for five |
+| Amount of all batches in one round | A round opens at the end of each clean reading, which a payout run asks for before money moves, and 500 batches asked together are granted in 2 seconds | The batches of one morning, divided by the payout runs the morning may take, one every 5 minutes. Below the sum of a morning, the rest is refused until the next round and leaves a run later | KRW 500,000,000 for one run, 100,000,000 for five |
 | Unresolved amount | Every batch is unresolved from its grant to its evidence, 0.5 to 1.0 seconds, and 487 of 500 asked together were unresolved at once. Unanswered batches stay until a person acts | The batches on their way at once, plus the share not answered × the batches × the amount, for as many days as nobody looks | KRW 500,000,000 for the morning, of which 5,000,000 stay |
 | Largest batch of a merchant | The grant of 10,000 payments took 60 ms. No amount changes its time | The most a merchant whose books are wrong can be sent before a stop holds, since a stop does not take back a grant | KRW 1,000,000 |
 
