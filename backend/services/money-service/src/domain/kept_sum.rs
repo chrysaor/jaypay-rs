@@ -15,11 +15,13 @@ pub struct KeptSum {
     pub built_in: Generation,
     pub algorithm_version: i32,
     pub agreed: bool,
+    pub confirmed_lately: bool,
 }
 
 impl KeptSum {
     pub fn serves(&self, here: &Generation, boundary: i64) -> bool {
         self.agreed
+            && self.confirmed_lately
             && self.algorithm_version == RECONCILIATION_ALGORITHM
             && here.seen_against(Some(&self.built_in)) == GenerationSeen::Same
             && self.boundary <= boundary
@@ -27,6 +29,18 @@ impl KeptSum {
 }
 
 pub type Totals = BTreeMap<(String, String), Part>;
+
+pub const A_SUM_SERVES_AFTER_IT_WAS_CONFIRMED_FOR: Duration = Duration::from_secs(48 * 60 * 60);
+
+pub fn came_between(before: &Totals, after: &Totals) -> Option<Totals> {
+    let mut came = after.clone();
+    for (account, part) in before {
+        let left = came.entry(account.clone()).or_default();
+        *left = left.without(*part)?;
+    }
+    came.retain(|_, part| *part != Part::default());
+    Some(came)
+}
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Part {

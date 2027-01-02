@@ -1,3 +1,5 @@
+#[path = "kept_sum_moves/seals.rs"]
+mod seals;
 mod support;
 
 use std::{
@@ -8,6 +10,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+use jaypay_business_zone::BusinessZone;
 use jaypay_common::{database::Database, metrics::Metrics};
 use money_service::{
     Reconciliations,
@@ -89,6 +92,14 @@ struct Books {
 }
 
 fn reader_of(database: &Database, failpoints: Arc<FailPointRegistry>) -> Arc<Reconciliations> {
+    reader_in(support::business_zone(), database, failpoints)
+}
+
+fn reader_in(
+    zone: BusinessZone,
+    database: &Database,
+    failpoints: Arc<FailPointRegistry>,
+) -> Arc<Reconciliations> {
     let metrics = Metrics::default();
     Arc::new(Reconciliations::new(
         PgReconciliations::new(
@@ -97,7 +108,7 @@ fn reader_of(database: &Database, failpoints: Arc<FailPointRegistry>) -> Arc<Rec
             "reader",
             LedgerGauges::new(&metrics),
             ReconciliationMetrics::new(&metrics),
-            support::business_zone(),
+            zone,
         )
         .with_failpoints(failpoints),
         ReconciliationTiming {
