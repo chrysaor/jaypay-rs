@@ -20,17 +20,17 @@ VALUES ('ON_DEMAND', 3, 'here', 'COMPLETED', 'PASS', clock_timestamp(), clock_ti
 RETURNING run_id";
 
 const A_ROOT: &str = "\
-INSERT INTO ledger_prefix (origin, watermark, entries, run_id, incarnation, algorithm_version) \
-SELECT 'FULL', '100', 7, $1, incarnation, 3 FROM payout_control RETURNING prefix_id";
+INSERT INTO ledger_kept_sum (entries, run_id, incarnation, algorithm_version) \
+SELECT 7, $1, incarnation, 3 FROM payout_control RETURNING kept_sum_id";
 
 const MOVED: &str = "\
-INSERT INTO ledger_prefix (built_on_prefix_id, root_prefix_id, origin, watermark, entries, run_id) \
-VALUES ($1, $2, 'INCREMENT', '200', 9, $3) ON CONFLICT (built_on_prefix_id) DO NOTHING";
+INSERT INTO ledger_kept_sum (built_on_kept_sum_id, root_kept_sum_id, entries, run_id) \
+VALUES ($1, $2, 9, $3) ON CONFLICT (built_on_kept_sum_id) DO NOTHING";
 
 const SEALED: &str = "\
-INSERT INTO ledger_seal (root_prefix_id, from_prefix_id, to_prefix_id, business_date, checked_by, agrees, \
+INSERT INTO ledger_seal (root_kept_sum_id, from_kept_sum_id, to_kept_sum_id, business_date, checked_by, agrees, \
   lines_recounted, entries_recounted, run_id) \
-VALUES ($1, $2, $3, $4::text::date, $5, true, 4, 2, $6)";
+VALUES ($1, $2, $3, $4::text::date, $5, $6, 4, 2, $7)";
 
 const ACCOUNTS_MOVED: &str = "\
 MERGE INTO ledger_account_sum kept \
@@ -85,6 +85,7 @@ async fn sealed(
     (root, from, to): (i64, i64, i64),
     day: &str,
     checked_by: &str,
+    agrees: bool,
 ) -> Result<PgQueryResult, sqlx::Error> {
     let run = a_reading(&mut *connection).await;
     sqlx::query(SEALED)
@@ -93,6 +94,7 @@ async fn sealed(
         .bind(to)
         .bind(day)
         .bind(checked_by)
+        .bind(agrees)
         .bind(run)
         .execute(connection)
         .await
@@ -111,8 +113,8 @@ async fn of_two_instances_that_move_one_sum_one_moves_it() {
     assert_eq!(by_one + by_other, 1);
     let run = a_reading(&mut one).await;
     let without_asking = sqlx::query(
-        "INSERT INTO ledger_prefix (built_on_prefix_id, root_prefix_id, origin, watermark, entries, run_id) \
-         VALUES ($1, $1, 'INCREMENT', '200', 9, $2)",
+        "INSERT INTO ledger_kept_sum (built_on_kept_sum_id, root_kept_sum_id, entries, run_id) \
+         VALUES ($1, $1, 9, $2)",
     )
     .bind(root)
     .bind(run)
@@ -122,13 +124,13 @@ async fn of_two_instances_that_move_one_sum_one_moves_it() {
         refusal(without_asking),
         (
             NOT_UNIQUE.to_owned(),
-            "ledger_prefix_has_one_next".to_owned()
+            "ledger_kept_sum_has_one_next".to_owned()
         )
     );
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn one_reading_writes_one_prefix() {
+async fn one_reading_writes_one_kept_sum() {
     let postgres = Postgres::start().await;
     let mut service = PgConnection::connect(&postgres.url).await.unwrap();
     let run = a_reading(&mut service).await;
@@ -144,7 +146,7 @@ async fn one_reading_writes_one_prefix() {
         refusal(again),
         (
             NOT_UNIQUE.to_owned(),
-            "ledger_prefix_one_of_a_reading".to_owned()
+            "ledger_kept_sum_one_of_a_reading".to_owned()
         )
     );
 }
@@ -156,19 +158,19 @@ async fn a_root_names_where_it_was_built_and_an_increment_names_what_it_was_buil
     let root = a_root(&mut service).await;
     let run = a_reading(&mut service).await;
     let attempts = [
-        "INSERT INTO ledger_prefix (origin, watermark, entries, run_id, algorithm_version) \
-         VALUES ('FULL', '1', 0, $1, 3 + 0 * $2)",
-        "INSERT INTO ledger_prefix (origin, watermark, entries, run_id, incarnation) \
-         SELECT 'FULL', '1', 0 * $2, $1, incarnation FROM payout_control",
-        "INSERT INTO ledger_prefix (origin, watermark, entries, run_id, built_on_prefix_id) \
-         VALUES ('INCREMENT', '1', 0, $1, $2)",
-        "INSERT INTO ledger_prefix (origin, watermark, entries, run_id, root_prefix_id) \
-         VALUES ('INCREMENT', '1', 0, $1, $2)",
-        "INSERT INTO ledger_prefix (origin, watermark, entries, run_id, built_on_prefix_id, root_prefix_id, timeline) \
-         VALUES ('INCREMENT', '1', 0, $1, $2, $2, 1)",
-        "INSERT INTO ledger_prefix (origin, watermark, entries, run_id, built_on_prefix_id, root_prefix_id, \
+        "INSERT INTO ledger_kept_sum (entries, run_id, algorithm_version) \
+         VALUES (0, $1, 3 + 0 * $2)",
+        "INSERT INTO ledger_kept_sum (entries, run_id, incarnation) \
+         SELECT 0 * $2, $1, incarnation FROM payout_control",
+        "INSERT INTO ledger_kept_sum (entries, run_id, built_on_kept_sum_id) \
+         VALUES (0, $1, $2)",
+        "INSERT INTO ledger_kept_sum (entries, run_id, root_kept_sum_id) \
+         VALUES (0, $1, $2)",
+        "INSERT INTO ledger_kept_sum (entries, run_id, built_on_kept_sum_id, root_kept_sum_id, timeline) \
+         VALUES (0, $1, $2, $2, 1)",
+        "INSERT INTO ledger_kept_sum (entries, run_id, built_on_kept_sum_id, root_kept_sum_id, \
            incarnation, algorithm_version) \
-         SELECT 'FULL', '1', 0, $1, $2, $2, incarnation, 3 FROM payout_control",
+         SELECT 0, $1, $2, $2, incarnation, 3 FROM payout_control",
     ];
 
     for attempt in attempts {
@@ -181,7 +183,7 @@ async fn a_root_names_where_it_was_built_and_an_increment_names_what_it_was_buil
             refusal(answered),
             (
                 CHECKED.to_owned(),
-                "ledger_prefix_is_a_root_or_an_increment".to_owned()
+                "ledger_kept_sum_is_a_root_or_an_increment".to_owned()
             ),
             "{attempt}"
         );
@@ -194,17 +196,17 @@ async fn a_day_is_sealed_once_under_one_root() {
     let mut service = PgConnection::connect(&postgres.url).await.unwrap();
     let root = a_root(&mut service).await;
     assert_eq!(moved(&mut service, root, root).await, 1);
-    let head: i64 = sqlx::query_scalar("SELECT max(prefix_id) FROM ledger_prefix")
+    let head: i64 = sqlx::query_scalar("SELECT max(kept_sum_id) FROM ledger_kept_sum")
         .fetch_one(&mut service)
         .await
         .unwrap();
     let day = "2027-01-02";
     let of_the_day = (root, root, head);
-    sealed(&mut service, of_the_day, day, "DAY_RECOUNT")
+    sealed(&mut service, of_the_day, day, "DAY_RECOUNT", true)
         .await
         .unwrap();
 
-    let again = sealed(&mut service, of_the_day, day, "DAY_RECOUNT").await;
+    let again = sealed(&mut service, of_the_day, day, "DAY_RECOUNT", true).await;
 
     assert_eq!(
         refusal(again),
@@ -215,6 +217,7 @@ async fn a_day_is_sealed_once_under_one_root() {
         (root, head, root),
         "2027-01-03",
         "DAY_RECOUNT",
+        true,
     )
     .await;
     assert_eq!(
@@ -224,7 +227,7 @@ async fn a_day_is_sealed_once_under_one_root() {
             "ledger_seal_ends_where_it_starts_or_later".to_owned()
         )
     );
-    sealed(&mut service, of_the_day, day, "FULL_READING")
+    sealed(&mut service, of_the_day, day, "FULL_READING", true)
         .await
         .unwrap();
     sealed(
@@ -232,6 +235,7 @@ async fn a_day_is_sealed_once_under_one_root() {
         (root, head, head),
         "2027-01-03",
         "DAY_RECOUNT",
+        true,
     )
     .await
     .unwrap();
@@ -241,9 +245,31 @@ async fn a_day_is_sealed_once_under_one_root() {
         (rebuilt, rebuilt, rebuilt),
         day,
         "DAY_RECOUNT",
+        true,
     )
     .await
     .unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_check_that_does_not_agree_is_kept_after_one_of_the_day_that_did() {
+    let postgres = Postgres::start().await;
+    let mut service = PgConnection::connect(&postgres.url).await.unwrap();
+    let root = a_root(&mut service).await;
+
+    for checked_by in ["DAY_RECOUNT", "FULL_READING"] {
+        for agrees in [true, false, false] {
+            sealed(
+                &mut service,
+                (root, root, root),
+                "2027-01-02",
+                checked_by,
+                agrees,
+            )
+            .await
+            .unwrap_or_else(|failure| panic!("{checked_by} {agrees}: {failure}"));
+        }
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -279,15 +305,15 @@ async fn an_account_that_comes_back_to_zero_keeps_no_row() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn the_sum_of_a_prefix_is_whole_and_within_what_its_reading_read() {
+async fn the_kept_part_of_a_total_is_whole_and_within_what_its_reading_read() {
     let postgres = Postgres::start().await;
     let mut service = PgConnection::connect(&postgres.url).await.unwrap();
     let run = a_reading(&mut service).await;
     let insert = "INSERT INTO ledger_reconciliation_total \
-        (run_id, account_type, currency, total, lines, open_items, prefix_total, prefix_lines) \
+        (run_id, account_type, currency, total, lines, open_items, kept_total, kept_lines) \
         VALUES ($1, $2, 'KRW', 10, 3, 0, $3::bigint, $4)";
 
-    for (prefix_total, prefix_lines) in [
+    for (kept_total, kept_lines) in [
         (Some(10_i64), None),
         (None, Some(3_i64)),
         (Some(10), Some(4)),
@@ -296,20 +322,20 @@ async fn the_sum_of_a_prefix_is_whole_and_within_what_its_reading_read() {
         let answered = sqlx::query(insert)
             .bind(run)
             .bind("BANK")
-            .bind(prefix_total)
-            .bind(prefix_lines)
+            .bind(kept_total)
+            .bind(kept_lines)
             .execute(&mut service)
             .await;
         assert_eq!(
             refusal(answered),
             (
                 CHECKED.to_owned(),
-                "ledger_reconciliation_total_prefix_is_whole".to_owned()
+                "ledger_reconciliation_total_kept_part_is_whole".to_owned()
             ),
-            "{prefix_total:?} {prefix_lines:?}"
+            "{kept_total:?} {kept_lines:?}"
         );
     }
-    for (account_type, prefix_total, prefix_lines) in [
+    for (account_type, kept_total, kept_lines) in [
         ("BANK", Some(10_i64), Some(3_i64)),
         ("WALLET", Some(0), Some(0)),
         ("FEE_REVENUE", None, None),
@@ -317,8 +343,8 @@ async fn the_sum_of_a_prefix_is_whole_and_within_what_its_reading_read() {
         sqlx::query(insert)
             .bind(run)
             .bind(account_type)
-            .bind(prefix_total)
-            .bind(prefix_lines)
+            .bind(kept_total)
+            .bind(kept_lines)
             .execute(&mut service)
             .await
             .unwrap();
@@ -347,10 +373,10 @@ async fn a_database_of_the_release_before_gets_empty_tables_and_columns_and_chec
     postgres.migrations().run(&mut owner).await.unwrap();
 
     let empty: bool = sqlx::query_scalar(
-        "SELECT NOT EXISTS (SELECT 1 FROM ledger_prefix) AND NOT EXISTS (SELECT 1 FROM ledger_account_sum) \
+        "SELECT NOT EXISTS (SELECT 1 FROM ledger_kept_sum) AND NOT EXISTS (SELECT 1 FROM ledger_account_sum) \
            AND NOT EXISTS (SELECT 1 FROM ledger_seal) \
-           AND (SELECT bool_and(num_nulls(run.built_on_prefix_id, run.increment_lines, run.tail_lines, \
-                  run.sums_agree, total.prefix_total, total.prefix_lines) = 6) \
+           AND (SELECT bool_and(num_nulls(run.built_on_kept_sum_id, run.increment_lines, run.tail_lines, \
+                  run.sums_agree, total.kept_total, total.kept_lines) = 6) \
                 FROM ledger_reconciliation_run run JOIN ledger_reconciliation_total total USING (run_id))",
     )
     .fetch_one(&mut owner)
@@ -359,7 +385,7 @@ async fn a_database_of_the_release_before_gets_empty_tables_and_columns_and_chec
     assert!(empty);
     let not_checked: Vec<String> = sqlx::query_scalar(
         "SELECT conname::text FROM pg_constraint WHERE NOT convalidated AND conrelid IN \
-           ('ledger_prefix'::regclass, 'ledger_account_sum'::regclass, 'ledger_seal'::regclass, \
+           ('ledger_kept_sum'::regclass, 'ledger_account_sum'::regclass, 'ledger_seal'::regclass, \
             'ledger_reconciliation_run'::regclass, 'ledger_reconciliation_total'::regclass)",
     )
     .fetch_all(&mut owner)

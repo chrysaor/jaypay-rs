@@ -48,8 +48,8 @@ SELECT run_id, ended_at, entries_counted, lines_counted, wallet_balances::bigint
 FROM ledger_reconciliation_run WHERE outcome = 'COMPLETED' ORDER BY read_at DESC, run_id DESC LIMIT 1";
 
 const WHAT_0_23_0_DOES_NOT_WRITE: &str = "\
-SELECT num_nulls(run.built_on_prefix_id, run.increment_lines, run.tail_lines, run.sums_agree, \
-  total.prefix_total, total.prefix_lines)::bigint \
+SELECT num_nulls(run.built_on_kept_sum_id, run.increment_lines, run.tail_lines, run.sums_agree, \
+  total.kept_total, total.kept_lines)::bigint \
 FROM ledger_reconciliation_run run JOIN ledger_reconciliation_total total USING (run_id) WHERE run_id = $1";
 
 async fn kept_as_0_23_0_keeps_it(connection: &mut PgConnection, run: i64) {

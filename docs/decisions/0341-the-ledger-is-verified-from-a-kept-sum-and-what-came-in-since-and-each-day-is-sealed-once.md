@@ -40,14 +40,16 @@ Migrations `0123` to `0125` of `money`:
 
 | What | Holds | The service may |
 |---|---|---|
-| `ledger_prefix` | One kept sum for each row, built on the one before. A root has neither `built_on_prefix_id` nor `root_prefix_id`, and alone names the database it was built in | select, insert |
+| `ledger_kept_sum` | One kept sum for each row, built on the one before. A root has neither `built_on_kept_sum_id` nor `root_kept_sum_id`, and alone names the database it was built in. The boundary is the `snapshot_xmin` of its reading | select, insert |
 | `ledger_account_sum` | The sum of each account up to the newest kept sum, without a row for zero | select, insert, update, delete |
 | `ledger_seal` | One row for each seal: the two sums it lies between, the day as a label and whether both counts agree | select, insert |
-| `ledger_reconciliation_total` | `prefix_total` and `prefix_lines`: the part of each total below the boundary | as before, no update |
-| `ledger_reconciliation_run` | `built_on_prefix_id`, `increment_lines`, `tail_lines`, `sums_agree` | as before |
+| `ledger_reconciliation_total` | `kept_total` and `kept_lines`: the part of each total below the boundary, written by the commit that keeps the reading. They count only when a kept sum names that reading | as before, no update |
+| `ledger_reconciliation_run` | `built_on_kept_sum_id`, `increment_lines`, `tail_lines`, `sums_agree` | as before |
 | Index `ledger_line_posting_xid` | The lines by their own id, so a line added later to an old entry is counted too | |
 
-Two unique constraints decide between instances: one sum is built on another once, and one root has one seal for a day and a way of checking. A third allows one sum for each reading, because the totals of a sum are in the rows of its reading. The tables start empty, and no statement reads or fills a large table under an exclusive lock. 0.23.0 names the columns it writes and runs on the schema.
+Two unique constraints decide between instances: one sum is built on another once, and one root has one seal that agrees for a day and a way of checking. A check that does not agree is always kept, also after one that did. A third allows one sum for each reading, because the totals of a sum are in the rows of its reading. The tables start empty, and no statement reads or fills a large table under an exclusive lock. 0.23.0 names the columns it writes and runs on the schema.
+
+The boundary has no column of its own. `snapshot_xmin` is the same 64-bit number as a `bigint`, which an id reaches after 2^63 transactions, and is compared as `xid8` so that the index serves. A run is not deleted: the service has no right to, and the sum refers to it. The service may update a run, which no statement does after it ended, so the boundary is kept less strictly than a row of `ledger_kept_sum`. The seal finds a boundary that was changed.
 
 ### Not built yet
 
