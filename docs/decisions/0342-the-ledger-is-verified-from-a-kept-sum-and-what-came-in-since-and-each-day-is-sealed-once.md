@@ -6,7 +6,7 @@
 
 ## Status
 
-accepted. The owner approved the design of [#689](https://github.com/chrysaor/jaypay-rs/issues/689) and its four recommendations on 2027-01-02. This record comes with step 2, the empty tables, the columns and the index. **Nothing writes or reads them yet**: every reading still reads the whole ledger and decides as before. What follows lists the steps that are not built.
+accepted. The owner approved the design of [#689](https://github.com/chrysaor/jaypay-rs/issues/689) and its four recommendations on 2027-01-02. Steps 1 to 3 are built: the tables, and the sum that is built, moved and compared. **No decision rests on the sum yet**: every reading still reads the whole ledger and decides as before. What follows lists the steps that are not built.
 
 ## Context
 
@@ -51,12 +51,31 @@ Two unique constraints decide between instances: one sum is built on another onc
 
 The boundary has no column of its own. `snapshot_xmin` is the same 64-bit number as a `bigint`, which an id reaches after 2^63 transactions, and is compared as `xid8` so that the index serves. A run is not deleted: the service has no right to, and the sum refers to it. The service may update a run, which no statement does after it ended, so the boundary is kept less strictly than a row of `ledger_kept_sum`. The seal finds a boundary that was changed.
 
+### How the sum is built, moved and compared
+
+- **Beside the whole reading, and after it.** The sum is read in the snapshot of the whole reading once that has its result, so a statement that fails or a time that runs out there changes neither the result nor what is kept. Two seconds of what is left stay for keeping the reading. Of the rest, the scheduled reading gives the sum at most half and one that was asked for a quarter, and with less than that no sum is read. `sums_agree` then stays empty, and a warning names a failure.
+- **The scheduled reading compares and moves.** It makes the same reading from the kept sum, the increment and the tail, and compares every part of the two. A reading that was asked for compares nothing. When no sum serves, either of them writes a root, after its own result is kept, and the answer to a request does not wait for it.
+- **When the two differ**, the log names the parts that do, `sums_agree` is false, and a row of `ledger_seal` with `FULL_READING` and `agrees = false` ends the use of that root. The run alone says so too, because the instance may die before it writes the seal. The next whole reading over a clean journal writes a new root.
+- **Nothing moves over half an entry.** Besides the findings of the journal, each entry has to add up to zero below the new boundary alone. A line added later to an old entry can lie on either side of it.
+- **One transaction writes a sum and its accounts**, after the reading is kept and without the row of the control. It takes an advisory lock or gives up, and gives up when the newest sum is not the one its reading saw. So a late instance adds nothing to accounts that another one filled. It gets 60 seconds, which is not measured on a large ledger.
+- `built_on_kept_sum_id` of a run names the sum it was compared with.
+
+**The 48 hours are not switched on yet.** Until step 4 no seal verifies a sum, so its age would be that of its root, and a sum that agrees would be built again every two days for nothing. Until then the comparison with the whole ledger verifies it at every scheduled reading, which is stricter.
+
+Two differences between the ways are known:
+
+| Difference | What the comparison does |
+|---|---|
+| The age of an item that was settled and opened again. The whole reading counts from the first line of its owner, the sum from the last time it left zero | The number of items has to be the same, and the age from the sum may be lower, never higher |
+| Two wallets without entries that change by amounts that cancel. The whole reading finds them and the sum does not | They differ, and the sum is thrown away. While the wallets stay wrong, every second scheduled reading builds a new root |
+
+The design sums an account that differs again from the ledger before it is reported. The comparison with the whole reading does that for every account now, so this comes with step 6.
+
 ### Not built yet
 
 | Step | What |
 |---|---|
-| 3 | The sum is built and moved. The whole reading decides, and both ways are compared in one snapshot |
-| 4 | The seal and the conditions under which a sum is used |
+| 4 | The seal, and the 48 hours after which a sum is not used |
 | 5 | The measurement at one, five and ten million entries |
 | 6, 7 | The reading before a payout, then the one of every 30 minutes, uses the sum. The owner confirms each merge. One difference between the two ways stops both until its cause is found |
 
@@ -86,4 +105,4 @@ Also:
 
 - [#689](https://github.com/chrysaor/jaypay-rs/issues/689), [#679](https://github.com/chrysaor/jaypay-rs/issues/679), [#735](https://github.com/chrysaor/jaypay-rs/issues/735), [#1262](https://github.com/chrysaor/jaypay-rs/issues/1262)
 - [0183](archive/0.21.0/0183-the-checkpoint-of-the-bank-balance-is-verified-at-its-own-boundary-and-lines-added-later-are-findings.md)
-- `backend/services/money-service/tests/kept_sums.rs`, `tests/reconciliation_as_0_23_0.rs`
+- `backend/services/money-service/tests/kept_sum_moves.rs`, `tests/kept_sums.rs`, `tests/reconciliation_as_0_23_0.rs`

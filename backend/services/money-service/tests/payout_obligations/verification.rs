@@ -493,6 +493,7 @@ fn instance(db: &jaypay_common::database::Database) -> PgReconciliations {
         &new_member(),
         LedgerGauges::new(&metrics),
         ReconciliationMetrics::new(&metrics),
+        crate::support::business_zone(),
     )
 }
 

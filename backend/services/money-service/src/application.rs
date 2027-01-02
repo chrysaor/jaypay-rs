@@ -16,7 +16,7 @@ use crate::domain::{
     Posting, Reason, Reconciliation, RefundLineUnproven, RefundMismatch, ReviewAction,
     ReviewActionKind, RoundSeen, RunOutcome, RunReason, Scoped, SumsRun, VerifyWhen, Voiding,
     Wallet, WalletChange, WalletEvent, WalletEventMismatches, debit_of_the_remittance,
-    holds_the_recharge_of,
+    holds_the_recharge_of, kept_sum::SumRead,
 };
 use crate::domain::{
     checkpoint::RevisionRun,
@@ -2471,6 +2471,7 @@ pub struct Read {
     pub snapshot_xmin: i64,
     pub control: Option<ControlSeen>,
     pub round: Option<RoundSeen>,
+    pub sum: Option<SumRead>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -2518,6 +2519,8 @@ pub enum ReadRefused {
     Overloaded(Duration),
 }
 
+pub type KeepsTheSum = std::pin::Pin<Box<dyn Future<Output = ()> + Send>>;
+
 pub trait ReconciliationBooks: Send + Sync + 'static {
     fn claim_slot(
         &self,
@@ -2555,6 +2558,8 @@ pub trait ReconciliationBooks: Send + Sync + 'static {
         claim: &Claim,
         read: &Read,
     ) -> impl Future<Output = Result<Ended, StoreFailed>> + Send;
+
+    fn keep_the_sum(&self, read: Read) -> KeepsTheSum;
 
     fn not_read(
         &self,
@@ -3153,6 +3158,13 @@ impl<S: ReconciliationBooks> LedgerReconciliations<S> {
                         run_id = claim.run_id,
                         "A reconciliation of the ledger read the ledger after it was marked abandoned, so its result is not kept"
                     );
+                }
+                if matches!(ended, Ended::Kept(RunOutcome::Completed, _)) && read.sum.is_some() {
+                    let keeps = self.store.keep_the_sum(read.clone());
+                    match claim.reason {
+                        RunReason::Scheduled => keeps.await,
+                        RunReason::OnDemand => drop(tokio::spawn(keeps)),
+                    }
                 }
                 Ok((ended, Ok(read)))
             }

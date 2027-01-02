@@ -140,3 +140,4 @@ One file for each bug that was worth learning from, in the format of [the Java v
 | 2027-01-02 | [A short registry response stopped checks for other images](2027-01-02-a-short-registry-response-stopped-checks-for-other-images.md) | [#1021](https://github.com/chrysaor/jaypay-rs/issues/1021) |
 | 2027-01-02 | [Backend scope skipped the knowledge tests](2027-01-02-backend-scope-skipped-knowledge-tests.md) | [#514](https://github.com/chrysaor/jaypay-rs/issues/514) |
 | 2027-01-02 | [Two replies from one source could clear an alert](2027-01-02-repeated-source.md) | [#939](https://github.com/chrysaor/jaypay-rs/issues/939) |
+| 2027-01-02 | [A balance at the edge of its range kept the wrong sign](2027-01-02-a-balance-at-the-edge-of-its-range-kept-the-wrong-sign.md) | [#1285](https://github.com/chrysaor/jaypay-rs/pull/1285) |

@@ -52,6 +52,7 @@ impl Books {
                 "scoper",
                 LedgerGauges::new(&metrics),
                 ReconciliationMetrics::new(&metrics),
+                crate::support::business_zone(),
             ),
             ReconciliationTiming {
                 every: Duration::from_secs(60 * 60),

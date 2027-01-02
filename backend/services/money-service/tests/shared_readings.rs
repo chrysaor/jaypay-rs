@@ -204,6 +204,7 @@ impl Ledger {
                     name,
                     LedgerGauges::new(&metrics),
                     ReconciliationMetrics::new(&metrics),
+                    crate::support::business_zone(),
                 )
                 .with_failpoints(failpoints.clone()),
                 timing,

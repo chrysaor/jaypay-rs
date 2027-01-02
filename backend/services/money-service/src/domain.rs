@@ -6,6 +6,7 @@ use std::{
 pub mod cash_day;
 pub mod cash_match;
 pub mod checkpoint;
+pub mod kept_sum;
 pub mod payout_batch;
 pub mod payout_limit;
 pub mod payout_progress;
@@ -302,7 +303,7 @@ impl Polarity {
     pub fn balance(self, debits: i64) -> i64 {
         match self {
             Self::Debit => debits,
-            Self::Credit => -debits,
+            Self::Credit => debits.saturating_neg(),
         }
     }
 }

@@ -87,9 +87,7 @@ const WRITER: &str = "\
 SELECT state.generation_id, \
   generation.incarnation::text AS known_incarnation, \
   generation.system_identifier AS known_system_identifier, generation.timeline AS known_timeline, \
-  (SELECT incarnation::text FROM payout_control) AS incarnation, \
-  has_function_privilege('pg_control_system()', 'EXECUTE') AS reads_the_system, \
-  has_function_privilege('pg_control_checkpoint()', 'EXECUTE') AS reads_the_checkpoint \
+  (SELECT incarnation::text FROM payout_control) AS incarnation \
 FROM bank_balance_checkpoint_state state \
 LEFT JOIN bank_balance_generation generation ON generation.generation_id = state.generation_id";
 
@@ -100,8 +98,6 @@ struct WriterRow {
     known_system_identifier: Option<String>,
     known_timeline: Option<i64>,
     incarnation: Option<String>,
-    reads_the_system: bool,
-    reads_the_checkpoint: bool,
 }
 
 struct Writer {
@@ -113,34 +109,15 @@ struct Writer {
 impl Writer {
     async fn read(connection: &mut PgConnection) -> Result<Self, Failed> {
         let row: WriterRow = sqlx::query_as(WRITER).fetch_one(&mut *connection).await?;
-        let system_identifier = if row.reads_the_system {
-            Some(
-                sqlx::query_scalar(SYSTEM_IDENTIFIER)
-                    .fetch_one(&mut *connection)
-                    .await?,
-            )
-        } else {
-            None
-        };
-        let timeline = if row.reads_the_checkpoint {
-            Some(
-                sqlx::query_scalar(TIMELINE)
-                    .fetch_one(&mut *connection)
-                    .await?,
-            )
-        } else {
-            None
-        };
         let known = row.known_incarnation.map(|incarnation| Generation {
             incarnation,
             system_identifier: row.known_system_identifier,
             timeline: row.known_timeline,
         });
-        let observed = row.incarnation.map(|incarnation| Generation {
-            incarnation,
-            system_identifier,
-            timeline,
-        });
+        let observed = match row.incarnation {
+            Some(incarnation) => Some(generation_here(&mut *connection, incarnation).await?),
+            None => None,
+        };
         Ok(Self {
             generation_id: row.generation_id,
             seen: observed
@@ -171,6 +148,42 @@ struct ChainRow {
 
 const SYSTEM_IDENTIFIER: &str = "SELECT system_identifier::text FROM pg_control_system()";
 const TIMELINE: &str = "SELECT timeline_id::bigint FROM pg_control_checkpoint()";
+const READS_THE_SYSTEM_AND_THE_CHECKPOINT: &str = "\
+SELECT has_function_privilege('pg_control_system()', 'EXECUTE'), \
+  has_function_privilege('pg_control_checkpoint()', 'EXECUTE')";
+
+pub(super) async fn generation_here(
+    connection: &mut PgConnection,
+    incarnation: String,
+) -> Result<Generation, sqlx::Error> {
+    let (reads_the_system, reads_the_checkpoint): (bool, bool) =
+        sqlx::query_as(READS_THE_SYSTEM_AND_THE_CHECKPOINT)
+            .fetch_one(&mut *connection)
+            .await?;
+    let system_identifier = if reads_the_system {
+        Some(
+            sqlx::query_scalar(SYSTEM_IDENTIFIER)
+                .fetch_one(&mut *connection)
+                .await?,
+        )
+    } else {
+        None
+    };
+    let timeline = if reads_the_checkpoint {
+        Some(
+            sqlx::query_scalar(TIMELINE)
+                .fetch_one(&mut *connection)
+                .await?,
+        )
+    } else {
+        None
+    };
+    Ok(Generation {
+        incarnation,
+        system_identifier,
+        timeline,
+    })
+}
 
 #[derive(Clone, Debug)]
 pub(super) struct Chain {
