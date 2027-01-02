@@ -2790,6 +2790,17 @@ mod tests {
     }
 
     #[test]
+    fn a_reading_of_the_ledger_releases_what_waits_for_one_and_no_block() {
+        assert!(super::NewPayoutsHeldBy::EvidenceTooOld.a_reading_may_release());
+        for held in [
+            super::NewPayoutsHeldBy::ControlNotRead,
+            super::NewPayoutsHeldBy::Block,
+        ] {
+            assert!(!held.a_reading_may_release(), "{held:?}");
+        }
+    }
+
+    #[test]
     fn a_mark_of_a_payout_names_its_sender_and_reads_back_only_as_it_is_written() {
         use super::PayoutMark::{Batch, OfTheOldSender};
         for mark in [
@@ -4379,7 +4390,6 @@ pub struct MoneyControl {
 pub enum NewPayoutsHeldBy {
     ControlNotRead,
     Block,
-    RunPastItsDeadline,
     EvidenceTooOld,
 }
 
@@ -4388,8 +4398,14 @@ impl NewPayoutsHeldBy {
         match self {
             Self::ControlNotRead => "CONTROL_NOT_READ",
             Self::Block => "BLOCK",
-            Self::RunPastItsDeadline => "RUN_PAST_ITS_DEADLINE",
             Self::EvidenceTooOld => "EVIDENCE_TOO_OLD",
+        }
+    }
+
+    pub fn a_reading_may_release(self) -> bool {
+        match self {
+            Self::EvidenceTooOld => true,
+            Self::ControlNotRead | Self::Block => false,
         }
     }
 
@@ -4399,9 +4415,6 @@ impl NewPayoutsHeldBy {
         };
         if control.stops_every_merchant() {
             return Some(Self::Block);
-        }
-        if control.runs_past_their_deadline > 0 {
-            return Some(Self::RunPastItsDeadline);
         }
         let young = control
             .evidence_read_at

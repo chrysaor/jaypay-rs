@@ -245,7 +245,7 @@ impl Money {
     pub async fn reconciles(&self) {
         self.reconciliations
             .read_now(
-                Freshness::Shared,
+                Freshness::Strict,
                 (Instant::now() + RUN_ENDS_WITHIN).into_std(),
             )
             .await

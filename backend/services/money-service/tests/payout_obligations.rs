@@ -79,7 +79,7 @@ async fn enforcing() -> Money {
         support::Postgres::start_used_before_the_handover().await,
     )
     .await;
-    let (status, read) = money.get("/ledger/reconciliation").await;
+    let (status, read) = money.get("/ledger/reconciliation?freshness=strict").await;
     assert_eq!(status, StatusCode::OK, "{read}");
     sqlx::query(
         "UPDATE payout_control SET enforced_since = clock_timestamp(), evidence_max_age_seconds = 3600",

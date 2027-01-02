@@ -712,7 +712,10 @@ impl Money {
         let every_slot = reconciliations.clone();
         let reconciling = tokio::spawn(async move {
             if reconciles_every_slot {
-                money_service::reconcile_every(every_slot).await;
+                tokio::join!(
+                    money_service::reconcile_every(every_slot.clone()),
+                    money_service::recount_reconciliations_every(every_slot, RECONCILE_EVERY),
+                );
             }
         })
         .abort_handle();
@@ -905,7 +908,7 @@ impl Money {
     }
 
     pub async fn reconciliation(&self) -> Value {
-        let (status, body) = self.get("/ledger/reconciliation").await;
+        let (status, body) = self.get("/ledger/reconciliation?freshness=strict").await;
         assert_eq!(status, StatusCode::OK, "{body}");
         body
     }

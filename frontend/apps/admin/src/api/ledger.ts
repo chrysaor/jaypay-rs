@@ -157,7 +157,7 @@ const reconciliationSchema = z.object({
 export type Reconciliation = z.infer<typeof reconciliationSchema>
 
 export function findReconciliation() {
-  return call('money', '/ledger/reconciliation', reconciliationSchema)
+  return call('money', '/ledger/reconciliation?freshness=strict', reconciliationSchema)
 }
 
 export function recountAccountBalance({

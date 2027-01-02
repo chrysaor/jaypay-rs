@@ -61,7 +61,7 @@ After the traffic it checks:
 
 | Check | Fails when |
 | --- | --- |
-| ledger | `GET /ledger/reconciliation` of money-service answers a `difference`, `unbalancedEntries` or `mismatchedWalletCount` other than 0, or cannot be read |
+| ledger | `GET /ledger/reconciliation?freshness=strict` of money-service answers a `difference`, `unbalancedEntries` or `mismatchedWalletCount` other than 0, or cannot be read |
 | merchant reconciliation | after a reconcile-again of each merchant of the run, `GET /settlement/merchant-reconciliation` lists an open mismatch that was first seen after the run started. A mismatch that was open before the run is listed in the report as `open before the run` and counted in the table, and does not fail the run |
 | wallets | a wallet of a customer of the run holds another balance than the one the script adds up from the final state of each of its requests. A customer with a request still `REQUESTED` is listed as not judged |
 | leftovers | a pending top-up, a remittance or payment that is not final, a review, an unpaid payment that is not [held for a batch](#paid-payments-held-for-a-batch), of the run is not explained by the fault injected into its request, or a fault left more than it was injected. Each such leftover is printed with its id |

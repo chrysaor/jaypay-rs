@@ -10,11 +10,11 @@ use tracing::{error, info, warn};
 use super::{
     BankNotAnswered, FlowSteps, MerchantReconciliations, MoneyLedger, PayoutAuthority, PayoutBank,
     PayoutControl, PayoutFindings, Payouts, SettlementRun, SettlementService, StoreFailed,
-    ledger_answers::LedgerTook,
+    ledger_answers::LedgerTook, payout_control::SendHeld, reconciliation::ReadingOfTheRun,
 };
 use crate::domain::{
-    LedgerAnswer, MembershipId, MoneyControl, Payment, PayoutAccountId, PayoutStatus,
-    RECONCILIATION_UNREAD,
+    LedgerAnswer, MembershipId, MoneyControl, NewPayoutsHeldBy, Payment, PayoutAccountId,
+    PayoutStatus,
     payout_batch::{
         ACCOUNT_NOT_ANSWERED, ACCOUNT_NOT_REGISTERED, BALANCE_NEGATIVE, BLOCKED, BatchAnswer,
         BatchAsked, BatchFollowed, BatchKept, BatchOutcome, BatchStage, BatchTold, BatchWait,
@@ -142,6 +142,7 @@ struct PayoutDay<'a, R> {
     day: Date,
     zone: &'a BusinessZone,
     control: MoneyControl,
+    may_move_money: bool,
     in_doubt: &'a PayoutsInDoubt,
     run: &'a R,
 }
@@ -153,12 +154,32 @@ struct Silence {
     of_the_accounts: Duration,
 }
 
+#[derive(Default)]
+struct SoFar {
+    silence: Silence,
+    reading: ReadingOfTheRun,
+}
+
+struct KeptBack {
+    by: &'static str,
+    for_every_merchant: bool,
+}
+
+impl From<SendHeld> for KeptBack {
+    fn from(held: SendHeld) -> Self {
+        Self {
+            by: held.by.as_str(),
+            for_every_merchant: held.for_every_merchant,
+        }
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Went {
     On,
     WithoutTheLedger,
     WithoutTheAccount,
-    Stopped,
+    Ends(SettlementRun),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -181,23 +202,29 @@ where
         zone: &BusinessZone,
         run: &(impl HeldRun + Sync),
     ) -> Result<SettlementRun, StoreFailed> {
-        let mut silence = Silence::default();
+        let mut so_far = SoFar::default();
         let in_doubt = self.stop_the_merchants_in_doubt().await?;
-        if !self.follow_batches(&in_doubt, run, &mut silence).await? {
+        if !self.follow_batches(&in_doubt, run, &mut so_far).await? {
             return Ok(SettlementRun::Stopped);
         }
-        let paid = self.pay_the_day(zone, &in_doubt, run, &mut silence).await?;
+        let paid = self.pay_the_day(zone, &in_doubt, run, &mut so_far).await?;
         let quiet = matches!(
             paid,
             SettlementRun::NothingToPay | SettlementRun::NotAPayoutTime | SettlementRun::PaidOut
         );
-        Ok(if quiet && self.store.return_walk_is_held().await? {
-            SettlementRun::ReturnsUnread
-        } else if quiet && self.silent_for_too_long(&silence) {
-            SettlementRun::PayoutsLeftToALaterRun
-        } else {
-            paid
-        })
+        Ok(
+            if (quiet || paid == SettlementRun::PayoutsStopped)
+                && let Some(no_proof) = so_far.reading.failed()
+            {
+                no_proof.ends_the_run_as()
+            } else if quiet && self.store.return_walk_is_held().await? {
+                SettlementRun::ReturnsUnread
+            } else if quiet && self.silent_for_too_long(&so_far.silence) {
+                SettlementRun::PayoutsLeftToALaterRun
+            } else {
+                paid
+            },
+        )
     }
 
     fn silent_for_too_long(&self, silence: &Silence) -> bool {
@@ -210,7 +237,7 @@ where
         zone: &BusinessZone,
         in_doubt: &PayoutsInDoubt,
         run: &(impl HeldRun + Sync),
-        silence: &mut Silence,
+        so_far: &mut SoFar,
     ) -> Result<SettlementRun, StoreFailed> {
         let now = self.store.now().await?;
         let day = match payout_day_at(zone, now) {
@@ -244,36 +271,40 @@ where
             self.store.only_these_wait(&[]).await?;
             return Ok(SettlementRun::NothingToPay);
         }
-        if let Some(unread) = self.what_the_books_hold().await? {
-            return Ok(unread);
+        if self.reconcile_merchants().await?.is_none() {
+            warn!(
+                "Settlement pays nothing out in this run, because the ledger of each merchant could not be read"
+            );
+            return Ok(SettlementRun::MerchantLedgersUnread);
         }
         let due = self.store.merchants_due(day, zone).await?;
         self.store.only_these_wait(&due).await?;
         if due.is_empty() {
             return Ok(SettlementRun::NothingToPay);
         }
-        let today = PayoutDay {
+        let mut today = PayoutDay {
             day,
             zone,
             control,
+            may_move_money: false,
             in_doubt,
             run,
         };
         let mut accounts_unanswered = false;
         for of in &due {
-            if silence.of_the_ledger >= self.payouts.unanswered_confirmations {
+            if so_far.silence.of_the_ledger >= self.payouts.unanswered_confirmations {
                 warn!(
                     "The ledger did not answer about the batches of the day for {:?} in this run, so the merchants that are left wait for the next run",
-                    silence.of_the_ledger
+                    so_far.silence.of_the_ledger
                 );
                 return Ok(SettlementRun::PayoutsLeftToALaterRun);
             }
             let started = Instant::now();
-            match self.pay_the_merchant(of, &today, silence).await? {
+            match self.pay_the_merchant(of, &mut today, so_far).await? {
                 Went::On => {}
-                Went::WithoutTheLedger => silence.of_the_ledger += started.elapsed(),
+                Went::WithoutTheLedger => so_far.silence.of_the_ledger += started.elapsed(),
                 Went::WithoutTheAccount => accounts_unanswered = true,
-                Went::Stopped => return Ok(SettlementRun::Stopped),
+                Went::Ends(run) => return Ok(run),
             }
         }
         Ok(if accounts_unanswered {
@@ -283,20 +314,37 @@ where
         })
     }
 
-    async fn what_the_books_hold(&self) -> Result<Option<SettlementRun>, StoreFailed> {
-        match self.ledger_reconciles().await? {
-            Some(true) => {}
-            Some(false) => return Ok(Some(SettlementRun::LedgerNotReconciled)),
-            None => {
-                warn!("Settlement pays nothing out in this run, because {RECONCILIATION_UNREAD}");
-                return Ok(Some(SettlementRun::LedgerUnread));
+    async fn before_the_money_of(
+        &self,
+        of: &MerchantDue,
+        today: &mut PayoutDay<'_, impl HeldRun + Sync>,
+        so_far: &mut SoFar,
+    ) -> Result<Option<Went>, StoreFailed> {
+        if !today.may_move_money {
+            if let Err(no_proof) = self.read_the_ledger_once(&mut so_far.reading).await? {
+                return Ok(Some(Went::Ends(no_proof.ends_the_run_as())));
             }
+            let Some(control) = self.control_now().await? else {
+                return Ok(Some(Went::Ends(SettlementRun::ControlUnread)));
+            };
+            if let Some(by) = NewPayoutsHeldBy::of(Some(&control), OffsetDateTime::now_utc()) {
+                warn!(
+                    held_by = by.as_str(),
+                    "This run pays nothing more out, because the payout control that money-service answered after the reading holds every payout, for {}",
+                    by.as_str()
+                );
+                return Ok(Some(Went::Ends(match by {
+                    NewPayoutsHeldBy::Block => SettlementRun::PayoutsStopped,
+                    NewPayoutsHeldBy::ControlNotRead => SettlementRun::ControlUnread,
+                    NewPayoutsHeldBy::EvidenceTooOld => SettlementRun::LedgerUnread,
+                })));
+            }
+            today.control = control;
+            today.may_move_money = true;
         }
-        if self.reconcile_merchants().await?.is_none() {
-            warn!(
-                "Settlement pays nothing out in this run, because the ledger of each merchant could not be read"
-            );
-            return Ok(Some(SettlementRun::MerchantLedgersUnread));
+        if today.control.stops(&of.merchant) {
+            self.waits(of, BLOCKED).await?;
+            return Ok(Some(Went::On));
         }
         Ok(None)
     }
@@ -321,8 +369,8 @@ where
     async fn pay_the_merchant(
         &self,
         of: &MerchantDue,
-        today: &PayoutDay<'_, impl HeldRun + Sync>,
-        silence: &mut Silence,
+        today: &mut PayoutDay<'_, impl HeldRun + Sync>,
+        so_far: &mut SoFar,
     ) -> Result<Went, StoreFailed> {
         let merchant = &of.merchant;
         if today.control.stops(merchant) || today.in_doubt.of_merchant(merchant) {
@@ -344,7 +392,7 @@ where
             };
             asked_again_to = last.id;
             if let Some(went) = self
-                .record_for_the_batch(of, &started_before, today)
+                .record_for_the_batch(of, &started_before, today, so_far)
                 .await?
             {
                 return Ok(went);
@@ -354,7 +402,7 @@ where
             self.store.stop_waiting(merchant).await?;
             return Ok(Went::On);
         };
-        let account = match self.payout_account_of(merchant, silence).await {
+        let account = match self.payout_account_of(merchant, so_far).await {
             Ok(Some(account)) => account,
             Ok(None) => {
                 self.waits(&of, ACCOUNT_NOT_REGISTERED).await?;
@@ -370,11 +418,20 @@ where
             payout_day: today.day,
             account,
         };
-        let ready = self.money.batch_readiness(&asked, &of).await;
+        let mut ready = self.money.batch_readiness(&asked, &of).await;
+        if ready.a_reading_may_release() && !so_far.reading.was_asked() {
+            if let Some(went) = self.before_the_money_of(&of, today, so_far).await? {
+                return Ok(went);
+            }
+            ready = self.money.batch_readiness(&asked, &of).await;
+        }
         if ready != BatchAnswer::Ready {
             return self
-                .answered_about_the_batch(&of, account, ready, today.run, silence)
+                .answered_about_the_batch(&of, account, ready, today.run, so_far)
                 .await;
+        }
+        if let Some(went) = self.before_the_money_of(&of, today, so_far).await? {
+            return Ok(went);
         }
         loop {
             let quoted = match self
@@ -396,7 +453,10 @@ where
                 QuotedForBatch::AnotherRunQuotes => return Ok(Went::On),
             };
             failpoint!(self, BATCH_AFTER_QUOTE);
-            if let Some(went) = self.record_for_the_batch(&of, &quoted, today).await? {
+            if let Some(went) = self
+                .record_for_the_batch(&of, &quoted, today, so_far)
+                .await?
+            {
                 return Ok(went);
             }
         }
@@ -405,12 +465,12 @@ where
             return Ok(Went::On);
         }
         if !today.run.goes_on().await? {
-            return Ok(Went::Stopped);
+            return Ok(Went::Ends(SettlementRun::Stopped));
         }
         failpoint!(self, BATCH_BEFORE_MAKE);
         let made = self.money.make_batch(&asked).await;
         failpoint!(self, BATCH_AFTER_MAKE);
-        self.answered_about_the_batch(&of, account, made, today.run, silence)
+        self.answered_about_the_batch(&of, account, made, today.run, so_far)
             .await
     }
 
@@ -418,10 +478,14 @@ where
         &self,
         of: &MerchantDue,
         payouts: &[Payment],
-        today: &PayoutDay<'_, impl HeldRun + Sync>,
+        today: &mut PayoutDay<'_, impl HeldRun + Sync>,
+        so_far: &mut SoFar,
     ) -> Result<Option<Went>, StoreFailed> {
+        if let Some(went) = self.before_the_money_of(of, today, so_far).await? {
+            return Ok(Some(went));
+        }
         if !today.run.goes_on().await? {
-            return Ok(Some(Went::Stopped));
+            return Ok(Some(Went::Ends(SettlementRun::Stopped)));
         }
         failpoint!(self, SETTLEMENT_BEFORE_PERMIT_TO_RECORD);
         let Some(permits) = self.store.permits_to_record(payouts).await? else {
@@ -502,9 +566,9 @@ where
     async fn payout_account_of(
         &self,
         merchant: &MembershipId,
-        silence: &mut Silence,
+        so_far: &mut SoFar,
     ) -> Result<Option<PayoutAccountId>, BankNotAnswered> {
-        if silence.of_the_accounts >= self.payouts.account_lookups {
+        if so_far.silence.of_the_accounts >= self.payouts.account_lookups {
             return Err(BankNotAnswered);
         }
         let started = Instant::now();
@@ -516,7 +580,7 @@ where
                 merchant.as_str()
             ),
             Ok(Some(_)) => {}
-            Err(BankNotAnswered) => silence.of_the_accounts += started.elapsed(),
+            Err(BankNotAnswered) => so_far.silence.of_the_accounts += started.elapsed(),
         }
         account
     }
@@ -527,7 +591,7 @@ where
         asked_for: PayoutAccountId,
         answer: BatchAnswer,
         run: &(impl HeldRun + Sync),
-        silence: &mut Silence,
+        so_far: &mut SoFar,
     ) -> Result<Went, StoreFailed> {
         match answer {
             BatchAnswer::Batch(told) => {
@@ -551,9 +615,15 @@ where
                     stage: BatchStage::Linking { after: None },
                     may_be_sent: true,
                 };
-                self.follow_a_batch(&followed, &mut false, run, silence)
+                self.follow_a_batch(&followed, &mut false, run, so_far)
                     .await
-                    .map(|goes_on| if goes_on { Went::On } else { Went::Stopped })
+                    .map(|goes_on| {
+                        if goes_on {
+                            Went::On
+                        } else {
+                            Went::Ends(SettlementRun::Stopped)
+                        }
+                    })
             }
             BatchAnswer::Ready | BatchAnswer::NothingToSend => {
                 self.store.stop_waiting(&of.merchant).await?;
@@ -593,7 +663,7 @@ where
         &self,
         in_doubt: &PayoutsInDoubt,
         run: &(impl HeldRun + Sync),
-        silence: &mut Silence,
+        so_far: &mut SoFar,
     ) -> Result<bool, StoreFailed> {
         if !self.store.any_batch().await? {
             return Ok(true);
@@ -607,15 +677,15 @@ where
             if !run.goes_on().await? {
                 return Ok(false);
             }
-            if self.silent_for_too_long(silence) {
+            if self.silent_for_too_long(&so_far.silence) {
                 warn!(
                     "The batches that are still open are left to the next run, because the ledger did not answer for {:?} and the bank for {:?} in this one",
-                    silence.of_the_ledger, silence.of_the_bank
+                    so_far.silence.of_the_ledger, so_far.silence.of_the_bank
                 );
                 break;
             }
             if !self
-                .follow_a_batch(&followed, &mut held_for_every_merchant, run, silence)
+                .follow_a_batch(&followed, &mut held_for_every_merchant, run, so_far)
                 .await?
             {
                 return Ok(false);
@@ -629,7 +699,7 @@ where
         followed: &BatchFollowed,
         held_for_every_merchant: &mut bool,
         run: &(impl HeldRun + Sync),
-        silence: &mut Silence,
+        so_far: &mut SoFar,
     ) -> Result<bool, StoreFailed> {
         let started = Instant::now();
         let batch = &followed.batch;
@@ -640,17 +710,12 @@ where
         let answered = match ended_early {
             Some(answered) => answered,
             None => {
-                self.read_the_batch_until_it_settled(
-                    followed,
-                    held_for_every_merchant,
-                    run,
-                    silence,
-                )
-                .await?
+                self.read_the_batch_until_it_settled(followed, held_for_every_merchant, run, so_far)
+                    .await?
             }
         };
         if answered == Followed::NotAnswered {
-            silence.of_the_ledger += started.elapsed();
+            so_far.silence.of_the_ledger += started.elapsed();
         }
         Ok(answered != Followed::Stopped)
     }
@@ -748,10 +813,10 @@ where
         followed: &BatchFollowed,
         held_for_every_merchant: &mut bool,
         run: &(impl HeldRun + Sync),
-        silence: &mut Silence,
+        so_far: &mut SoFar,
     ) -> Result<Followed, StoreFailed> {
         let mut answered = self
-            .read_the_batch(followed, held_for_every_merchant, silence)
+            .read_the_batch(followed, held_for_every_merchant, so_far)
             .await?;
         let settling = BatchFollowed {
             stage: BatchStage::Settling,
@@ -762,7 +827,7 @@ where
                 return Ok(Followed::Stopped);
             }
             answered = self
-                .read_the_batch(&settling, held_for_every_merchant, silence)
+                .read_the_batch(&settling, held_for_every_merchant, so_far)
                 .await?;
         }
         Ok(answered)
@@ -772,13 +837,14 @@ where
         &self,
         followed: &BatchFollowed,
         held_for_every_merchant: &mut bool,
-        silence: &mut Silence,
+        so_far: &mut SoFar,
     ) -> Result<Followed, StoreFailed> {
         let batch = &followed.batch;
         let Some(page) = self.money.batch(batch.batch_id, None, 1).await else {
             return Ok(Followed::NotAnswered);
         };
         let may_settle = page.told.payments_may_settle();
+        let may_be_sent = followed.may_be_sent && page.told.held_for.is_none();
         let BatchTold {
             batch: told,
             outcome,
@@ -803,13 +869,9 @@ where
                 self.disagrees(batch, "as open, although it moved before");
             }
             None => {
-                let started = Instant::now();
-                if silence.of_the_bank < self.payouts.unanswered_inquiries
-                    && !self
-                        .ask_the_bank_for(followed, held_for_every_merchant)
-                        .await?
-                {
-                    silence.of_the_bank += started.elapsed();
+                if so_far.silence.of_the_bank < self.payouts.unanswered_inquiries {
+                    self.ask_the_bank_for(batch, may_be_sent, held_for_every_merchant, so_far)
+                        .await?;
                 }
             }
             Some(BatchOutcome::Moved {
@@ -835,32 +897,68 @@ where
 
     async fn ask_the_bank_for(
         &self,
-        followed: &BatchFollowed,
+        batch: &PayoutBatch,
+        may_be_sent: bool,
         held_for_every_merchant: &mut bool,
-    ) -> Result<bool, StoreFailed> {
-        let batch = &followed.batch;
-        if followed.may_be_sent && !*held_for_every_merchant {
-            match self.control_or_what_holds_the_send(&batch.merchant).await? {
-                Ok(control) => {
-                    failpoint!(self, BATCH_BEFORE_SEND);
-                    let answered = self.bank.prepare_batch(batch, &control).await;
-                    failpoint!(self, BATCH_AFTER_SEND);
-                    return Ok(answered);
-                }
+        so_far: &mut SoFar,
+    ) -> Result<(), StoreFailed> {
+        let mut control = None;
+        if may_be_sent && !*held_for_every_merchant {
+            match self
+                .control_read_after_the_ledger(&batch.merchant, so_far)
+                .await?
+            {
+                Ok(read) => control = Some(read),
                 Err(held) => {
                     *held_for_every_merchant = held.for_every_merchant;
                     warn!(
                         batch_id = %batch.batch_id,
                         merchant_id = batch.merchant.as_str(),
-                        held_by = held.by.as_str(),
-                        "Batch {} is not sent to the bank now, because the payout control of money-service holds it, for {}, so the bank is only asked about it",
+                        held_by = held.by,
+                        "Batch {} is not sent to the bank now, because the payout control or the reading of the ledger holds it, for {}, so the bank is only asked about it",
                         batch.batch_id,
-                        held.by.as_str()
+                        held.by
                     );
                 }
             }
         }
-        Ok(self.bank.inquire_batch(batch.batch_id).await)
+        let started = Instant::now();
+        let answered = match control {
+            Some(control) => {
+                failpoint!(self, BATCH_BEFORE_SEND);
+                let answered = self.bank.prepare_batch(batch, &control).await;
+                failpoint!(self, BATCH_AFTER_SEND);
+                answered
+            }
+            None => self.bank.inquire_batch(batch.batch_id).await,
+        };
+        if !answered {
+            so_far.silence.of_the_bank += started.elapsed();
+        }
+        Ok(())
+    }
+
+    async fn control_read_after_the_ledger(
+        &self,
+        merchant: &MembershipId,
+        so_far: &mut SoFar,
+    ) -> Result<Result<MoneyControl, KeptBack>, StoreFailed> {
+        if !so_far.reading.was_asked()
+            && let Err(held) = self.control_or_what_holds_the_send(merchant).await?
+            && !held.by.a_reading_may_release()
+        {
+            return Ok(Err(held.into()));
+        }
+        match self.read_the_ledger_once(&mut so_far.reading).await? {
+            Ok(()) => Ok(self
+                .control_or_what_holds_the_send(merchant)
+                .await?
+                .map_err(KeptBack::from)),
+            Err(no_proof) => Ok(Err(KeptBack {
+                by: no_proof.ends_the_run_as().as_str(),
+                for_every_merchant: true,
+            })),
+        }
     }
 
     async fn conclude(

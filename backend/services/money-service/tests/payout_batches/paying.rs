@@ -212,7 +212,10 @@ pub(super) async fn shows_between_two_reconciliations(batches: &Batches, day: Da
         if !runs {
             batches.clock.shows(day, at).await;
             none_starts.commit().await.unwrap();
-            let (status, read) = batches.money.get("/ledger/reconciliation").await;
+            let (status, read) = batches
+                .money
+                .get("/ledger/reconciliation?freshness=strict")
+                .await;
             assert_eq!(status, StatusCode::OK, "{read}");
             return;
         }

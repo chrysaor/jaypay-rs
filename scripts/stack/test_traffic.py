@@ -430,9 +430,11 @@ class BatchWaitReadTest(unittest.TestCase):
         traffic.sent_again = 0
         traffic.http = types.SimpleNamespace(throttled=0)
         traffic.listed = lambda path: {"mismatches": []}
-        traffic.internal = lambda path: (200, LEDGER)
+        asked = []
+        traffic.internal = lambda path: (asked.append(path), (200, LEDGER))[1]
         traffic.as_staff = lambda method, path, body=None: (200, [])
         self.assertEqual(traffic.check()["leftovers"]["heldForABatch"], {"PAYOUT_DAY_NOT_COME": 1})
+        self.assertEqual(asked, ["/ledger/reconciliation?freshness=strict"])
 
 
 class ReportFileTest(unittest.TestCase):

@@ -185,7 +185,11 @@ impl Granted {
     }
 
     pub(super) async fn balances(&self) {
-        let (status, ledger) = self.batches.money.get("/ledger/reconciliation").await;
+        let (status, ledger) = self
+            .batches
+            .money
+            .get("/ledger/reconciliation?freshness=strict")
+            .await;
         assert_eq!(status, StatusCode::OK);
         assert_eq!(ledger["result"], "PASS", "{ledger}");
     }
