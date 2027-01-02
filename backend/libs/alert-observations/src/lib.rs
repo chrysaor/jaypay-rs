@@ -1,3 +1,6 @@
+mod collection;
+pub use collection::{Collector, Coverage, Reply};
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum State {
     Clear,
