@@ -1,3 +1,4 @@
+import { request } from '@jaypay/api/client'
 import { fakeRoutes, fakeServer, heldReply, type ReceivedRequest, type Reply } from '@jaypay/api/testing'
 import { screen, waitFor, within } from '@testing-library/react'
 import { describe, expect, test, vi } from 'vitest'
@@ -341,6 +342,35 @@ describe('the end of a session', () => {
     expect(await screen.findByRole('row', { name: /Hong Gildong/ })).toBeInTheDocument()
     expect(screen.getByRole('navigation', { name: 'Admin menu' })).toBeInTheDocument()
     expect(tokenRequests(requests).map((r) => formOf(r.body).grant_type)).toEqual(['authorization_code', 'refresh_token'])
+  })
+
+  test('two refusals after the first refresh share one renewal with the rotated refresh token', async () => {
+    const signIn = signedInAs()[tokenRoute]
+    const next = tokenReply(['operator', 'offline_access', 'uma_authorization', 'profile'])
+    const requests = fakeServer((received) => {
+      const route = `${received.method} ${received.url}`
+      if (route === tokenRoute) {
+        const form = formOf(received.body)
+        if (form.grant_type === 'authorization_code') return signIn
+        return form.refresh_token === signIn.body.refresh_token ? refreshed : next
+      }
+      if (route === listRoute) return received.authorization === `Bearer ${staffToken}` ? refused : listed
+      if (route === memberRoute) return received.authorization === `Bearer ${next.body.access_token}` ? { body: member } : refused
+      return { status: 404 }
+    })
+    renderApp('/members')
+    await screen.findByRole('row', { name: /Hong Gildong/ })
+
+    const read = () => request('membership', '/memberships/1')
+    const results = await Promise.allSettled([read(), read()])
+
+    expect(tokenRequests(requests).map((r) => formOf(r.body).refresh_token)).toEqual([
+      undefined,
+      signIn.body.refresh_token,
+      refreshed.body.refresh_token,
+    ])
+    expect(results.map((r) => r.status)).toEqual(['fulfilled', 'fulfilled'])
+    expect(screen.getByRole('navigation', { name: 'Admin menu' })).toBeInTheDocument()
   })
 
   test('a refresh that answers after the staff member signed out does not open the session again', async () => {

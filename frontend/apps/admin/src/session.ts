@@ -69,6 +69,7 @@ function renew(queryClient: QueryClient, tokens: Tokens) {
 export function useSession() {
   return useQuery<SessionState>({
     queryKey: sessionKey,
+    structuralSharing: false,
     queryFn: () => ({ status: 'signed-out', notice: null }),
     initialData: { status: 'signed-out', notice: null },
     staleTime: Infinity,
