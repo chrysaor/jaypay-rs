@@ -18,10 +18,10 @@ The Payout stop page lists every open block, of every merchant and of one mercha
 | --- | --- | --- |
 | `STAFF` | A settlement manager, for every merchant or for one | A settlement manager, on the page |
 | `LEDGER` | A reconciliation of the ledger that found a mismatch, for every merchant | A reconciliation of the ledger that passes, which a settlement manager asks for on the page |
-| `EVIDENCE_GAP` | A scheduled reconciliation of the ledger that did not complete, for every merchant | The next reconciliation that completes. No person lifts it |
+| `EVIDENCE_GAP` | A scheduled reconciliation of the ledger that did not complete, opened by an instance of 0.23.0 only, for every merchant | The next reconciliation that completes. No person lifts it |
 | `PAYMENT_CHECK` | A run that pays the merchants and read an open finding about a payout of the [check of the payments](payments-against-the-ledger.md#a-payout-differs), for the merchants the finding names, or for every merchant when it names none | The next run after no such finding is open. No person lifts it |
 
-Blocks of different causes are open side by side, and lifting one leaves the others. New payouts start for a merchant only when no block of every merchant and no block of that merchant is open, no scheduled reconciliation is past its deadline and the last completed read of the ledger is not older than it may be. The last two are no block and are not lifted: the page names them as `RUN_PAST_ITS_DEADLINE` and `EVIDENCE_TOO_OLD`, and they end when a reconciliation completes.
+Blocks of different causes are open side by side, and lifting one leaves the others. New payouts start for a merchant only when no block of every merchant and no block of that merchant is open and the last completed read of the ledger is not older than it may be. The last is no block and is not lifted: the page names it as `EVIDENCE_TOO_OLD`, and it ends when a reconciliation completes, which the next run that pays the merchants asks for.
 
 A payment of a merchant that a block holds waits as `MERCHANT_PAYOUTS_STOPPED` on the Unpaid payments page and in `jaypay_settlement_unpaid_payments`. payment-service shows that reason from the blocks it kept at its last read of the control, in `payout_block_read`, so the reason follows a stop or a lift by up to one run of `pay-merchants-by-batch`. That copy only names the reason: what decides is the control of money-service.
 
@@ -45,7 +45,7 @@ A payment of a merchant that a block holds waits as `MERCHANT_PAYOUTS_STOPPED` o
 
 ### An evidence gap
 
-No button lifts it. Follow [the reconciliation of the ledger](ledger-reconciliation.md) until a scheduled run completes, which closes the gap whatever it finds, and opens the block of the ledger instead when it finds a mismatch. `PayoutEvidenceGapOpen` fires once a gap is older than 5 minutes.
+0.24.0 opens none: a reconciliation that did not complete closes nothing. One that an instance of 0.23.0 opened stays until it is closed. No button lifts it. Follow [the reconciliation of the ledger](ledger-reconciliation.md) until a run completes, which closes the gap whatever it finds, and opens the block of the ledger instead when it finds a mismatch. `PayoutEvidenceGapOpen` fires once a gap is older than 5 minutes.
 
 ### A difference of a payout
 

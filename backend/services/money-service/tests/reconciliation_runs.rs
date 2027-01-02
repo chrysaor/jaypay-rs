@@ -15,8 +15,8 @@ use money_service::{
         web::{payout_ledger_lift_routes, reconciliation_routes},
     },
     application::{
-        Asked, AskedReads, Caller, Claim, Ended, Freshness, Pace, PayoutRounds, Read, ReadRefused,
-        ReconciliationBooks, ReconciliationTiming, SlotRun, Unread,
+        Asked, AskedReads, Caller, Claim, Ended, Freshness, Pace, Read, ReadRefused,
+        ReconciliationBooks, ReconciliationTiming, Unread,
     },
     domain::{
         ControlResult, LiftOf, PayoutBlockedBy, PayoutGate, RECONCILIATION_ALGORITHM, RunOutcome,
@@ -292,16 +292,16 @@ async fn two_instances_keep_one_run_for_a_slot() {
 
     let (one, other) = tokio::join!(first.run_slot(), second.run_slot());
     let mut ran = [one.unwrap(), other.unwrap()];
-    ran.sort_by_key(|run| matches!(run, SlotRun::NoDecision));
+    ran.sort_by_key(Option::is_none);
 
     assert_eq!(
         ran,
         [
-            SlotRun::Ended(Ended::Kept(
+            Some(Ended::Kept(
                 RunOutcome::Completed,
                 ControlResult::NotApplicable
             )),
-            SlotRun::NoDecision,
+            None,
         ]
     );
     assert_eq!(
@@ -321,11 +321,19 @@ async fn readers_at_once_share_one_read_and_use_at_most_two_connections() {
     let readers: Vec<_> = (0..10)
         .map(|_| tokio::spawn(get(address, "/ledger/reconciliation")))
         .collect();
+    let waiting_until = Instant::now() + Duration::from_secs(3);
+    while bare
+        .scalar("SELECT count(*) FROM ledger_reconciliation_run WHERE reason = 'ON_DEMAND'")
+        .await
+        == 0
+        && Instant::now() < waiting_until
+    {
+        sleep(Duration::from_millis(20)).await;
+    }
     let slot = tokio::spawn({
         let reconciliations = reconciliations.clone();
         async move { reconciliations.run_slot().await }
     });
-    let waiting_until = Instant::now() + Duration::from_secs(3);
     let mut most = 0;
     while most < 2 && Instant::now() < waiting_until {
         sleep(Duration::from_millis(20)).await;
@@ -403,7 +411,7 @@ async fn an_instance_that_dies_after_its_claim_leaves_a_run_the_sweep_abandons()
 
     assert!(died.unwrap_err().is_panic());
     assert_eq!(running, 1);
-    assert_eq!(ran, SlotRun::NoDecision);
+    assert_eq!(ran, None);
     assert_eq!(
         bare.run(run_id).await,
         ("ABANDONED".to_owned(), Some("INCOMPLETE".to_owned()))
@@ -448,7 +456,7 @@ async fn a_result_that_comes_after_its_run_was_abandoned_is_not_kept() {
     let late = bare.instance("late", timing(Duration::from_secs(5)));
     let claim = late
         .store()
-        .claim_round_or_monitor(None, AN_HOUR, Duration::from_secs(5))
+        .claim_slot(AN_HOUR, Duration::from_secs(5))
         .await
         .unwrap()
         .unwrap();
@@ -476,7 +484,7 @@ async fn a_result_that_comes_after_its_deadline_is_kept_as_timed_out() {
     let late = bare.instance("late", timing(Duration::from_secs(5)));
     let claim = late
         .store()
-        .claim_round_or_monitor(None, AN_HOUR, Duration::from_secs(5))
+        .claim_slot(AN_HOUR, Duration::from_secs(5))
         .await
         .unwrap()
         .unwrap();
@@ -1291,7 +1299,28 @@ impl Bare {
     async fn revision(&self) -> i64 {
         self.scalar("SELECT revision FROM payout_control").await
     }
+
+    async fn a_gap_left_by_0_23_0(&self, run_id: i64) {
+        sqlx::query(A_GAP_OPENED_AS_0_23_0_DID)
+            .bind(run_id)
+            .execute(self.postgres.owner().await.pool())
+            .await
+            .unwrap();
+    }
 }
+
+const A_GAP_OPENED_AS_0_23_0_DID: &str = "\
+WITH control AS ( \
+  UPDATE payout_control SET revision = revision + 1, changed_at = now() RETURNING incarnation, revision \
+), block AS ( \
+  INSERT INTO payout_block (scope, cause, opened_incarnation, opened_at, opened_revision, \
+    last_observed_incarnation, last_observed_revision) \
+  SELECT 'GLOBAL', 'EVIDENCE_GAP', incarnation, clock_timestamp(), revision, incarnation, revision \
+  FROM control RETURNING block_id \
+) \
+INSERT INTO payout_block_event (block_id, kind, incarnation, revision, run_id, occurred_at) \
+SELECT block.block_id, 'OPENED', control.incarnation, control.revision, $1, clock_timestamp() \
+FROM block, control";
 
 fn unread() -> Unread {
     Unread::Failed("The ledger was not read".to_owned())
@@ -1304,7 +1333,7 @@ async fn a_mismatch_opens_the_block_of_the_ledger_and_the_next_one_is_an_observa
     let store = instance.store();
 
     let first = store
-        .claim_round_or_monitor(None, AN_HOUR, Duration::from_secs(5))
+        .claim_slot(AN_HOUR, Duration::from_secs(5))
         .await
         .unwrap()
         .unwrap();
@@ -1353,7 +1382,7 @@ async fn a_clean_run_changes_nothing_of_the_control() {
 
     assert_eq!(
         instance.run_slot().await.unwrap(),
-        SlotRun::Ended(Ended::Kept(
+        Some(Ended::Kept(
             RunOutcome::Completed,
             ControlResult::NotApplicable
         ))
@@ -1364,7 +1393,7 @@ async fn a_clean_run_changes_nothing_of_the_control() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_scheduled_run_that_is_not_read_opens_an_evidence_gap_and_a_run_asked_for_does_not() {
+async fn a_run_that_is_not_read_opens_no_block_whether_it_was_scheduled_or_asked_for() {
     let bare = Bare::start().await;
     let instance = bare.instance("failing", timing(Duration::from_secs(5)));
     let store = instance.store();
@@ -1375,7 +1404,7 @@ async fn a_scheduled_run_that_is_not_read_opens_an_evidence_gap_and_a_run_asked_
     assert_eq!(bare.revision().await, AT_ITS_BIRTH);
 
     let scheduled = store
-        .claim_round_or_monitor(None, AN_HOUR, Duration::from_secs(5))
+        .claim_slot(AN_HOUR, Duration::from_secs(5))
         .await
         .unwrap()
         .unwrap();
@@ -1383,16 +1412,10 @@ async fn a_scheduled_run_that_is_not_read_opens_an_evidence_gap_and_a_run_asked_
     let again = store.not_read(&scheduled, &unread()).await.unwrap();
 
     assert_eq!(again, Ended::Fenced);
-    assert_eq!(bare.open_blocks().await, ["EVIDENCE_GAP"]);
-    assert_eq!(
-        bare.block_events().await,
-        [(
-            "EVIDENCE_GAP".to_owned(),
-            "OPENED".to_owned(),
-            scheduled.run_id,
-            AT_ITS_BIRTH + 1
-        )]
-    );
+    assert_eq!(bare.run(scheduled.run_id).await.0, "FAILED");
+    assert_eq!(bare.open_blocks().await, [] as [String; 0]);
+    assert_eq!(bare.block_events().await, []);
+    assert_eq!(bare.revision().await, AT_ITS_BIRTH);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1403,11 +1426,12 @@ async fn a_complete_read_taken_after_an_evidence_gap_closes_it_and_one_taken_bef
     let before = store.start(Duration::from_secs(5)).await.unwrap();
     let read_before = store.read(&before).await.unwrap();
     let scheduled = store
-        .claim_round_or_monitor(None, AN_HOUR, Duration::from_secs(5))
+        .claim_slot(AN_HOUR, Duration::from_secs(5))
         .await
         .unwrap()
         .unwrap();
     store.not_read(&scheduled, &unread()).await.unwrap();
+    bare.a_gap_left_by_0_23_0(scheduled.run_id).await;
 
     store.finish(&before, &read_before).await.unwrap();
     assert_eq!(bare.open_blocks().await, ["EVIDENCE_GAP"]);
@@ -1439,11 +1463,12 @@ async fn a_mismatch_closes_an_evidence_gap_only_together_with_the_block_of_the_l
     let instance = bare.instance("finding", timing(Duration::from_secs(5)));
     let store = instance.store();
     let scheduled = store
-        .claim_round_or_monitor(None, AN_HOUR, Duration::from_secs(5))
+        .claim_slot(AN_HOUR, Duration::from_secs(5))
         .await
         .unwrap()
         .unwrap();
     store.not_read(&scheduled, &unread()).await.unwrap();
+    bare.a_gap_left_by_0_23_0(scheduled.run_id).await;
 
     let asked = store.start(Duration::from_secs(5)).await.unwrap();
     let read = store.read(&asked).await.unwrap();
@@ -1504,11 +1529,12 @@ async fn a_run_of_another_incarnation_opens_the_block_of_the_ledger_and_closes_n
     let instance = bare.instance("restored", timing(Duration::from_secs(5)));
     let store = instance.store();
     let scheduled = store
-        .claim_round_or_monitor(None, AN_HOUR, Duration::from_secs(5))
+        .claim_slot(AN_HOUR, Duration::from_secs(5))
         .await
         .unwrap()
         .unwrap();
     store.not_read(&scheduled, &unread()).await.unwrap();
+    bare.a_gap_left_by_0_23_0(scheduled.run_id).await;
     let asked = store.start(Duration::from_secs(5)).await.unwrap();
     let read = store.read(&asked).await.unwrap();
     sqlx::query("UPDATE payout_control SET incarnation = gen_random_uuid()")
@@ -1522,12 +1548,12 @@ async fn a_run_of_another_incarnation_opens_the_block_of_the_ledger_and_closes_n
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_run_the_sweep_abandons_opens_an_evidence_gap_and_its_late_mismatch_adds_nothing() {
+async fn a_run_the_sweep_abandons_opens_no_block_and_its_late_mismatch_adds_nothing() {
     let bare = Bare::holding(LOPSIDED).await;
     let instance = bare.instance("late", timing(Duration::from_secs(5)));
     let store = instance.store();
     let claim = store
-        .claim_round_or_monitor(None, AN_HOUR, Duration::from_secs(5))
+        .claim_slot(AN_HOUR, Duration::from_secs(5))
         .await
         .unwrap()
         .unwrap();
@@ -1540,17 +1566,10 @@ async fn a_run_the_sweep_abandons_opens_an_evidence_gap_and_its_late_mismatch_ad
 
     assert_eq!(ended, Ended::Fenced);
     assert_eq!(swept_again, 0);
-    assert_eq!(bare.open_blocks().await, ["EVIDENCE_GAP"]);
-    assert_eq!(
-        bare.block_events().await,
-        [(
-            "EVIDENCE_GAP".to_owned(),
-            "OPENED".to_owned(),
-            claim.run_id,
-            AT_ITS_BIRTH + 1
-        )]
-    );
-    assert_eq!(bare.revision().await, AT_ITS_BIRTH + 1);
+    assert_eq!(bare.run(claim.run_id).await.0, "ABANDONED");
+    assert_eq!(bare.open_blocks().await, [] as [String; 0]);
+    assert_eq!(bare.block_events().await, []);
+    assert_eq!(bare.revision().await, AT_ITS_BIRTH);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1653,7 +1672,8 @@ async fn the_gate_of_a_payout_is_open_only_while_a_complete_read_of_this_incarna
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn the_gate_of_a_payout_is_closed_by_a_scheduled_run_past_its_deadline_that_nobody_ended() {
+async fn the_gate_of_a_payout_stays_open_beside_a_scheduled_run_past_its_deadline_that_nobody_ended()
+ {
     let bare = Bare::start().await;
     bare.enforce(60).await;
     bare.completed().await;
@@ -1668,17 +1688,15 @@ async fn the_gate_of_a_payout_is_closed_by_a_scheduled_run_past_its_deadline_tha
 
     let scheduled = instance
         .store()
-        .claim_round_or_monitor(None, AN_HOUR, Duration::from_secs(5))
+        .claim_slot(AN_HOUR, Duration::from_secs(5))
         .await
         .unwrap()
         .unwrap();
     assert_eq!(bare.gate().await, PayoutGate::Open);
     bare.overdue(scheduled.run_id).await;
 
-    assert_eq!(
-        bare.gate().await,
-        PayoutGate::Blocked(PayoutBlockedBy::RunPastItsDeadline)
-    );
+    assert_eq!(bare.run(scheduled.run_id).await.0, "RUNNING");
+    assert_eq!(bare.gate().await, PayoutGate::Open);
     assert_eq!(bare.open_blocks().await, [] as [String; 0]);
 }
 
@@ -1691,7 +1709,7 @@ async fn the_gate_of_a_payout_is_closed_by_an_open_block_of_a_run_and_opens_when
     let instance = bare.instance("failing", timing(Duration::from_secs(5)));
     let scheduled = instance
         .store()
-        .claim_round_or_monitor(None, AN_HOUR, Duration::from_secs(5))
+        .claim_slot(AN_HOUR, Duration::from_secs(5))
         .await
         .unwrap()
         .unwrap();
@@ -1700,6 +1718,7 @@ async fn the_gate_of_a_payout_is_closed_by_an_open_block_of_a_run_and_opens_when
         .not_read(&scheduled, &unread())
         .await
         .unwrap();
+    bare.a_gap_left_by_0_23_0(scheduled.run_id).await;
     assert_eq!(
         bare.gate().await,
         PayoutGate::Blocked(PayoutBlockedBy::Block)
@@ -1909,11 +1928,12 @@ async fn a_lift_by_reconciliation_closes_only_the_block_it_names_and_leaves_an_e
     let (lifting, block) = Lifting::with_a_mismatch_found().await;
     let store = lifting.instance.store();
     let scheduled = store
-        .claim_round_or_monitor(None, AN_HOUR, Duration::from_secs(5))
+        .claim_slot(AN_HOUR, Duration::from_secs(5))
         .await
         .unwrap()
         .unwrap();
     store.not_read(&scheduled, &unread()).await.unwrap();
+    lifting.bare.a_gap_left_by_0_23_0(scheduled.run_id).await;
     lifting.sql(BALANCED_AGAIN).await;
 
     let (status, lifted) = lifting.lift(block, "lift-1").await;
@@ -1986,11 +2006,12 @@ async fn a_run_of_an_algorithm_the_control_does_not_accept_neither_lifts_nor_clo
     let (lifting, block) = Lifting::with_a_mismatch_found().await;
     let store = lifting.instance.store();
     let scheduled = store
-        .claim_round_or_monitor(None, AN_HOUR, Duration::from_secs(5))
+        .claim_slot(AN_HOUR, Duration::from_secs(5))
         .await
         .unwrap()
         .unwrap();
     store.not_read(&scheduled, &unread()).await.unwrap();
+    lifting.bare.a_gap_left_by_0_23_0(scheduled.run_id).await;
     lifting.sql(BALANCED_AGAIN).await;
     lifting
         .sql("UPDATE payout_control SET algorithm_version = algorithm_version + 1")
@@ -2029,11 +2050,12 @@ async fn a_lift_by_reconciliation_is_refused_for_a_block_that_is_not_of_the_ledg
     let lifting = Lifting::of(Bare::start().await).await;
     let store = lifting.instance.store();
     let scheduled = store
-        .claim_round_or_monitor(None, AN_HOUR, Duration::from_secs(5))
+        .claim_slot(AN_HOUR, Duration::from_secs(5))
         .await
         .unwrap()
         .unwrap();
     store.not_read(&scheduled, &unread()).await.unwrap();
+    lifting.bare.a_gap_left_by_0_23_0(scheduled.run_id).await;
     let gap = lifting.block_of("EVIDENCE_GAP").await;
     let runs = lifting.runs().await;
 
@@ -2228,11 +2250,12 @@ async fn a_complete_read_of_an_empty_ledger_closes_an_evidence_gap() {
     let instance = bare.instance("empty", timing(Duration::from_secs(5)));
     let store = instance.store();
     let scheduled = store
-        .claim_round_or_monitor(None, AN_HOUR, Duration::from_secs(5))
+        .claim_slot(AN_HOUR, Duration::from_secs(5))
         .await
         .unwrap()
         .unwrap();
     store.not_read(&scheduled, &unread()).await.unwrap();
+    bare.a_gap_left_by_0_23_0(scheduled.run_id).await;
     assert_eq!(bare.open_blocks().await, ["EVIDENCE_GAP"]);
 
     let asked = store.start(Duration::from_secs(5)).await.unwrap();
@@ -2247,8 +2270,7 @@ async fn a_complete_read_of_an_empty_ledger_closes_an_evidence_gap() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn while_the_row_of_the_control_is_missing_a_run_asked_for_still_ends_no_slot_is_claimed_and_no_block_is_written()
- {
+async fn while_the_row_of_the_control_is_missing_a_run_still_ends_and_no_block_is_written() {
     let bare = Bare::holding(LOPSIDED).await;
     sqlx::raw_sql("DELETE FROM payout_control")
         .execute(bare.postgres.owner().await.pool())
@@ -2261,9 +2283,12 @@ async fn while_the_row_of_the_control_is_missing_a_run_asked_for_still_ends_no_s
     let read = store.read(&found).await.unwrap();
     let ended = store.finish(&found, &read).await.unwrap();
     let scheduled = store
-        .claim_round_or_monitor(None, AN_HOUR, Duration::from_secs(5))
+        .claim_slot(AN_HOUR, Duration::from_secs(5))
         .await
+        .unwrap()
         .unwrap();
+    let read = store.read(&scheduled).await.unwrap();
+    let scheduled = store.finish(&scheduled, &read).await.unwrap();
     let asked = store.start(Duration::from_secs(5)).await.unwrap();
     let failed = store.not_read(&asked, &unread()).await.unwrap();
     let left = store.start(Duration::from_secs(5)).await.unwrap();
@@ -2274,7 +2299,7 @@ async fn while_the_row_of_the_control_is_missing_a_run_asked_for_still_ends_no_s
         ended,
         Ended::Kept(RunOutcome::Completed, ControlResult::Mismatch)
     );
-    assert!(scheduled.is_none());
+    assert_eq!(scheduled, ended);
     assert_eq!(
         failed,
         Ended::Kept(RunOutcome::Failed, ControlResult::Incomplete)
@@ -2307,7 +2332,7 @@ async fn a_lift_asked_again_while_another_holds_the_control_is_answered_from_wha
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_sweep_that_is_not_given_the_control_marks_nothing_and_does_not_fail() {
+async fn a_sweep_does_not_wait_for_the_control() {
     let bare = Bare::holding(LOPSIDED).await;
     let instance = bare.instance("sweeping", timing(Duration::from_secs(5)));
     let store = instance.store();
@@ -2325,8 +2350,8 @@ async fn a_sweep_that_is_not_given_the_control_marks_nothing_and_does_not_fail()
     holder.close().await.unwrap();
     let after = store.sweep(Duration::from_millis(200)).await;
 
-    assert_eq!(behind, Ok(0));
-    assert_eq!(after, Ok(1));
+    assert_eq!(behind, Ok(1));
+    assert_eq!(after, Ok(0));
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -2359,11 +2384,12 @@ async fn an_evidence_gap_of_an_earlier_incarnation_is_closed_by_a_complete_read_
     let instance = bare.instance("after-restore", timing(Duration::from_secs(5)));
     let store = instance.store();
     let scheduled = store
-        .claim_round_or_monitor(None, AN_HOUR, Duration::from_secs(5))
+        .claim_slot(AN_HOUR, Duration::from_secs(5))
         .await
         .unwrap()
         .unwrap();
     store.not_read(&scheduled, &unread()).await.unwrap();
+    bare.a_gap_left_by_0_23_0(scheduled.run_id).await;
     sqlx::query("UPDATE payout_control SET incarnation = gen_random_uuid()")
         .execute(bare.postgres.owner().await.pool())
         .await

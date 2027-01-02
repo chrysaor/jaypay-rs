@@ -25,7 +25,8 @@ use jaypay_common::{
 use money_service::{
     adapter::payout_batch::posting::BatchPosting,
     adapter::reconciliation::RECONCILIATION_POOL,
-    application::{ReconciliationTiming, SlotRun},
+    application::{Ended, ReconciliationTiming},
+    domain::{ControlResult, RunOutcome},
 };
 use time::OffsetDateTime;
 use tokio::{
@@ -338,7 +339,10 @@ impl Fleet {
                    (SELECT coalesce(sum(r.amount), 0)::bigint FROM payout_batch_reservation r \
                       JOIN payout_batch b USING (batch_id) WHERE b.closed_at IS NULL), \
                    (SELECT coalesce(sum(r.amount), 0)::bigint FROM payout_batch_reservation r \
-                      JOIN payout_usage u USING (round_id)), \
+                      JOIN payout_usage u USING (round_id)) \
+                     + (SELECT coalesce(max(run.payout_round_carried), 0)::bigint \
+                        FROM ledger_reconciliation_run run \
+                        JOIN payout_usage u ON u.round_id = run.payout_round_id), \
                    (SELECT round_amount FROM payout_usage), \
                    (SELECT unresolved_amount FROM payout_usage)",
             )
@@ -1136,8 +1140,7 @@ fn ledger_of(entries: u64, merchants: u64) -> String {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_batch_refused_while_a_reconciliation_decides_a_round_leaves_once_when_it_is_asked_again()
-{
+async fn a_batch_asked_while_reconciliations_open_rounds_leaves_once() {
     let rate: u64 = asked("PAYOUT_BATCH_ROUND_RATE", 10);
     let rounds: usize = asked("PAYOUT_BATCH_ROUNDS", 2);
     let every = Duration::from_secs(asked("PAYOUT_BATCH_ROUND_EVERY_SECONDS", 1));
@@ -1181,12 +1184,10 @@ async fn a_batch_refused_while_a_reconciliation_decides_a_round_leaves_once_when
         let asked = Instant::now();
         let (one, other) = tokio::join!(instances[0].run_slot(), instances[1].run_slot());
         let runs = [one.unwrap(), other.unwrap()];
-        let deciding = runs
-            .iter()
-            .filter(|run| matches!(run, SlotRun::Published(_)))
-            .count();
-        assert!(deciding <= 1, "{runs:?}");
-        if deciding == 1 {
+        let clean = Some(Ended::Kept(RunOutcome::Completed, ControlResult::Pass));
+        let opening = runs.iter().filter(|run| **run == clean).count();
+        assert!(opening <= 1, "{runs:?}");
+        if opening == 1 {
             published += 1;
             slots.push(asked.elapsed());
         }
@@ -1211,7 +1212,7 @@ async fn a_batch_refused_while_a_reconciliation_decides_a_round_leaves_once_when
         .collect();
     println!(
         "measured rounds: published={published} runs={} entries_counted={:?} reconciliation[{}] \
-         slot_from_claim_to_publication[{}] refused_at_first={} asked_again_at_most={} \
+         slot_from_claim_to_the_round[{}] refused_at_first={} asked_again_at_most={} \
          from_the_first_request_until_it_left[{}]",
         runs.len(),
         runs.last().and_then(|(_, _, entries)| *entries),

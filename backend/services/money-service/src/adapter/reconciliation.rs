@@ -15,14 +15,14 @@ use crate::{
         payout_control::{self, Completed},
     },
     application::{
-        Begun, Claim, Ended, Freshness, MISMATCHES_SHOWN, OnDemand, PayoutRounds, Read,
-        ReadRefused, ReconciliationBooks, RunningRun, StoreFailed, Unread,
+        Begun, Claim, Ended, Freshness, MISMATCHES_SHOWN, OnDemand, Read, ReadRefused,
+        ReconciliationBooks, RunningRun, StoreFailed, Unread,
     },
     domain::{
         AccountBalanceMismatch, AccountTotal, AccountType, BalanceDifferences, ControlResult,
         Finding, HoldsReserved, Invariant, KeptRun, LedgerRead, MERCHANT_STOP_LIMIT,
-        MerchantDifference, Mismatches, RECONCILIATION_ALGORITHM, ReservedMismatch, RunOutcome,
-        RunReason, RunScope, Scoped, UnbalancedEntry, UnknownTotal, WalletMismatch,
+        MerchantDifference, Mismatches, RECONCILIATION_ALGORITHM, ReservedMismatch, RoundSeen,
+        RunOutcome, RunReason, RunScope, Scoped, UnbalancedEntry, UnknownTotal, WalletMismatch,
     },
 };
 
@@ -34,15 +34,11 @@ pub const RECONCILIATION_POOL: u32 = 3;
 pub const RECONCILIATION_POOL_WAIT: Duration = Duration::from_secs(1);
 const RECONCILIATION_APPLICATION: &str = "money-service-reconciliation";
 
-const TO_SWEEP: &str = "\
-SELECT EXISTS (SELECT 1 FROM ledger_reconciliation_run \
-WHERE outcome = 'RUNNING' AND deadline_at + make_interval(secs => $1) < clock_timestamp())";
-
 const SWEPT: &str = "\
 UPDATE ledger_reconciliation_run SET outcome = 'ABANDONED', result = 'INCOMPLETE', \
   ended_at = greatest(clock_timestamp(), started_at), failure = 'The run did not end by its deadline' \
 WHERE outcome = 'RUNNING' AND deadline_at + make_interval(secs => $1) < clock_timestamp() \
-RETURNING run_id, reason";
+RETURNING reason";
 
 const SLOT_CLAIMED: &str = "\
 INSERT INTO ledger_reconciliation_run (reason, slot, algorithm_version, instance, outcome, started_at, deadline_at) \
@@ -156,6 +152,28 @@ SELECT \
   (SELECT count(*) FROM slots WHERE NOT EXISTS ( \
      SELECT 1 FROM ledger_reconciliation_run run WHERE run.reason = 'SCHEDULED' AND run.slot = slots.slot)) AS slots_missed, \
   (SELECT count(*) FROM ledger_reconciliation_run WHERE outcome = 'RUNNING') AS running";
+
+const ROUND_SEEN: &str = "\
+SELECT usage.round_id, usage.round_amount FROM payout_usage usage \
+JOIN payout_control control ON control.incarnation = usage.incarnation WHERE usage.currency = $1";
+
+const ROUND_OPENED: &str = "\
+UPDATE payout_usage usage SET round_id = usage.round_id + 1, round_amount = usage.round_amount - $3 \
+FROM payout_control control \
+WHERE usage.currency = $1 AND usage.round_id = $2 AND usage.round_id < 9223372036854775807 \
+  AND usage.incarnation = control.incarnation \
+  AND control.enforced_since IS NOT NULL AND control.algorithm_version = $4 \
+  AND EXISTS (SELECT 1 FROM payout_total_limit limits WHERE limits.currency = usage.currency) \
+  AND NOT EXISTS (SELECT 1 FROM payout_block \
+    WHERE scope = 'GLOBAL' AND cause = $5 AND closed_at IS NULL) \
+RETURNING usage.round_id, usage.round_amount";
+
+const ROUND_KEPT: &str = "\
+UPDATE ledger_reconciliation_run SET payout_round_id = $2, payout_round_carried = $3 WHERE run_id = $1";
+
+const HOLD_OF_0_23_0_ENDED: &str = "\
+UPDATE payout_control SET deciding_run_id = NULL, deciding_incarnation = NULL, deciding_revision = NULL \
+WHERE deciding_run_id IS NOT NULL";
 
 const SNAPSHOT_TAKEN: &str = "\
 SELECT pg_snapshot_xmin(pg_current_snapshot())::text::bigint, statement_timestamp(), \
@@ -500,287 +518,6 @@ impl PgReconciliations {
         self.failpoints = failpoints;
         self
     }
-
-    pub async fn claim_deciding_slot(
-        &self,
-        every: Duration,
-        budget: Duration,
-    ) -> Result<Option<Claim>, StoreFailed> {
-        self.start_deciding_slot(None, every, budget, false).await
-    }
-
-    pub async fn recover_deciding_slot(
-        &self,
-        previous: i64,
-        every: Duration,
-        budget: Duration,
-    ) -> Result<Option<Claim>, StoreFailed> {
-        self.start_deciding_slot(Some(previous), every, budget, false)
-            .await
-    }
-
-    async fn deciding_transaction(
-        &self,
-        started: Instant,
-        budget: Duration,
-    ) -> Result<Option<Transaction<'static, Postgres>>, StoreFailed> {
-        let mut tx = self.writes.begin().await.map_err(failed)?;
-        let wait = payout_control::WAIT_OF_A_COMMAND.min(budget);
-        let initial = wait.saturating_sub(started.elapsed());
-        if initial.is_zero() {
-            return Ok(None);
-        }
-        payout_control::wait_at_most(&mut tx, initial.max(Duration::from_millis(1)))
-            .await
-            .map_err(failed)?;
-        sqlx::query("SELECT pg_advisory_xact_lock(hashtext('payout-budget'), hashtext($1))")
-            .bind(crate::domain::CURRENCY)
-            .execute(&mut *tx)
-            .await
-            .map_err(failed)?;
-        let left = wait.saturating_sub(started.elapsed());
-        if left.is_zero()
-            || !matches!(
-                payout_control::changing(&mut tx, left)
-                    .await
-                    .map_err(failed)?,
-                payout_control::Changing::Held(_)
-            )
-        {
-            return Ok(None);
-        }
-        let registration = wait.saturating_sub(started.elapsed());
-        if registration.is_zero() {
-            return Ok(None);
-        }
-        payout_control::wait_at_most(&mut tx, registration.max(Duration::from_millis(1)))
-            .await
-            .map_err(failed)?;
-        Ok(Some(tx))
-    }
-
-    async fn start_deciding_slot(
-        &self,
-        previous: Option<i64>,
-        every: Duration,
-        budget: Duration,
-        allow_monitoring: bool,
-    ) -> Result<Option<Claim>, StoreFailed> {
-        let started = Instant::now();
-        let Some(mut tx) = self.deciding_transaction(started, budget).await? else {
-            return Ok(None);
-        };
-        let remaining = budget.saturating_sub(started.elapsed());
-        if every.is_zero() || remaining.is_zero() {
-            return Ok(None);
-        }
-        let Some(run_id) = sqlx::query_scalar::<_, i64>(SLOT_CLAIMED)
-            .bind(seconds(every))
-            .bind(RECONCILIATION_ALGORITHM)
-            .bind(&self.instance)
-            .bind(seconds(remaining))
-            .fetch_optional(&mut *tx)
-            .await
-            .map_err(failed)?
-        else {
-            return Ok(None);
-        };
-        let begins_or_succeeds = previous.is_some() || a_round_may_begin(&mut tx).await?;
-        let held = sqlx::query(
-            "UPDATE payout_control SET deciding_run_id = $1, deciding_incarnation = incarnation,
-             deciding_revision = revision + 1, revision = revision + 1, changed_at = clock_timestamp()
-             WHERE enforced_since IS NOT NULL AND algorithm_version = $2 AND $4
-               AND deciding_run_id IS NOT DISTINCT FROM $3
-               AND ($3::bigint IS NULL OR (
-                 deciding_incarnation = incarnation AND EXISTS (
-                   SELECT 1 FROM ledger_reconciliation_run previous
-                   WHERE previous.run_id = $3 AND previous.reason = 'SCHEDULED'
-                     AND previous.payout_round_id IS NULL
-                     AND (previous.outcome = 'ABANDONED' OR (
-                       previous.outcome = 'COMPLETED' AND previous.result = 'PASS'
-                       AND previous.scope = 'CLEAN' AND previous.algorithm_version = $2
-                       AND previous.observed_incarnation = incarnation
-                       AND previous.started_at <= previous.read_at
-                       AND previous.read_at <= previous.ended_at
-                       AND previous.read_at <= previous.deadline_at
-                       AND previous.ended_at <= statement_timestamp()
-                       AND deciding_revision <= previous.observed_revision
-                       AND previous.observed_revision <= previous.revision_before_publication
-                       AND previous.published_revision <= revision
-                       AND (previous.deadline_at <= statement_timestamp()
-                         OR previous.read_at < statement_timestamp() - make_interval(secs => evidence_max_age_seconds)
-                         OR previous.revision_before_publication > deciding_revision
-                         OR previous.published_revision < revision)
-                     ))
-                 )))",
-        )
-        .bind(run_id)
-        .bind(RECONCILIATION_ALGORITHM)
-        .bind(previous)
-        .bind(begins_or_succeeds)
-        .execute(&mut *tx)
-        .await
-        .map_err(failed)?;
-        let decides_payout_round = held.rows_affected() == 1;
-        if !decides_payout_round {
-            if !allow_monitoring {
-                return Ok(None);
-            }
-            let monitoring = sqlx::query_scalar::<_, bool>(
-                "SELECT EXISTS (
-                   SELECT 1 FROM payout_control c
-                   WHERE c.deciding_run_id IS NOT DISTINCT FROM $1 AND (
-                       NOT $2 OR c.enforced_since IS NULL OR EXISTS (
-                           SELECT 1 FROM ledger_reconciliation_run r
-                           WHERE r.run_id = c.deciding_run_id AND r.reason = 'SCHEDULED'
-                             AND r.payout_round_id IS NULL
-                             AND (r.outcome IN ('FAILED', 'TIMED_OUT')
-                               OR (r.outcome = 'COMPLETED' AND r.result IN ('MISMATCH', 'NOT_APPLICABLE')))
-                       )
-                   )
-                 )",
-            )
-            .bind(previous)
-            .bind(begins_or_succeeds)
-            .fetch_one(&mut *tx)
-            .await
-            .map_err(failed)?;
-            if !monitoring {
-                return Ok(None);
-            }
-        }
-        if started.elapsed() >= budget {
-            return Ok(None);
-        }
-        tx.commit().await.map_err(failed)?;
-        Ok(Some(Claim {
-            run_id,
-            reason: RunReason::Scheduled,
-            started,
-            budget,
-            lift: None,
-            decides_payout_round,
-        }))
-    }
-}
-
-async fn next_round(tx: &mut PgConnection) -> Result<Option<i64>, StoreFailed> {
-    sqlx::query_scalar(
-        "SELECT round_id + 1 FROM payout_usage JOIN payout_total_limit USING (currency)
-         WHERE currency = $1 AND incarnation = (SELECT incarnation FROM payout_control)
-           AND round_id < 9223372036854775807",
-    )
-    .bind(crate::domain::CURRENCY)
-    .fetch_optional(tx)
-    .await
-    .map_err(failed)
-}
-
-async fn a_round_may_begin(tx: &mut PgConnection) -> Result<bool, StoreFailed> {
-    let stopped_by_staff = sqlx::query_scalar::<_, bool>(
-        "SELECT EXISTS (SELECT 1 FROM payout_block
-                        WHERE scope = 'GLOBAL' AND cause = $1 AND closed_at IS NULL)",
-    )
-    .bind(payout_control::STAFF)
-    .fetch_one(&mut *tx)
-    .await
-    .map_err(failed)?;
-    Ok(!stopped_by_staff && next_round(tx).await?.is_some())
-}
-
-impl PayoutRounds for PgReconciliations {
-    async fn deciding_owner(&self) -> Result<Option<i64>, StoreFailed> {
-        sqlx::query_scalar("SELECT deciding_run_id FROM payout_control")
-            .fetch_one(&self.writes)
-            .await
-            .map_err(failed)
-    }
-
-    async fn claim_round_or_monitor(
-        &self,
-        previous: Option<i64>,
-        every: Duration,
-        budget: Duration,
-    ) -> Result<Option<Claim>, StoreFailed> {
-        self.start_deciding_slot(previous, every, budget, true)
-            .await
-    }
-
-    async fn publish_deciding_round(&self, run_id: i64) -> Result<bool, StoreFailed> {
-        let Some(mut tx) = self
-            .deciding_transaction(Instant::now(), payout_control::WAIT_OF_A_COMMAND)
-            .await?
-        else {
-            return Ok(false);
-        };
-        let eligible = sqlx::query_scalar::<_, bool>(
-            "SELECT EXISTS (
-               SELECT 1 FROM payout_control c
-               JOIN ledger_reconciliation_run r ON r.run_id = c.deciding_run_id
-               WHERE r.run_id = $1 AND r.reason = 'SCHEDULED' AND r.payout_round_id IS NULL
-                 AND r.outcome = 'COMPLETED' AND r.result = 'PASS' AND r.scope = 'CLEAN'
-                 AND c.enforced_since IS NOT NULL AND c.algorithm_version = $2
-                 AND r.algorithm_version = c.algorithm_version
-                 AND c.incarnation = c.deciding_incarnation AND r.observed_incarnation = c.incarnation
-                 AND r.observed_revision = c.deciding_revision
-                 AND r.revision_before_publication = c.deciding_revision
-                 AND r.published_revision = c.revision
-                 AND (c.revision = c.deciding_revision OR (
-                   c.revision - 1 = c.deciding_revision AND EXISTS (
-                     SELECT 1 FROM payout_block_event e JOIN payout_block b USING (block_id)
-                     WHERE e.run_id = r.run_id AND e.kind = 'CLOSED' AND b.cause = 'EVIDENCE_GAP'
-                       AND e.incarnation = c.incarnation AND e.revision = c.revision)))
-                 AND r.started_at <= r.read_at AND r.read_at <= r.ended_at
-                 AND r.ended_at <= clock_timestamp() AND clock_timestamp() < r.deadline_at
-             )",
-        )
-        .bind(run_id)
-        .bind(RECONCILIATION_ALGORITHM)
-        .fetch_one(&mut *tx)
-        .await
-        .map_err(failed)?;
-        if !eligible {
-            return Ok(false);
-        }
-        let Some(round) = next_round(&mut tx).await? else {
-            return Ok(false);
-        };
-        sqlx::query("UPDATE payout_usage SET round_id = $2, round_amount = 0 WHERE currency = $1")
-            .bind(crate::domain::CURRENCY)
-            .bind(round)
-            .execute(&mut *tx)
-            .await
-            .map_err(failed)?;
-        let recorded = sqlx::query(
-            "UPDATE ledger_reconciliation_run r SET payout_round_id = $2
-             FROM payout_control c WHERE r.run_id = $1 AND r.run_id = c.deciding_run_id
-               AND r.payout_round_id IS NULL AND r.ended_at <= clock_timestamp()
-               AND clock_timestamp() < r.deadline_at
-               AND r.read_at >= clock_timestamp() - make_interval(secs => c.evidence_max_age_seconds)",
-        )
-        .bind(run_id)
-        .bind(round)
-        .execute(&mut *tx)
-        .await
-        .map_err(failed)?;
-        if recorded.rows_affected() != 1 {
-            return Ok(false);
-        }
-        let released = sqlx::query(
-            "UPDATE payout_control SET deciding_run_id = NULL, deciding_incarnation = NULL,
-             deciding_revision = NULL, revision = revision + 1, changed_at = clock_timestamp()
-             WHERE deciding_run_id = $1",
-        )
-        .bind(run_id)
-        .execute(&mut *tx)
-        .await
-        .map_err(failed)?;
-        if released.rows_affected() != 1 {
-            return Ok(false);
-        }
-        tx.commit().await.map_err(failed)?;
-        Ok(true)
-    }
 }
 
 impl PgReconciliations {
@@ -1026,7 +763,6 @@ impl PgReconciliations {
             started,
             budget,
             lift: None,
-            decides_payout_round: false,
         }
     }
 
@@ -1079,6 +815,12 @@ async fn read_ledger(
         .await
         .map_err(unread)?;
     let control = payout_control::seen(transaction).await.map_err(unread)?;
+    let round = sqlx::query_as::<_, (i64, i64)>(ROUND_SEEN)
+        .bind(crate::domain::CURRENCY)
+        .fetch_optional(&mut **transaction)
+        .await
+        .map_err(unread)?
+        .map(|(round_id, amount)| RoundSeen { round_id, amount });
     let debits = sqlx::query_as::<_, TotalRow>(DEBITS)
         .fetch_all(&mut **transaction)
         .await
@@ -1197,6 +939,7 @@ async fn read_ledger(
         read_at,
         snapshot_xmin,
         control,
+        round,
     })
 }
 
@@ -1382,13 +1125,60 @@ async fn keep_within_the_deadline(
         lift: claim.lift.as_ref(),
     };
     match control {
-        Some(control) => payout_control::run_completed(transaction, control, completed).await?,
+        Some(control) => {
+            payout_control::run_completed(transaction, control, completed).await?;
+            if let Some(round) = round_to_open(read, result, scoped, control) {
+                open_the_round(transaction, claim.run_id, round).await?;
+            }
+        }
         None => error!(
             run_id = claim.run_id,
             "The row of the control of the payouts is missing, so the result of a run is kept without a block"
         ),
     }
     Ok(Keeping::Kept)
+}
+
+fn round_to_open(
+    read: &Read,
+    result: ControlResult,
+    scoped: &Scoped,
+    control: payout_control::Control,
+) -> Option<RoundSeen> {
+    let read_this_control = read.control.is_some_and(|seen| {
+        seen.incarnation == control.incarnation && seen.revision == control.revision
+    });
+    (result == ControlResult::Pass && scoped.scope == RunScope::Clean && read_this_control)
+        .then_some(read.round)
+        .flatten()
+}
+
+async fn open_the_round(
+    connection: &mut PgConnection,
+    run_id: i64,
+    seen: RoundSeen,
+) -> Result<(), sqlx::Error> {
+    let opened = sqlx::query_as::<_, (i64, i64)>(ROUND_OPENED)
+        .bind(crate::domain::CURRENCY)
+        .bind(seen.round_id)
+        .bind(seen.amount)
+        .bind(RECONCILIATION_ALGORITHM)
+        .bind(payout_control::STAFF)
+        .fetch_optional(&mut *connection)
+        .await?;
+    let Some((round_id, carried)) = opened else {
+        return Ok(());
+    };
+    sqlx::query(ROUND_KEPT)
+        .bind(run_id)
+        .bind(round_id)
+        .bind(carried)
+        .execute(&mut *connection)
+        .await?;
+    sqlx::query(HOLD_OF_0_23_0_ENDED)
+        .execute(&mut *connection)
+        .await?;
+    Ok(())
 }
 
 fn late() -> Unread {
@@ -1566,49 +1356,36 @@ impl PgReconciliations {
 }
 
 impl ReconciliationBooks for PgReconciliations {
+    async fn claim_slot(
+        &self,
+        every: Duration,
+        budget: Duration,
+    ) -> Result<Option<Claim>, StoreFailed> {
+        let started = Instant::now();
+        if every.is_zero() || budget.is_zero() {
+            return Ok(None);
+        }
+        let run_id = sqlx::query_scalar::<_, i64>(SLOT_CLAIMED)
+            .bind(seconds(every))
+            .bind(RECONCILIATION_ALGORITHM)
+            .bind(&self.instance)
+            .bind(seconds(budget))
+            .fetch_optional(&self.writes)
+            .await
+            .map_err(failed)?;
+        Ok(run_id.map(|run_id| Claim {
+            reason: RunReason::Scheduled,
+            ..self.claimed(run_id, started, budget)
+        }))
+    }
+
     async fn sweep(&self, abandoned_after: Duration) -> Result<u64, StoreFailed> {
-        let any: bool = sqlx::query_scalar(TO_SWEEP)
+        let swept: Vec<String> = sqlx::query_scalar(SWEPT)
             .bind(seconds(abandoned_after))
-            .fetch_one(&self.writes)
+            .fetch_all(&self.writes)
             .await
             .map_err(failed)?;
-        if !any {
-            return Ok(0);
-        }
-        let mut transaction = self.writes.begin().await.map_err(failed)?;
-        let Some(control) =
-            payout_control::changing(&mut transaction, payout_control::WAIT_OF_A_COMMAND)
-                .await
-                .map_err(failed)?
-                .fenced()
-        else {
-            warn!("The control of the payouts was not held to mark the runs past their deadline");
-            self.metrics.not_kept("sweep");
-            return Ok(0);
-        };
-        let swept: Vec<(i64, String)> = sqlx::query_as(SWEPT)
-            .bind(seconds(abandoned_after))
-            .fetch_all(&mut *transaction)
-            .await
-            .map_err(failed)?;
-        let reasons: Vec<RunReason> = swept
-            .iter()
-            .filter_map(|(_, reason)| RunReason::named(reason))
-            .collect();
-        if control.is_none() && !swept.is_empty() {
-            error!(
-                "The row of the control of the payouts is missing, so the runs past their deadline are marked without a block"
-            );
-        }
-        for ((run_id, _), reason) in swept.iter().zip(&reasons) {
-            if control.is_some() {
-                payout_control::run_not_read(&mut transaction, *run_id, *reason)
-                    .await
-                    .map_err(failed)?;
-            }
-        }
-        transaction.commit().await.map_err(failed)?;
-        for reason in reasons {
+        for reason in swept.iter().filter_map(|reason| RunReason::named(reason)) {
             self.metrics.abandoned(reason);
         }
         Ok(swept.len() as u64)
@@ -1701,39 +1478,14 @@ impl ReconciliationBooks for PgReconciliations {
             Unread::TimedOut(reason) => (RunOutcome::TimedOut, reason),
             Unread::Busy(reason) | Unread::Failed(reason) => (RunOutcome::Failed, reason),
         };
-        let mut transaction = self.writes.begin().await.map_err(failed)?;
-        let control = if claim.reason == RunReason::Scheduled {
-            let Some(control) =
-                payout_control::changing(&mut transaction, payout_control::WAIT_OF_A_COMMAND)
-                    .await
-                    .map_err(failed)?
-                    .fenced()
-            else {
-                error!(
-                    run_id = claim.run_id,
-                    "The control of the payouts was not held to end a run that was not read"
-                );
-                self.metrics.not_kept("not_read");
-                return Err(StoreFailed);
-            };
-            control
-        } else {
-            None
-        };
         let ended = sqlx::query(ENDED_UNREAD)
             .bind(claim.run_id)
             .bind(outcome.name())
             .bind(reason.chars().take(LONGEST_FAILURE).collect::<String>())
-            .execute(&mut *transaction)
+            .execute(&self.writes)
             .await
             .map_err(failed)?
             .rows_affected();
-        if ended == 1 && control.is_some() {
-            payout_control::run_not_read(&mut transaction, claim.run_id, claim.reason)
-                .await
-                .map_err(failed)?;
-        }
-        transaction.commit().await.map_err(failed)?;
         if ended == 1 {
             Ok(self.ended(claim, outcome, ControlResult::Incomplete))
         } else {

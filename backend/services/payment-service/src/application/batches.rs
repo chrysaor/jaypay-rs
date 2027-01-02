@@ -336,9 +336,7 @@ where
                 return Ok(Some(Went::Ends(match by {
                     NewPayoutsHeldBy::Block => SettlementRun::PayoutsStopped,
                     NewPayoutsHeldBy::ControlNotRead => SettlementRun::ControlUnread,
-                    NewPayoutsHeldBy::RunPastItsDeadline | NewPayoutsHeldBy::EvidenceTooOld => {
-                        SettlementRun::LedgerUnread
-                    }
+                    NewPayoutsHeldBy::EvidenceTooOld => SettlementRun::LedgerUnread,
                 })));
             }
             today.control = control;

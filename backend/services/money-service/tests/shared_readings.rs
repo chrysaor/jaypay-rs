@@ -14,7 +14,7 @@ use money_service::{
         reconciliation::{PgReconciliations, reconciliation_pool},
         web::reconciliation_routes,
     },
-    application::{AskedReads, Ended, ReconciliationTiming, SlotRun},
+    application::{AskedReads, Ended, ReconciliationTiming},
     domain::{ControlResult, RunOutcome},
     failpoints::{FailPointRegistry, RECONCILE_AFTER_READ},
 };
@@ -523,7 +523,7 @@ async fn the_scheduled_reading_of_another_instance_is_shared() {
 
     assert_eq!(
         ran,
-        SlotRun::Ended(Ended::Kept(RunOutcome::Completed, ControlResult::Pass))
+        Some(Ended::Kept(RunOutcome::Completed, ControlResult::Pass))
     );
     assert_eq!(shared["runId"], ledger.run_of("scheduled").await);
     assert_eq!(shared["bankClaims"], 19);

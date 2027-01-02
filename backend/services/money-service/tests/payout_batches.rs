@@ -46,6 +46,8 @@ mod recording;
 mod releases;
 #[path = "payout_batches/rollback_to_0_22_0.rs"]
 mod rollback_to_0_22_0;
+#[path = "payout_batches/rounds.rs"]
+mod rounds;
 #[path = "payout_batches/sent_again.rs"]
 mod sent_again;
 #[path = "payout_batches/stops_of_the_check.rs"]

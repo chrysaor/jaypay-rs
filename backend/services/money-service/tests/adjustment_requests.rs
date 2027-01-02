@@ -92,11 +92,13 @@ async fn revision(money: &Money) -> i64 {
 }
 
 async fn swept(money: &Money, run_id: i64) -> bool {
-    sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM payout_block_event WHERE run_id = $1)")
-        .bind(run_id)
-        .fetch_one(money.owner.pool())
-        .await
-        .unwrap()
+    sqlx::query_scalar(
+        "SELECT outcome = 'ABANDONED' FROM ledger_reconciliation_run WHERE run_id = $1",
+    )
+    .bind(run_id)
+    .fetch_one(money.owner.pool())
+    .await
+    .unwrap()
 }
 
 async fn left_past_its_deadline_by_an_instance(money: &Money) -> i64 {

@@ -119,7 +119,8 @@ async fn a_stop_committed_after_the_run_read_the_control_keeps_a_recorded_payout
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_recorded_payout_is_not_sent_while_a_reconciliation_of_money_is_past_its_deadline() {
+async fn a_recorded_payout_is_sent_beside_a_reconciliation_of_money_left_running_past_its_deadline()
+{
     let controlled = Controlled::beside_money_holding(BALANCED).await;
     let paid = controlled.recorded_and_not_sent().await;
     sqlx::query(
@@ -131,32 +132,21 @@ async fn a_recorded_payout_is_not_sent_while_a_reconciliation_of_money_is_past_i
     .execute(controlled.money.database.pool())
     .await
     .unwrap();
-
-    let not_recorded = controlled
+    let later = controlled
         .service
         .paid(&controlled.merchant().await, 9700)
         .await;
 
-    let recorded = || {
-        controlled
-            .service
-            .jaypay
-            .with(|ledger| ledger.recorded_payouts.keys().cloned().collect::<Vec<_>>())
-    };
-    assert_eq!(recorded(), [paid.to_string()]);
-
-    assert_eq!(controlled.run().await, SettlementRun::LedgerUnread);
-
-    assert_eq!(recorded(), [paid.to_string()]);
-    assert_eq!(controlled.sent().await, Vec::<i64>::new());
-
-    sqlx::query("DELETE FROM ledger_reconciliation_run WHERE outcome = 'RUNNING'")
-        .execute(controlled.money.database.pool())
-        .await
-        .unwrap();
     controlled.run().await;
 
-    assert_eq!(controlled.sent().await, [paid, not_recorded]);
+    let left_running: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM ledger_reconciliation_run WHERE instance = 'late' AND outcome = 'RUNNING'",
+    )
+    .fetch_one(controlled.money.database.pool())
+    .await
+    .unwrap();
+    assert_eq!(left_running, 1);
+    assert_eq!(controlled.sent().await, [paid, later]);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -534,8 +524,8 @@ async fn the_read_names_what_keeps_new_payouts_from_starting_without_a_block() {
     .unwrap();
     let late = controlled.stop_now().await;
     assert_eq!(late["stopped"], false, "{late}");
-    assert_eq!(late["newPayoutsStart"], false, "{late}");
-    assert_eq!(late["newPayoutsHeldBy"], "RUN_PAST_ITS_DEADLINE");
+    assert_eq!(late["newPayoutsStart"], true, "{late}");
+    assert_eq!(late.get("newPayoutsHeldBy"), None, "{late}");
     assert_eq!(late["control"]["runsPastTheirDeadline"], 1);
 
     sqlx::query("DELETE FROM ledger_reconciliation_run WHERE outcome = 'RUNNING'")
