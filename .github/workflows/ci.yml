@@ -114,6 +114,16 @@ jobs:
           test "$CHANGES" = success
           test "$SHARES" = success || test "$SHARES" = skipped
 
+  knowledge:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install
+        working-directory: backend
+      - run: make knowledge
+
   backend-tests:
     needs: changes
     runs-on: ubuntu-latest
@@ -165,22 +175,22 @@ jobs:
           workspaces: backend
           key: ${{ matrix.part }}
           save-if: ${{ github.ref == 'refs/heads/main' && (matrix.share == '' || startsWith(matrix.share, '1/')) }}
-      - run: make knowledge
-        if: matrix.part == 'rest' && steps.scope.outputs.work == 'true'
       - run: make verify STEPS=backend
 
   backend:
-    needs: [changes, backend-tests]
+    needs: [changes, backend-tests, knowledge]
     if: always()
     runs-on: ubuntu-latest
     steps:
       - env:
           CHANGES: ${{ needs.changes.result }}
           TESTS: ${{ needs.backend-tests.result }}
+          KNOWLEDGE: ${{ needs.knowledge.result }}
         run: |
-          echo "changes $CHANGES, backend-tests $TESTS"
+          echo "changes $CHANGES, backend-tests $TESTS, knowledge $KNOWLEDGE"
           test "$CHANGES" = success
           test "$TESTS" = success
+          test "$KNOWLEDGE" = success
 
   frontend:
     needs: changes

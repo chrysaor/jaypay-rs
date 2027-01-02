@@ -12,6 +12,7 @@ Choose a document by the task at hand. The English version is the original.
 | --- | --- | --- | --- |
 | Search the service manual by audience and screen message | [English](docs/manual/index.en.md) | [日本語](docs/manual/index.ja.md) | [Korean](docs/manual/index.ko.md) |
 | Understand the retrieval design and its limits | [Design](docs/design/retrieval.en.md) | [Design](docs/design/retrieval.ja.md) | [Design](docs/design/retrieval.ko.md) |
+| Plan the read-only runtime and offline engine comparison | [English](docs/design/runtime.en.md) | [日本語](docs/design/runtime.ja.md) | [Korean](docs/design/runtime.ko.md) |
 | Run the wallet review exercise and prepare a FAQ | [Guide](docs/guides/wallet-review.en.md) | [Guide](docs/guides/wallet-review.ja.md) | [Guide](docs/guides/wallet-review.ko.md) |
 | Choose boundaries for a wallet procedure | [English](docs/design/chunking.en.md) | [Japanese](docs/design/chunking.ja.md) | [Korean](docs/design/chunking.ko.md) |
 | Measure retrieval on the service manual | [English](docs/evaluation/local.en.md) | [Japanese](docs/evaluation/local.ja.md) | [Korean](docs/evaluation/local.ko.md) |
