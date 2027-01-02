@@ -303,7 +303,7 @@ impl Polarity {
     pub fn balance(self, debits: i64) -> i64 {
         match self {
             Self::Debit => debits,
-            Self::Credit => -debits,
+            Self::Credit => debits.saturating_neg(),
         }
     }
 }

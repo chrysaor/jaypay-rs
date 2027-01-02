@@ -1031,6 +1031,53 @@ async fn a_sum_that_did_not_agree_is_not_used_when_its_seal_was_not_written() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_sum_that_an_earlier_claimed_run_found_wrong_is_not_used_when_its_seal_was_not_written() {
+    let books = Books::start().await;
+    books.posted("before", PAID).await;
+    let reader = books.reader();
+    let claimed_first = books.slot(&reader, BUDGET).await;
+    books.asked().await;
+    let root = books.newest().await;
+    assert!(claimed_first.run_id < root.run_id);
+    books.sql("UPDATE ledger_kept_sum SET entries = 77").await;
+    let read = reader.store().read(&claimed_first).await.unwrap();
+    let run = books.finished(&reader, &(claimed_first, read)).await;
+    assert_eq!(
+        (run.built_on_kept_sum_id, run.sums_agree),
+        (Some(root.kept_sum_id), Some(false))
+    );
+    assert_eq!(books.does_not_agree().await, []);
+
+    assert_eq!(books.reconciled().await, read_whole());
+
+    assert_eq!(books.kept().await.len(), 2);
+    books.assert_kept_is_the_ledger().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn wallets_whose_currencies_together_leave_the_range_of_one_amount_are_compared() {
+    let books = Books::start().await;
+    books
+        .sql(
+            "BEGIN; INSERT INTO ledger_entry (entry_key, recorded_at) VALUES ('large-KRW', now()), ('large-USD', now()); \
+             INSERT INTO ledger_line (entry_key, account_type, account_owner, amount, currency) \
+             SELECT 'large-' || currency, account_type, account_owner, amount, currency \
+             FROM (VALUES ('KRW'), ('USD')) currencies (currency), \
+               (VALUES ('BANK', '', 6000000000000000000), ('WALLET', '7', -6000000000000000000)) \
+                 lines (account_type, account_owner, amount); COMMIT",
+        )
+        .await;
+    assert_eq!(books.reconciled().await.sums_agree, None);
+
+    let run = books.reconciled().await;
+
+    assert_eq!(
+        (run.result.as_deref(), run.sums_agree),
+        (Some("MISMATCH"), Some(true))
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn readings_that_saw_one_sum_move_it_once_and_a_late_one_moves_nothing() {
     let books = Books::start().await;
     books.posted("before", PAID).await;
