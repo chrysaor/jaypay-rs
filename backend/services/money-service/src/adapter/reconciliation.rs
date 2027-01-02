@@ -12,7 +12,7 @@ use tracing::{error, warn};
 use crate::{
     adapter::{
         adjustment_requests,
-        kept_sum::{self, SumWriter},
+        kept_sum::{self, Asked, NotSummed, SumWriter},
         metrics::{LedgerGauges, ReconciliationMetrics, RunsState},
         payout_control::{self, Completed},
     },
@@ -22,10 +22,10 @@ use crate::{
     },
     domain::{
         AccountBalanceMismatch, AccountTotal, AccountType, BalanceDifferences, ControlResult,
-        Finding, HoldsReserved, Invariant, KeptRun, LedgerRead, MERCHANT_STOP_LIMIT,
+        ControlSeen, Finding, HoldsReserved, Invariant, KeptRun, LedgerRead, MERCHANT_STOP_LIMIT,
         MerchantDifference, Mismatches, RECONCILIATION_ALGORITHM, ReservedMismatch, RoundSeen,
         RunOutcome, RunReason, RunScope, Scoped, UnbalancedEntry, UnknownTotal, WalletMismatch,
-        kept_sum::{Compared, Part, time_beside},
+        kept_sum::{Part, SumRead, SumUsed, time_beside},
     },
 };
 
@@ -261,9 +261,9 @@ pub(super) const WALLETS_DIFFERING_FROM_A_SUM: &str = wallets_differing!(concat!
     ") accounts"
 ));
 
-const WALLET_BALANCES: &str = "SELECT coalesce(sum(balance), 0)::bigint FROM wallet";
+pub(super) const WALLET_BALANCES: &str = "SELECT coalesce(sum(balance), 0)::bigint FROM wallet";
 
-const BANK_CLAIMS: &str = "\
+pub(super) const BANK_CLAIMS: &str = "\
 SELECT coalesce(sum(amount), 0)::bigint FROM bank_claim WHERE status IN ('OPEN', 'RECOVERABLE')";
 
 macro_rules! unbalanced_entries {
@@ -375,7 +375,7 @@ pub(super) const ACCOUNT_BALANCES_DIFFERING_FROM_A_SUM: &str =
         ") accounts"
     ));
 
-const RESERVED_DIFFERING: &str = "\
+pub(super) const RESERVED_DIFFERING: &str = "\
 WITH held AS ( \
     SELECT account_owner AS membership_id, currency, \
            sum(authorized - captured - released) AS open_holds \
@@ -427,7 +427,7 @@ pub(super) struct WalletRow {
 }
 
 #[derive(FromRow)]
-struct ReservedRow {
+pub(super) struct ReservedRow {
     currency: String,
     mismatched: i64,
     membership_id: Option<String>,
@@ -639,15 +639,11 @@ impl PgReconciliations {
             .map_err(unread)?;
         let mut read = read_ledger(&mut transaction, claim, self.shown).await;
         if let Ok(read) = &mut read
+            && read.sum.is_none()
             && let Some(within) = time_beside(claim.reason, claim.left())
         {
-            let beside = kept_sum::beside_the_whole_reading(
-                &mut transaction,
-                claim,
-                read,
-                self.shown,
-                within,
-            );
+            let beside =
+                kept_sum::beside_the_whole_reading(&mut transaction, read, self.shown, within);
             match tokio::time::timeout(within + SUM_GRACE, beside).await {
                 Ok(Ok(sum)) => read.sum = Some(sum),
                 Ok(Err(failure)) => warn!(
@@ -922,11 +918,17 @@ async fn within_budget(
     Ok(())
 }
 
-async fn read_ledger(
+pub(super) struct Seen {
+    pub(super) snapshot_xmin: i64,
+    pub(super) read_at: OffsetDateTime,
+    pub(super) control: Option<ControlSeen>,
+    pub(super) round: Option<RoundSeen>,
+}
+
+async fn seen_in(
     transaction: &mut Transaction<'static, Postgres>,
     claim: &Claim,
-    shown: i64,
-) -> Result<Read, Unread> {
+) -> Result<Seen, Unread> {
     let (snapshot_xmin, read_at, _): (i64, OffsetDateTime, String) = sqlx::query_as(SNAPSHOT_TAKEN)
         .bind(claim.left().as_millis().max(1).to_string())
         .fetch_one(&mut **transaction)
@@ -939,6 +941,56 @@ async fn read_ledger(
         .await
         .map_err(unread)?
         .map(|(round_id, amount)| RoundSeen { round_id, amount });
+    Ok(Seen {
+        snapshot_xmin,
+        read_at,
+        control,
+        round,
+    })
+}
+
+async fn read_ledger(
+    transaction: &mut Transaction<'static, Postgres>,
+    claim: &Claim,
+    shown: i64,
+) -> Result<Read, Unread> {
+    let seen = seen_in(transaction, claim).await?;
+    let asked = match claim.reason {
+        RunReason::OnDemand => {
+            let asked = kept_sum::asked(transaction, &seen, shown, claim.left())
+                .await
+                .map_err(unsummed)?;
+            within_budget(transaction, claim).await?;
+            asked
+        }
+        RunReason::Scheduled => Asked::NoSumServes,
+    };
+    let (ledger, used) = match asked {
+        Asked::Read(ledger, used) => (*ledger, Some(used)),
+        Asked::TheSumIsNotTheLedger(used) => {
+            (whole_ledger(transaction, claim, shown).await?, Some(used))
+        }
+        Asked::NoSumServes => (whole_ledger(transaction, claim, shown).await?, None),
+    };
+    Ok(Read {
+        run_id: claim.run_id,
+        ledger,
+        read_at: seen.read_at,
+        snapshot_xmin: seen.snapshot_xmin,
+        control: seen.control,
+        round: seen.round,
+        sum: used.map(|used| SumRead {
+            used: Some(used),
+            next: None,
+        }),
+    })
+}
+
+async fn whole_ledger(
+    transaction: &mut Transaction<'static, Postgres>,
+    claim: &Claim,
+    shown: i64,
+) -> Result<LedgerRead, Unread> {
     let debits = sqlx::query_as::<_, TotalRow>(DEBITS)
         .fetch_all(&mut **transaction)
         .await
@@ -988,7 +1040,7 @@ async fn read_ledger(
         .await
         .map_err(unread)?;
     let (totals, unknown_totals) = totals(with_open_items(debits, open));
-    let ledger = LedgerRead {
+    Ok(LedgerRead {
         totals,
         unknown_totals,
         entries: entries.entries,
@@ -999,28 +1051,23 @@ async fn read_ledger(
         unbalanced_entries: unbalanced_of(unbalanced),
         mismatched_wallets: wallets_of(wallets),
         mismatched_account_balances,
-        mismatched_reserved: mismatches(reserved, |row| {
-            (
-                row.currency.clone(),
-                row.mismatched,
-                row.membership_id.map(|membership_id| ReservedMismatch {
-                    membership_id,
-                    currency: row.currency,
-                    reserved: row.reserved.unwrap_or_default(),
-                    open_holds: row.open_holds.unwrap_or_default(),
-                }),
-            )
-        }),
+        mismatched_reserved: reserved_of(reserved),
         balance_differences,
-    };
-    Ok(Read {
-        run_id: claim.run_id,
-        ledger,
-        read_at,
-        snapshot_xmin,
-        control,
-        round,
-        sum: None,
+    })
+}
+
+pub(super) fn reserved_of(rows: Vec<ReservedRow>) -> Mismatches<ReservedMismatch> {
+    mismatches(rows, |row| {
+        (
+            row.currency.clone(),
+            row.mismatched,
+            row.membership_id.map(|membership_id| ReservedMismatch {
+                membership_id,
+                currency: row.currency,
+                reserved: row.reserved.unwrap_or_default(),
+                open_holds: row.open_holds.unwrap_or_default(),
+            }),
+        )
     })
 }
 
@@ -1199,6 +1246,13 @@ fn unread(failure: sqlx::Error) -> Unread {
     }
 }
 
+fn unsummed(failure: NotSummed) -> Unread {
+    match failure {
+        NotSummed::Database(failure) => unread(failure),
+        NotSummed::OutOfRange => Unread::Failed(NotSummed::OutOfRange.to_string()),
+    }
+}
+
 fn failed(failure: sqlx::Error) -> StoreFailed {
     jaypay_common::database::noted(&failure);
     error!(error = %failure, "The store of the reconciliation of the ledger failed");
@@ -1246,7 +1300,7 @@ async fn keep_within_the_deadline(
         .bind(claim.run_id)
         .execute(&mut **transaction)
         .await?;
-    let compared = read.sum.as_ref().and_then(|sum| sum.compared.as_ref());
+    let used = read.sum.as_ref().and_then(|sum| sum.used.as_ref());
     let completed = sqlx::query(COMPLETED)
         .bind(claim.run_id)
         .bind(result.name())
@@ -1261,10 +1315,10 @@ async fn keep_within_the_deadline(
         .bind(scoped.differences)
         .bind(read.control.map(|seen| seen.incarnation))
         .bind(read.control.map(|seen| seen.revision))
-        .bind(compared.map(|sum| sum.kept_sum_id))
-        .bind(compared.map(|sum| sum.increment_lines))
-        .bind(compared.map(|sum| sum.tail_lines))
-        .bind(compared.map(Compared::agrees))
+        .bind(used.map(|sum| sum.kept_sum_id))
+        .bind(used.map(|sum| sum.increment_lines))
+        .bind(used.map(|sum| sum.tail_lines))
+        .bind(used.and_then(SumUsed::agrees))
         .execute(&mut **transaction)
         .await?
         .rows_affected();

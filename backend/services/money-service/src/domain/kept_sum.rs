@@ -1,7 +1,10 @@
-use std::{collections::BTreeMap, time::Duration};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    time::Duration,
+};
 
 use super::{
-    Invariant, LedgerRead, RECONCILIATION_ALGORITHM, RunReason,
+    AccountType, Invariant, LedgerRead, RECONCILIATION_ALGORITHM, RunReason,
     checkpoint::{Generation, GenerationSeen},
 };
 
@@ -83,23 +86,23 @@ pub struct NextSum {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Compared {
+pub struct SumUsed {
     pub kept_sum_id: i64,
     pub root_kept_sum_id: i64,
     pub increment_lines: i64,
     pub tail_lines: i64,
-    pub differs_in: Vec<&'static str>,
+    pub differs_from_the_ledger_in: Option<Vec<&'static str>>,
 }
 
-impl Compared {
-    pub fn agrees(&self) -> bool {
-        self.differs_in.is_empty()
+impl SumUsed {
+    pub fn agrees(&self) -> Option<bool> {
+        self.differs_from_the_ledger_in.as_ref().map(Vec::is_empty)
     }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct SumRead {
-    pub compared: Option<Compared>,
+    pub used: Option<SumUsed>,
     pub next: Option<NextSum>,
 }
 
@@ -136,6 +139,50 @@ impl LedgerRead {
             )
         });
         known.chain(unknown).collect()
+    }
+
+    pub fn accounts_that_differ(&self) -> BTreeSet<(String, String, String)> {
+        let wallets = self.mismatched_wallets.shown.iter().map(|wallet| {
+            (
+                AccountType::Wallet.name().to_owned(),
+                wallet.membership_id.clone(),
+                wallet.currency.clone(),
+            )
+        });
+        let balances = self
+            .mismatched_account_balances
+            .shown
+            .iter()
+            .map(|balance| {
+                (
+                    balance.account_type.clone(),
+                    balance.account_owner.clone(),
+                    balance.currency.clone(),
+                )
+            });
+        let of_merchants = self.balance_differences.first.iter().flat_map(|merchant| {
+            AccountType::ALL
+                .into_iter()
+                .filter(|kind| kind.differs_for_one_merchant())
+                .map(|kind| {
+                    (
+                        kind.name().to_owned(),
+                        merchant.merchant_id.to_string(),
+                        merchant.currency.clone(),
+                    )
+                })
+        });
+        wallets.chain(balances).chain(of_merchants).collect()
+    }
+
+    pub fn wallets_differ_in_total_and_none_by_itself(&self) -> bool {
+        let in_the_ledger: i128 = self
+            .totals
+            .iter()
+            .filter(|total| total.account_type == AccountType::Wallet)
+            .map(|total| i128::from(total.total))
+            .sum();
+        in_the_ledger != -i128::from(self.wallet_balances) && self.mismatched_wallets.count() == 0
     }
 
     fn open_items(&self) -> BTreeMap<(&'static str, &str), (i64, Option<i64>)> {

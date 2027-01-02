@@ -389,9 +389,9 @@ impl Measured {
         let mut last = None;
         for _ in 0..reads {
             let (claim, read, took, statements) = self.read().await;
-            let compared = read.sum.as_ref().and_then(|sum| sum.compared.as_ref());
+            let compared = read.sum.as_ref().and_then(|sum| sum.used.as_ref());
             let compared = compared.expect("the reading was compared with the kept sum");
-            assert_eq!(compared.differs_in, Vec::<&str>::new());
+            assert_eq!(compared.agrees(), Some(true));
             let whole = together(&statements, |group, _| group == OF_THE_WHOLE_LEDGER);
             let sum = together(&statements, |group, _| group == OF_THE_SUM);
             let moving = together(&statements, |group, _| group == OF_THE_MOVE);
@@ -418,6 +418,28 @@ impl Measured {
         last.unwrap()
     }
 
+    async fn asked(&self, stage: &str, reads: usize) {
+        let mut timed = Timed::default();
+        for _ in 0..reads {
+            let claim = self.store.start(self.budget).await.unwrap();
+            self.statements_forgotten().await;
+            let began = Instant::now();
+            let read = self.store.read(&claim).await.unwrap();
+            let took = began.elapsed().as_secs_f64();
+            let statements = self.statements().await;
+            let used = read.sum.as_ref().and_then(|sum| sum.used.as_ref());
+            let used = used.expect("the reading that was asked for read the kept sum");
+            assert_eq!(used.agrees(), None);
+            assert_eq!(read.ledger.findings(), []);
+            let whole = together(&statements, |group, _| group == OF_THE_WHOLE_LEDGER);
+            assert!(whole == 0.0, "{whole}s over the whole ledger");
+            timed.add("asked for, from the sum", took);
+            timed.statements(&statements);
+            self.finished(&claim, &read).await;
+        }
+        timed.print(&format!("{stage}, asked for"));
+    }
+
     async fn within_the_limits_of_the_product(&self, stage: &str) {
         let budget = SCHEDULED_RECONCILIATION_BUDGET;
         let claim = self.slot(budget).await;
@@ -426,7 +448,7 @@ impl Measured {
         let took = began.elapsed().as_secs_f64();
         let said = match &read {
             Ok(read) => match &read.sum {
-                Some(sum) => format!("read, compared={}", sum.compared.is_some()),
+                Some(sum) => format!("read, compared={}", sum.used.is_some()),
                 None => "read, not compared".to_owned(),
             },
             Err(unread) => format!("{unread:?}"),
@@ -686,6 +708,7 @@ async fn a_kept_sum_of_a_large_ledger_is_read_moved_and_sealed_in_measured_time(
         since_the_root = *increment;
         let stage = format!("entries={entries} increment={increment}");
         let read = measured.compared(&stage, reads).await;
+        measured.asked(&stage, reads).await;
         measured.within_the_limits_of_the_product(&stage).await;
         measured.moved_and_sealed(&stage, &read).await;
         measured.accounts_as_after_the_root().await;

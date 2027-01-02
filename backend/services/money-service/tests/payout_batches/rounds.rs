@@ -29,8 +29,62 @@ const CLEAN: Ended = Ended::Kept(RunOutcome::Completed, ControlResult::Pass);
 const NO_LOCK_IS_WAITED_FOR_LONGER_THAN: Duration = Duration::from_secs(5);
 const THE_RELEASE_BEFORE: i64 = 120;
 
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Way {
+    FromAKeptSum,
+    FromTheWholeLedger,
+}
+
+tokio::task_local! {
+    static READS: Way;
+}
+
+macro_rules! read_both_ways {
+    ($($test:ident)*) => {
+        mod from_a_kept_sum {
+            $(
+                #[tokio::test(flavor = "multi_thread")]
+                async fn $test() {
+                    super::READS
+                        .scope(super::Way::FromAKeptSum, super::$test())
+                        .await
+                }
+            )*
+        }
+
+        mod from_the_whole_ledger {
+            $(
+                #[tokio::test(flavor = "multi_thread")]
+                async fn $test() {
+                    super::READS
+                        .scope(super::Way::FromTheWholeLedger, super::$test())
+                        .await
+                }
+            )*
+        }
+    };
+}
+
+read_both_ways! {
+    what_is_granted_between_the_snapshot_and_the_end_of_a_reading_is_carried_into_the_round_it_opens
+    of_two_readings_that_overlap_the_one_that_ends_first_opens_the_round_and_the_other_opens_none
+    two_readings_of_the_same_usage_that_end_at_once_open_one_round
+    a_reading_during_which_the_control_changed_is_kept_and_opens_no_round_and_the_next_one_does
+    under_a_stop_of_every_payout_clean_readings_open_no_round_and_the_limits_are_approved
+    a_reading_that_saw_no_usage_opens_no_round
+    a_reading_opens_no_round_while_no_limit_of_the_total_is_kept
+    the_amount_of_a_round_does_not_go_down_when_the_bank_refuses_what_was_granted_in_it
+    a_reading_that_failed_timed_out_or_was_left_running_opens_no_block_and_the_next_one_pays
+    a_process_that_dies_before_the_commit_of_its_reading_moves_neither_the_round_nor_its_run
+    a_hold_that_0_23_0_wrote_refuses_no_grant_and_ends_when_a_reading_opens_the_round
+    a_hold_that_0_23_0_wrote_under_a_stop_of_every_payout_stays_until_a_round_opens
+    a_round_that_0_23_0_opened_meanwhile_is_not_opened_again_by_the_reading_that_saw_the_one_before
+    the_ends_of_readings_grants_changes_of_the_limits_stops_and_lifts_at_once_never_deadlock
+}
+
 struct Reader {
     store: PgReconciliations,
+    reads: Way,
     _database: Database,
 }
 
@@ -51,8 +105,14 @@ impl Reader {
             crate::support::business_zone(),
         )
         .with_failpoints(failpoints);
+        let reads = READS.get();
+        batches.a_kept_sum_is_written().await;
+        if reads == Way::FromTheWholeLedger {
+            batches.no_kept_sum_serves().await;
+        }
         Self {
             store,
+            reads,
             _database: database,
         }
     }
@@ -60,6 +120,8 @@ impl Reader {
     async fn snapshot(&self) -> (Claim, Read) {
         let claim = self.store.start(BUDGET).await.unwrap();
         let read = self.store.read(&claim).await.unwrap();
+        let from_a_sum = read.sum.as_ref().is_some_and(|sum| sum.used.is_some());
+        assert_eq!(from_a_sum, self.reads == Way::FromAKeptSum);
         (claim, read)
     }
 
@@ -75,6 +137,24 @@ impl Batches {
         let merchant = new_member();
         self.recorded(&merchant, amount).await;
         self.made(&merchant).await
+    }
+
+    async fn a_kept_sum_is_written(&self) {
+        let until = Instant::now() + BUDGET;
+        while self.total("SELECT count(*) FROM ledger_kept_sum").await == 0 {
+            assert!(Instant::now() < until, "no kept sum was written");
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    }
+
+    async fn no_kept_sum_serves(&self) {
+        sqlx::query(
+            "UPDATE ledger_kept_sum SET algorithm_version = algorithm_version + 1
+             WHERE root_kept_sum_id IS NULL",
+        )
+        .execute(self.money.owner.pool())
+        .await
+        .unwrap();
     }
 
     async fn round_of(&self, run_id: i64) -> (String, Option<i64>, Option<i64>) {
@@ -160,7 +240,6 @@ async fn agreed(
     approve(checker, &key).await
 }
 
-#[tokio::test(flavor = "multi_thread")]
 async fn what_is_granted_between_the_snapshot_and_the_end_of_a_reading_is_carried_into_the_round_it_opens()
  {
     let batches = Batches::with_limits(3 * PRICE, MANY, MANY).await;
@@ -191,7 +270,6 @@ async fn what_is_granted_between_the_snapshot_and_the_end_of_a_reading_is_carrie
     assert_eq!(batches.usage().await, (2, 3 * PRICE, 4 * PRICE));
 }
 
-#[tokio::test(flavor = "multi_thread")]
 async fn of_two_readings_that_overlap_the_one_that_ends_first_opens_the_round_and_the_other_opens_none()
  {
     let batches = Batches::with_limits(MANY, MANY, MANY).await;
@@ -235,7 +313,6 @@ async fn of_two_readings_that_overlap_the_one_that_ends_first_opens_the_round_an
     );
 }
 
-#[tokio::test(flavor = "multi_thread")]
 async fn two_readings_of_the_same_usage_that_end_at_once_open_one_round() {
     let batches = Batches::with_limits(MANY, MANY, MANY).await;
     let (before, meanwhile) = (batches.batch(PRICE).await, batches.batch(PRICE).await);
@@ -265,7 +342,6 @@ async fn two_readings_of_the_same_usage_that_end_at_once_open_one_round() {
     );
 }
 
-#[tokio::test(flavor = "multi_thread")]
 async fn a_reading_during_which_the_control_changed_is_kept_and_opens_no_round_and_the_next_one_does()
  {
     for change in ["stop", "stop and lift", "correction"] {
@@ -312,7 +388,6 @@ async fn a_reading_during_which_the_control_changed_is_kept_and_opens_no_round_a
     }
 }
 
-#[tokio::test(flavor = "multi_thread")]
 async fn under_a_stop_of_every_payout_clean_readings_open_no_round_and_the_limits_are_approved() {
     let batches = Batches::with_limits(MANY, MANY, MANY).await;
     let before = batches.batch(PRICE).await;
@@ -343,7 +418,6 @@ async fn under_a_stop_of_every_payout_clean_readings_open_no_round_and_the_limit
     assert!(approved.is_ok(), "{approved:?}");
 }
 
-#[tokio::test(flavor = "multi_thread")]
 async fn a_reading_that_saw_no_usage_opens_no_round() {
     let batches = Batches::start().await;
     let merchant = new_member();
@@ -363,7 +437,6 @@ async fn a_reading_that_saw_no_usage_opens_no_round() {
     );
 }
 
-#[tokio::test(flavor = "multi_thread")]
 async fn a_reading_opens_no_round_while_no_limit_of_the_total_is_kept() {
     let batches = Batches::with_limits(MANY, MANY, MANY).await;
     batches.batch(PRICE).await;
@@ -382,7 +455,6 @@ async fn a_reading_opens_no_round_while_no_limit_of_the_total_is_kept() {
     );
 }
 
-#[tokio::test(flavor = "multi_thread")]
 async fn the_amount_of_a_round_does_not_go_down_when_the_bank_refuses_what_was_granted_in_it() {
     let batches = Batches::with_limits(MANY, MANY, MANY).await;
     let granted = batches.batch(PRICE).await;
@@ -398,7 +470,6 @@ async fn the_amount_of_a_round_does_not_go_down_when_the_bank_refuses_what_was_g
     assert_eq!(batches.usage().await, (2, PRICE, 0));
 }
 
-#[tokio::test(flavor = "multi_thread")]
 async fn a_reading_that_failed_timed_out_or_was_left_running_opens_no_block_and_the_next_one_pays()
 {
     let batches = Batches::with_limits(PRICE, MANY, MANY).await;
@@ -444,7 +515,6 @@ async fn a_scheduled_reading_left_running_past_its_deadline_refuses_no_grant() {
     assert_eq!(batches.usage().await, (1, 2 * PRICE, 2 * PRICE));
 }
 
-#[tokio::test(flavor = "multi_thread")]
 async fn a_process_that_dies_before_the_commit_of_its_reading_moves_neither_the_round_nor_its_run()
 {
     let batches = Batches::with_limits(MANY, MANY, MANY).await;
@@ -474,7 +544,6 @@ async fn a_process_that_dies_before_the_commit_of_its_reading_moves_neither_the_
     );
 }
 
-#[tokio::test(flavor = "multi_thread")]
 async fn a_hold_that_0_23_0_wrote_refuses_no_grant_and_ends_when_a_reading_opens_the_round() {
     let batches = Batches::with_limits(MANY, MANY, MANY).await;
     let (open, fresh) = (batches.batch(PRICE).await, batches.batch(PRICE).await);
@@ -498,7 +567,6 @@ async fn a_hold_that_0_23_0_wrote_refuses_no_grant_and_ends_when_a_reading_opens
     assert!(approved.is_ok(), "{approved:?}");
 }
 
-#[tokio::test(flavor = "multi_thread")]
 async fn a_hold_that_0_23_0_wrote_under_a_stop_of_every_payout_stays_until_a_round_opens() {
     let batches = Batches::with_limits(MANY, MANY, MANY).await;
     batches.batch(PRICE).await;
@@ -520,7 +588,6 @@ async fn a_hold_that_0_23_0_wrote_under_a_stop_of_every_payout_stays_until_a_rou
     assert!(approved.is_ok(), "{approved:?}");
 }
 
-#[tokio::test(flavor = "multi_thread")]
 async fn a_round_that_0_23_0_opened_meanwhile_is_not_opened_again_by_the_reading_that_saw_the_one_before()
  {
     let batches = Batches::with_limits(MANY, MANY, MANY).await;
@@ -542,7 +609,6 @@ async fn a_round_that_0_23_0_opened_meanwhile_is_not_opened_again_by_the_reading
     );
 }
 
-#[tokio::test(flavor = "multi_thread")]
 async fn the_ends_of_readings_grants_changes_of_the_limits_stops_and_lifts_at_once_never_deadlock()
 {
     let batches = Batches::with_limits(MANY, MANY, MANY).await;

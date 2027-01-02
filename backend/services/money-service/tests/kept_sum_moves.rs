@@ -1,3 +1,5 @@
+#[path = "kept_sum_moves/asked_for.rs"]
+mod asked_for;
 #[path = "kept_sum_moves/seals.rs"]
 mod seals;
 mod support;
@@ -222,6 +224,11 @@ impl Books {
         .fetch_one(self.database.pool())
         .await
         .unwrap()
+    }
+
+    async fn newest_run(&self) -> i64 {
+        self.scalar("SELECT coalesce(max(run_id), 0) FROM ledger_reconciliation_run")
+            .await
     }
 
     async fn kept(&self) -> Vec<Kept> {
@@ -1416,8 +1423,7 @@ fn a_whole_reading_that_ends_late_keeps_the_time_to_be_kept_and_reads_no_sum() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_reading_that_was_asked_for_compares_and_moves_nothing_and_writes_a_root_when_none_serves()
- {
+async fn a_reading_that_was_asked_for_moves_nothing_and_writes_a_root_when_no_sum_serves() {
     let books = Books::start().await;
     books.posted("before", PAID).await;
 
@@ -1426,7 +1432,13 @@ async fn a_reading_that_was_asked_for_compares_and_moves_nothing_and_writes_a_ro
     let root = books.newest().await;
     books.assert_kept_is_the_ledger().await;
     books.posted("moved", TOP_UP).await;
-    assert_eq!(books.asked().await, read_whole());
+    assert_eq!(
+        books.asked().await,
+        Run {
+            sums_agree: None,
+            ..agreed(2, 0, root.kept_sum_id)
+        }
+    );
     assert_eq!(books.kept().await, std::slice::from_ref(&root));
     assert_eq!(books.reconciled().await, agreed(2, 0, root.kept_sum_id));
     assert_eq!(books.kept().await.len(), 2);

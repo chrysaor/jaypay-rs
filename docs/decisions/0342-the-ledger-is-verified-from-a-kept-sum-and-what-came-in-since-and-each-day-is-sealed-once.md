@@ -6,7 +6,7 @@
 
 ## Status
 
-accepted. The owner approved the design of [#689](https://github.com/chrysaor/jaypay-rs/issues/689) and its four recommendations on 2027-01-02. Steps 1 to 4 are built: the tables, the sum that is built, moved and compared, and its daily seal. Step 5 measured them. **No decision rests on the sum yet**: every reading still reads the whole ledger and decides as before. What follows lists the steps that are not built.
+accepted. The owner approved the design of [#689](https://github.com/chrysaor/jaypay-rs/issues/689) and its four recommendations on 2027-01-02. Steps 1 to 4 are built: the tables, the sum that is built, moved and compared, and its daily seal. Step 5 measured them. Step 6 is built: **a reading that was asked for decides from the sum**, and the reading before a payout is one. The scheduled reading still reads the whole ledger and decides as before. What follows lists the step that is not built.
 
 ## Context
 
@@ -54,11 +54,11 @@ The boundary has no column of its own. `snapshot_xmin` is the same 64-bit number
 ### How the sum is built, moved and compared
 
 - **Beside the whole reading, and after it.** The sum is read in the snapshot of the whole reading once that has its result, so a statement that fails or a time that runs out there changes neither the result nor what is kept. Two seconds of what is left stay for keeping the reading. Of the rest, the scheduled reading gives the sum at most half and one that was asked for a quarter, and with less than that no sum is read. `sums_agree` then stays empty, and a warning names a failure.
-- **The scheduled reading compares and moves.** It makes the same reading from the kept sum, the increment and the tail, and compares every part of the two. A reading that was asked for compares nothing. When no sum serves, either of them writes a root, after its own result is kept, and the answer to a request does not wait for it.
+- **The scheduled reading compares and moves.** It makes the same reading from the kept sum, the increment and the tail, and compares every part of the two. A reading that was asked for compares nothing and moves nothing: it [decides from the sum](#a-reading-that-was-asked-for-decides-from-the-sum). When no sum serves, either of them writes a root, after its own result is kept, and the answer to a request does not wait for it.
 - **When the two differ**, the log names the parts that do, `sums_agree` is false, and a row of `ledger_seal` with `FULL_READING` and `agrees = false` ends the use of that root. The run alone says so too, because the instance may die before it writes the seal. The next whole reading over a clean journal writes a new root.
 - **Nothing moves over half an entry.** Besides the findings of the journal, each entry has to add up to zero below the new boundary alone. A line added later to an old entry can lie on either side of it.
 - **One transaction writes a sum and its accounts**, after the reading is kept and without the row of the control. It takes an advisory lock or gives up, and gives up when the newest sum is not the one its reading saw. So a late instance adds nothing to accounts that another one filled. It gets 60 seconds. The longest root took 18 and the longest move 23 ([measured](#what-step-5-measured)).
-- `built_on_kept_sum_id` of a run names the sum it was compared with.
+- `built_on_kept_sum_id` of a run names the sum it was compared with, or the sum it decided from.
 - **Each statement over the sum is planned for its own values.** PostgreSQL would otherwise keep one plan for an increment of half an hour and one of several days, and that plan can read the whole ledger.
 
 ### How a day is sealed
@@ -80,7 +80,26 @@ Two differences between the ways are known:
 | The age of an item that was settled and opened again. The whole reading counts from the first line of its owner, the sum from the last time it left zero | The number of items has to be the same, and the age from the sum may be lower, never higher |
 | Two wallets without entries that change by amounts that cancel. The whole reading finds them and the sum does not | They differ, and the sum is thrown away, as it is by a seal that finds them first |
 
-The design sums an account that differs again from the ledger before it is reported. The comparison with the whole reading does that for every account now, so this comes with step 6.
+The design sums an account that differs again from the ledger before it is reported. The comparison with the whole reading does that for every account of a scheduled reading, and a reading that was asked for does it for the accounts it would name.
+
+### A reading that was asked for decides from the sum
+
+Step 6. A reading that was asked for is the one before a payout, one with `freshness=strict`, one that a request without it starts, and the one of a lift.
+
+- **With a sum that serves it runs no statement over the whole ledger.** It takes its snapshot, the control and the round as before, in the same `REPEATABLE READ` transaction. Then it adds the increment and the tail to the kept totals, reads the wallets, the balance rows and the holds, and the function that judges a whole reading judges this one. Keeping the result and opening the round do not change. The run names the sum in `built_on_kept_sum_id` with `increment_lines` and `tail_lines`.
+- **It compares nothing, so `sums_agree` stays empty**, and it moves and seals nothing. An empty `sums_agree` does not end the use of a sum. Only `false` does.
+- **Without a sum that serves it reads the whole ledger** within its 8 seconds as before, and writes a root when the journal is clean. No new state, alert, switch, `reason` or `invariant` came.
+- **An account that differs is summed again from the ledger before it is reported.** One statement sums the lines below the boundary of each wallet and each balance row that the reading would name, by the index of the accounts, and compares them with `ledger_account_sum`. When they are the same, the account differs and is reported. These are the samples of the findings, 50 of each, and the 101 merchants that set the scope. Beyond them an account is reported as the sum says.
+- **When they differ, the sum is wrong and no account is blamed.** The same reading then reads the whole ledger in the same snapshot, and that alone decides. It was chosen over a reading that fails. A failed reading pays nobody although the whole ledger can still answer, and the answer of a whole reading is never worse than that of today. A merchant that differs alone has a sum that is its ledger, so it ends as `MERCHANT_ONLY` without a whole reading. The run keeps `built_on_kept_sum_id` with `sums_agree = false`, and a row of `ledger_seal` with `FULL_READING` and `agrees = false` follows, as after a scheduled comparison. That reading writes no root. The next one without a sum does.
+- **A total of the wallets that differs while no wallet does is a wrong sum too.** The kept totals and the account sums then contradict each other, which needs no line of the ledger to see. Without this rule such a sum would stop every payout as `GLOBAL` with no wallet to name. The design did not name this case.
+- **A sum that cannot be read fails the reading.** A statement over the sum that fails ends the run as `FAILED`, and one that runs out of time as `TIMED_OUT`. Neither is a pass, and neither reads the whole ledger afterwards, because the transaction is lost.
+- **`sums_agree = false` now has two writers**: the scheduled comparison, and a reading that was asked for whose sum was not the ledger of an account. Both mean that the sum and the ledger of one snapshot differ.
+
+What a reading that was asked for can miss, beside [what we gave up](#what-we-gave-up):
+
+- A kept total that is wrong for one account type alone gives `JOURNAL_NOT_ZERO` although the ledger is clean. It stops the payouts and hides nothing. The next scheduled comparison throws the sum away.
+- When the sum is wrong and the whole ledger is not read within the 8 seconds, the run is `TIMED_OUT` and the sum stays. Each reading that is asked for repeats that until the scheduled comparison throws the sum away, and that comparison does not fit at every size ([measured](#what-step-5-measured)). Step 7 has to end it.
+- While the scheduled reading reads the whole ledger, it finds within 30 minutes what the sum cannot. Until then a payout can leave on a reading that did not see it, within the limit of its round.
 
 ### What step 5 measured
 
@@ -98,11 +117,11 @@ The three faults were mended after the measurement ([retrospective](../retrospec
 
 | Step | What |
 |---|---|
-| 6, 7 | The reading before a payout, then the one of every 30 minutes, uses the sum. The owner confirms each merge. One difference between the two ways stops both until its cause is found |
+| 7 | The reading of every 30 minutes uses the sum, and a person starts a longer reading of the whole ledger. The owner confirms the merge. One difference between the two ways stops it until its cause is found |
 
 ## What we gave up
 
-These ways to miss a difference do not exist today and begin with steps 6 and 7:
+These ways to miss a difference did not exist before. They begin with step 6 for a reading that was asked for, and with step 7 for every reading:
 
 - **A row below the boundary that is changed with the rights of an administrator, or by a wrong restore, is found by no automatic check.** Today a reading finds it within 30 minutes when it breaks a balance. The service cannot do it. A person reads the whole ledger after a restore and on suspicion, and a migration that changes rows of the journal has to throw the sum away.
 - A sum that a defect made wrong can hide a difference until the seal, within a day, or 48 hours when the seal is late. The limit of a round and the 300 seconds bound what leaves until then.
@@ -127,4 +146,4 @@ Also:
 
 - [#689](https://github.com/chrysaor/jaypay-rs/issues/689), [#679](https://github.com/chrysaor/jaypay-rs/issues/679), [#735](https://github.com/chrysaor/jaypay-rs/issues/735), [#1262](https://github.com/chrysaor/jaypay-rs/issues/1262)
 - [0183](archive/0.21.0/0183-the-checkpoint-of-the-bank-balance-is-verified-at-its-own-boundary-and-lines-added-later-are-findings.md)
-- `backend/services/money-service/tests/kept_sum_moves.rs`, `tests/kept_sum_moves/seals.rs`, `tests/kept_sums.rs`, `tests/reconciliation_as_0_23_0.rs`
+- `backend/services/money-service/tests/kept_sum_moves.rs`, `tests/kept_sum_moves/seals.rs`, `tests/kept_sum_moves/asked_for.rs`, `tests/kept_sums.rs`, `tests/reconciliation_as_0_23_0.rs`

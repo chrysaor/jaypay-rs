@@ -6,20 +6,21 @@ use tracing::{error, warn};
 use super::{
     checkpoint, payout_control,
     reconciliation::{
-        ACCOUNT_BALANCES_DIFFERING_FROM_A_SUM, AccountBalanceRow, EntriesRow, OpenRow, TotalRow,
-        UNBALANCED_ENTRIES_SINCE, UnbalancedRow, WALLETS_DIFFERING_FROM_A_SUM, WalletRow,
-        account_balances_of, differing_bounds, names, summed, totals, unbalanced_of, wallets_of,
+        ACCOUNT_BALANCES_DIFFERING_FROM_A_SUM, AccountBalanceRow, BANK_CLAIMS, EntriesRow, OpenRow,
+        RESERVED_DIFFERING, ReservedRow, Seen, TotalRow, UNBALANCED_ENTRIES_SINCE, UnbalancedRow,
+        WALLET_BALANCES, WALLETS_DIFFERING_FROM_A_SUM, WalletRow, account_balances_of,
+        differing_bounds, names, reserved_of, summed, totals, unbalanced_of, wallets_of,
         with_open_items,
     },
 };
 use crate::{
-    application::{Claim, Read},
+    application::Read,
     domain::{
-        AccountType, LedgerRead, RECONCILIATION_ALGORITHM, RunReason,
+        AccountType, LedgerRead, Mismatches, RECONCILIATION_ALGORITHM, ReservedMismatch,
         checkpoint::Generation,
         kept_sum::{
-            A_SUM_SERVES_AFTER_IT_WAS_CONFIRMED_FOR, BuiltFrom, Compared, KeptSum, NextSum, Part,
-            SumRead, Totals, came_between,
+            A_SUM_SERVES_AFTER_IT_WAS_CONFIRMED_FOR, BuiltFrom, KeptSum, NextSum, Part, SumRead,
+            SumUsed, Totals, came_between,
         },
     },
 };
@@ -92,6 +93,16 @@ SELECT EXISTS (SELECT 1 FROM came \
     AND kept.account_owner = came.account_owner AND kept.currency = came.currency \
   LEFT JOIN wallet ON wallet.membership_id = came.membership_id AND wallet.currency = came.currency \
   WHERE coalesce(wallet.balance, 0) <> -(came.total + coalesce(kept.total, 0)))";
+
+const AN_ACCOUNT_BELOW_THE_SUM_IS_NOT_ITS_LEDGER: &str = "\
+SELECT EXISTS (SELECT 1 \
+  FROM unnest($1::text[], $2::text[], $3::text[]) AS named (account_type, account_owner, currency) \
+  LEFT JOIN ledger_account_sum kept ON kept.account_type = named.account_type \
+    AND kept.account_owner = named.account_owner AND kept.currency = named.currency \
+  WHERE coalesce(kept.total, 0) <> (SELECT coalesce(sum(line.amount), 0) FROM ledger_line line \
+    WHERE line.account_type = named.account_type AND line.account_owner = named.account_owner \
+      AND line.currency = named.currency \
+      AND (line.posting_xid IS NULL OR line.posting_xid < $4::text::xid8)))";
 
 const ONE_WRITES_A_SUM_AT_A_TIME: &str =
     "SELECT pg_try_advisory_xact_lock(hashtext('ledger-sums'))";
@@ -324,9 +335,129 @@ async fn newest(connection: &mut PgConnection) -> Result<Option<KeptSum>, sqlx::
     }))
 }
 
+pub(super) enum Asked {
+    NoSumServes,
+    Read(Box<LedgerRead>, SumUsed),
+    TheSumIsNotTheLedger(SumUsed),
+}
+
+pub(super) async fn asked(
+    transaction: &mut Transaction<'static, Postgres>,
+    seen: &Seen,
+    shown: i64,
+    within: Duration,
+) -> Result<Asked, NotSummed> {
+    let Some(control) = seen.control else {
+        return Ok(Asked::NoSumServes);
+    };
+    let mut reading = InTime {
+        transaction,
+        until: Instant::now() + within,
+    };
+    let newest = newest(reading.next().await?).await?;
+    let here =
+        checkpoint::generation_here(reading.next().await?, control.incarnation.to_string()).await?;
+    let Some(kept) = newest.filter(|kept| kept.serves(&here, seen.snapshot_xmin)) else {
+        return Ok(Asked::NoSumServes);
+    };
+    let came = came_since(&mut reading, &kept, seen.snapshot_xmin).await?;
+    let entries = entries_since(&mut reading, &kept, shown).await?;
+    let outside = outside_the_ledger(&mut reading, shown).await?;
+    let mut used = SumUsed {
+        kept_sum_id: kept.kept_sum_id,
+        root_kept_sum_id: kept.root_kept_sum_id,
+        increment_lines: came.increment_lines,
+        tail_lines: came.tail_lines,
+        differs_from_the_ledger_in: None,
+    };
+    let ledger =
+        read_from_a_sum(&mut reading, outside, &kept, came.visible, entries, shown).await?;
+    let differs_in = if ledger.wallets_differ_in_total_and_none_by_itself() {
+        Some("the wallets of the sum and their total")
+    } else if an_account_is_not_its_ledger(&mut reading, &kept, &ledger).await? {
+        Some("the ledger of an account")
+    } else {
+        None
+    };
+    let Some(differs_in) = differs_in else {
+        return Ok(Asked::Read(Box::new(ledger), used));
+    };
+    error!(
+        kept_sum_id = kept.kept_sum_id,
+        differs_in,
+        summed = ?ledger.parts(),
+        summed_counts = ?counts(&ledger),
+        "The kept sum of the ledger is not what the ledger holds, so the whole ledger is read and the sum is thrown away"
+    );
+    used.differs_from_the_ledger_in = Some(vec![differs_in]);
+    Ok(Asked::TheSumIsNotTheLedger(used))
+}
+
+async fn an_account_is_not_its_ledger(
+    reading: &mut InTime<'_>,
+    kept: &KeptSum,
+    ledger: &LedgerRead,
+) -> Result<bool, sqlx::Error> {
+    let named = ledger.accounts_that_differ();
+    if named.is_empty() {
+        return Ok(false);
+    }
+    let mut kinds = Vec::with_capacity(named.len());
+    let mut owners = Vec::with_capacity(named.len());
+    let mut currencies = Vec::with_capacity(named.len());
+    for (kind, owner, currency) in named {
+        kinds.push(kind);
+        owners.push(owner);
+        currencies.push(currency);
+    }
+    sqlx::query_scalar(AN_ACCOUNT_BELOW_THE_SUM_IS_NOT_ITS_LEDGER)
+        .bind(kinds)
+        .bind(owners)
+        .bind(currencies)
+        .bind(kept.boundary.to_string())
+        .fetch_one(reading.next().await?)
+        .await
+}
+
+struct OutsideTheLedger {
+    wallet_balances: i64,
+    bank_claims: i64,
+    mismatched_reserved: Mismatches<ReservedMismatch>,
+}
+
+impl OutsideTheLedger {
+    fn of(ledger: &LedgerRead) -> Self {
+        Self {
+            wallet_balances: ledger.wallet_balances,
+            bank_claims: ledger.bank_claims,
+            mismatched_reserved: ledger.mismatched_reserved.clone(),
+        }
+    }
+}
+
+async fn outside_the_ledger(
+    reading: &mut InTime<'_>,
+    shown: i64,
+) -> Result<OutsideTheLedger, sqlx::Error> {
+    let wallet_balances = sqlx::query_scalar(WALLET_BALANCES)
+        .fetch_one(reading.next().await?)
+        .await?;
+    let bank_claims = sqlx::query_scalar(BANK_CLAIMS)
+        .fetch_one(reading.next().await?)
+        .await?;
+    let reserved = sqlx::query_as::<_, ReservedRow>(RESERVED_DIFFERING)
+        .bind(shown)
+        .fetch_all(reading.next().await?)
+        .await?;
+    Ok(OutsideTheLedger {
+        wallet_balances,
+        bank_claims,
+        mismatched_reserved: reserved_of(reserved),
+    })
+}
+
 pub(super) async fn beside_the_whole_reading(
     transaction: &mut Transaction<'static, Postgres>,
-    claim: &Claim,
     read: &Read,
     shown: i64,
     within: Duration,
@@ -343,11 +474,7 @@ pub(super) async fn beside_the_whole_reading(
         checkpoint::generation_here(reading.next().await?, control.incarnation.to_string()).await?;
     match &newest {
         Some(kept) if kept.serves(&here, read.snapshot_xmin) => {
-            if claim.reason == RunReason::Scheduled {
-                compared(&mut reading, read, kept, shown).await
-            } else {
-                Ok(SumRead::default())
-            }
+            compared(&mut reading, read, kept, shown).await
         }
         _ => {
             root_of(
@@ -385,7 +512,7 @@ async fn root_of(
     }
     let entries = read.ledger.entries - reading.counted(ENTRIES_FROM, &boundary).await?;
     Ok(SumRead {
-        compared: None,
+        used: None,
         next: Some(NextSum {
             from: BuiltFrom::TheWholeLedger(here),
             newest_seen,
@@ -407,18 +534,23 @@ async fn since(
         .await
 }
 
-async fn compared(
+struct CameSince {
+    moved: Totals,
+    visible: Totals,
+    increment_lines: i64,
+    tail_lines: i64,
+}
+
+async fn came_since(
     reading: &mut InTime<'_>,
-    read: &Read,
     kept: &KeptSum,
-    shown: i64,
-) -> Result<SumRead, NotSummed> {
+    boundary: i64,
+) -> Result<CameSince, NotSummed> {
     let from = kept.boundary.to_string();
-    let boundary = read.snapshot_xmin.to_string();
     let mut moved = reading.totals_of(kept.run_id).await?;
     let mut visible = moved.clone();
     let (mut increment_lines, mut tail_lines) = (0, 0);
-    for row in since(reading, &from, &boundary).await? {
+    for row in since(reading, &from, &boundary.to_string()).await? {
         let came = Part {
             total: row.total,
             lines: row.lines,
@@ -440,13 +572,44 @@ async fn compared(
             moved.insert(account, after);
         }
     }
-    let entries_since: EntriesRow = sqlx::query_as(ENTRIES_SINCE)
+    Ok(CameSince {
+        moved,
+        visible,
+        increment_lines,
+        tail_lines,
+    })
+}
+
+async fn entries_since(
+    reading: &mut InTime<'_>,
+    kept: &KeptSum,
+    shown: i64,
+) -> Result<EntriesRow, sqlx::Error> {
+    sqlx::query_as(ENTRIES_SINCE)
         .bind(shown)
-        .bind(&from)
+        .bind(kept.boundary.to_string())
         .fetch_one(reading.next().await?)
-        .await?;
+        .await
+}
+
+async fn compared(
+    reading: &mut InTime<'_>,
+    read: &Read,
+    kept: &KeptSum,
+    shown: i64,
+) -> Result<SumRead, NotSummed> {
+    let from = kept.boundary.to_string();
+    let boundary = read.snapshot_xmin.to_string();
+    let CameSince {
+        moved,
+        visible,
+        increment_lines,
+        tail_lines,
+    } = came_since(reading, kept, read.snapshot_xmin).await?;
+    let entries_since = entries_since(reading, kept, shown).await?;
     let in_the_tail = reading.counted(ENTRIES_FROM, &boundary).await?;
-    let from_a_sum = read_from_a_sum(reading, read, kept, visible, entries_since, shown).await?;
+    let outside = OutsideTheLedger::of(&read.ledger);
+    let from_a_sum = read_from_a_sum(reading, outside, kept, visible, entries_since, shown).await?;
     let differs_in = read.ledger.differs_in(&from_a_sum);
     if !differs_in.is_empty() {
         error!(
@@ -475,12 +638,12 @@ async fn compared(
         totals: moved,
     });
     Ok(SumRead {
-        compared: Some(Compared {
+        used: Some(SumUsed {
             kept_sum_id: kept.kept_sum_id,
             root_kept_sum_id: kept.root_kept_sum_id,
             increment_lines,
             tail_lines,
-            differs_in,
+            differs_from_the_ledger_in: Some(differs_in),
         }),
         next,
     })
@@ -509,7 +672,7 @@ fn counts(ledger: &LedgerRead) -> [(&'static str, i64); 7] {
 
 async fn read_from_a_sum(
     reading: &mut InTime<'_>,
-    read: &Read,
+    outside: OutsideTheLedger,
     kept: &KeptSum,
     visible: Totals,
     entries: EntriesRow,
@@ -526,7 +689,7 @@ async fn read_from_a_sum(
         .filter(|((kind, _), _)| kind == AccountType::Wallet.name())
         .map(|(_, part)| i128::from(part.total))
         .sum();
-    let some_wallet_differs = in_wallets != -i128::from(read.ledger.wallet_balances)
+    let some_wallet_differs = in_wallets != -i128::from(outside.wallet_balances)
         || sqlx::query_scalar(A_WALLET_THAT_CHANGED_DIFFERS)
             .bind(&from)
             .fetch_one(reading.next().await?)
@@ -576,14 +739,14 @@ async fn read_from_a_sum(
             .entries
             .checked_add(entries.entries)
             .ok_or(NotSummed::OutOfRange)?,
-        wallet_balances: read.ledger.wallet_balances,
-        bank_claims: read.ledger.bank_claims,
+        wallet_balances: outside.wallet_balances,
+        bank_claims: outside.bank_claims,
         empty_entries: entries.empty,
         empty_entries_shown: entries.shown,
         unbalanced_entries: unbalanced_of(unbalanced),
         mismatched_wallets: wallets_of(wallets),
         mismatched_account_balances,
-        mismatched_reserved: read.ledger.mismatched_reserved.clone(),
+        mismatched_reserved: outside.mismatched_reserved,
         balance_differences,
     })
 }
@@ -672,12 +835,16 @@ impl SumWriter {
         let Some(sum) = &read.sum else {
             return;
         };
-        if let Some(compared) = sum.compared.as_ref().filter(|compared| !compared.agrees())
-            && let Err(failure) = self.throw_away(&read, compared).await
+        let not_the_ledger = sum
+            .used
+            .as_ref()
+            .filter(|used| used.agrees() == Some(false));
+        if let Some(used) = not_the_ledger
+            && let Err(failure) = self.throw_away(&read, used).await
         {
             warn!(
                 run_id = read.run_id,
-                kept_sum_id = compared.kept_sum_id,
+                kept_sum_id = used.kept_sum_id,
                 error = %failure,
                 "That a kept sum of the ledger does not agree was not written as a seal, so only its run says it"
             );
@@ -781,10 +948,10 @@ impl SumWriter {
         Ok(written.rows_affected() == 1)
     }
 
-    async fn throw_away(&self, read: &Read, compared: &Compared) -> Result<(), sqlx::Error> {
+    async fn throw_away(&self, read: &Read, used: &SumUsed) -> Result<(), sqlx::Error> {
         sqlx::query(DOES_NOT_AGREE)
-            .bind(compared.root_kept_sum_id)
-            .bind(compared.kept_sum_id)
+            .bind(used.root_kept_sum_id)
+            .bind(used.kept_sum_id)
             .bind(self.business_zone.day_of(read.read_at))
             .bind(read.ledger.lines())
             .bind(read.ledger.entries)

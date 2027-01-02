@@ -32,12 +32,23 @@ The run is `MISMATCH` while one of them is found.
 
 ## A seal does not agree
 
-Once a business day the scheduled run checks the kept sum of the ledger and writes a row of `ledger_seal`, see [flow-states.md](../flow-states.md#the-kept-sum-of-the-ledger). `agrees = false` stops no payout and fires no alert: the whole ledger still decides each run. money-service builds the sum again by itself. Find out why it was wrong, because a later release decides from the sum.
+Once a business day the scheduled run checks the kept sum of the ledger and writes a row of `ledger_seal`, see [flow-states.md](../flow-states.md#the-kept-sum-of-the-ledger). `agrees = false` stops no payout and fires no alert. The sum is not used again, so each reading reads the whole ledger until a clean one builds the sum again, which money-service does by itself. Find out why it was wrong, because a reading that is asked for decides from the sum.
 
 1. Take the `run_id` of the row and find the `ERROR` "does not pass its seal" of that run in the log. `differs_in` names the parts.
 2. `wallets` alone: a wallet was changed without an entry, and the sum is probably right. The next run names the wallets as `WALLET_DIFFERS`. Follow that finding. Each scheduled run writes another such row until the wallets are right.
 3. `totals of the day` or `entries of the day`: lines were added to an entry of an earlier day, or a sum was moved wrongly. Lines whose own `posting_xid` differs from the one of their entry show the first. Otherwise keep the log and the rows, and open an issue.
 4. `accounts` alone: a row of `ledger_account_sum` was changed by hand or moved wrongly.
+
+## A sum is thrown away
+
+A run with `sums_agree = false` found that the kept sum and the ledger of its snapshot differ, see [flow-states.md](../flow-states.md#the-kept-sum-of-the-ledger). It stops no payout by itself and fires no alert: the whole ledger decided that run, and the readings after it read the whole ledger until a clean one builds a new sum.
+
+1. Find the `ERROR` of that `run_id` in the log. A scheduled run logs "do not give the same reading" with `differs_in`, and a run `ON_DEMAND` logs "is not what the ledger holds" with `differs_in`.
+2. A scheduled run with `WALLET_DIFFERS` whose log names `wallets` and `findings` and no other part: the wallets were changed without an entry. Follow the finding, the sum was right.
+3. `the ledger of an account` or `the wallets of the sum and their total` of a run `ON_DEMAND`, or any other part of a scheduled run: a row of `ledger_account_sum`, a kept total or a line below the boundary was changed, or a sum was moved wrongly. Compare `ledger_account_sum` of the account with its lines in `ledger_line`. Keep the log and the rows, and open an issue.
+4. When the runs `ON_DEMAND` end as `TIMED_OUT` after that, the whole ledger no longer fits in their 8 seconds. Nobody is paid until a scheduled run over a clean journal wrote a new sum, within 30 minutes when that run completes.
+
+Nothing reads the ledger below the boundary for a reading that is asked for, see [limitations.md](../limitations.md#money-service). After a restore, or when a row of the journal may have been changed past the service, wait for the next scheduled run before the merchants are paid: it reads the whole ledger.
 
 ## Half hours not claimed, `LedgerReconciliationSlotsMissed`
 
@@ -51,6 +62,6 @@ The alert fires when more than 2 of the 12 half hours of the last 6 hours have n
 
 A run that pays the merchants asks for one itself [before it moves money](../flow-states.md#the-reading-before-the-money-moves), so runs with `reason` `ON_DEMAND` that nobody asked for are its readings.
 
-`GET /ledger/reconciliation?freshness=strict` reads the ledger after you asked and keeps the read as a run with `reason` `ON_DEMAND`. Use it after you corrected something: the alerts of the ledger follow the newest completed run, so without it they keep the numbers of before the correction until the next half hour or the next payout. Without `?freshness=strict` the answer is the newest run of any instance when it passed and ended in the last 60 seconds, or the run that is being read now when it passes, and else a new read, so a mismatch is always read again. `runId` and `readAt` say which run answered and when it read. Either way it answers 503 `LEDGER_RECONCILIATION_TIMED_OUT` when the read did not end in time, 8 seconds for a read that was asked for. Ask again: a run past its deadline is not waited for any more, and the next request marks it `ABANDONED`. Reads asked of one instance start at least 5 seconds apart, so a 429 `RECONCILIATION_BUSY` says to ask again after the seconds of `Retry-After`. `jaypay_ledger_reconciliation_asked_total{answer="busy"}` counts those answers, and many of them mean that callers ask more often than the reads can start.
+`GET /ledger/reconciliation?freshness=strict` reads the ledger after you asked and keeps the read as a run with `reason` `ON_DEMAND`. It reads the kept sum and what came in since when a sum serves, so it does not see a row below the boundary that was changed past the service. Use it after you corrected something: the alerts of the ledger follow the newest completed run, so without it they keep the numbers of before the correction until the next half hour or the next payout. Without `?freshness=strict` the answer is the newest run of any instance when it passed and ended in the last 60 seconds, or the run that is being read now when it passes, and else a new read, so a mismatch is always read again. `runId` and `readAt` say which run answered and when it read. Either way it answers 503 `LEDGER_RECONCILIATION_TIMED_OUT` when the read did not end in time, 8 seconds for a read that was asked for. Ask again: a run past its deadline is not waited for any more, and the next request marks it `ABANDONED`. Reads asked of one instance start at least 5 seconds apart, so a 429 `RECONCILIATION_BUSY` says to ask again after the seconds of `Retry-After`. `jaypay_ledger_reconciliation_asked_total{answer="busy"}` counts those answers, and many of them mean that callers ask more often than the reads can start.
 
 The `scope` of a completed run says what its differences stop. `MERCHANT_ONLY` names in `merchantDifferences` each merchant whose payables differ, and `GLOBAL` means something else differs or more than 100 rows of merchants did, with `merchantOverflow` true. payment-service still stops every payout on a `MISMATCH` of either scope.

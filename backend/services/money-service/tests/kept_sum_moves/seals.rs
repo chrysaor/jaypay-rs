@@ -33,11 +33,6 @@ impl Books {
         self.sealed_by(&self.reader(), BUDGET).await;
     }
 
-    async fn newest_run(&self) -> i64 {
-        self.scalar("SELECT coalesce(max(run_id), 0) FROM ledger_reconciliation_run")
-            .await
-    }
-
     async fn reconciled_and_sealed(&self) -> Run {
         let run = self.reconciled().await;
         self.sealed().await;

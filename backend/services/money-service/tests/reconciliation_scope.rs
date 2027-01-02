@@ -519,6 +519,26 @@ fn spread(mut seconds: Vec<f64>) -> String {
     )
 }
 
+async fn the_sum_of_that_reading_serves_no_other(owner: &Database, read: &Value) {
+    let until = std::time::Instant::now() + Duration::from_secs(120);
+    while sqlx::query(
+        "UPDATE ledger_kept_sum SET algorithm_version = algorithm_version + 1 WHERE run_id = $1",
+    )
+    .bind(read["runId"].as_i64().unwrap())
+    .execute(owner.pool())
+    .await
+    .unwrap()
+    .rows_affected()
+        == 0
+    {
+        assert!(
+            std::time::Instant::now() < until,
+            "the reading wrote no sum"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn the_statements_of_a_reading_of_a_large_ledger_are_timed_alone_and_beside_payments() {
     let entries: u64 = asked("RECONCILED_ENTRIES", 10_000);
@@ -606,6 +626,7 @@ async fn the_statements_of_a_reading_of_a_large_ledger_are_timed_alone_and_besid
                 assert_eq!(calls, 1, "{name}");
                 statements[place].push(seconds);
             }
+            the_sum_of_that_reading_serves_no_other(&owner, &read).await;
         }
         let written = match paying {
             Some(paying) => {
