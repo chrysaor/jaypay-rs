@@ -32,7 +32,7 @@ SELECT kept.kept_sum_id, root.kept_sum_id AS root_kept_sum_id, kept.run_id, run.
   NOT EXISTS (SELECT 1 FROM ledger_seal seal \
     WHERE seal.root_kept_sum_id = root.kept_sum_id AND NOT seal.agrees) \
   AND NOT EXISTS (SELECT 1 FROM ledger_reconciliation_run compared \
-    WHERE compared.run_id > kept.run_id AND compared.built_on_kept_sum_id = kept.kept_sum_id \
+    WHERE compared.built_on_kept_sum_id = kept.kept_sum_id \
       AND NOT compared.sums_agree) AS agreed, \
   greatest(root.written_at, (SELECT max(seal.sealed_at) FROM ledger_seal seal \
     WHERE seal.root_kept_sum_id = root.kept_sum_id AND seal.agrees)) \
@@ -517,12 +517,12 @@ async fn read_from_a_sum(
         .bind(&from)
         .fetch_all(reading.next().await?)
         .await?;
-    let in_wallets: i64 = visible
+    let in_wallets: i128 = visible
         .iter()
         .filter(|((kind, _), _)| kind == AccountType::Wallet.name())
-        .map(|(_, part)| part.total)
+        .map(|(_, part)| i128::from(part.total))
         .sum();
-    let some_wallet_differs = in_wallets != -read.ledger.wallet_balances
+    let some_wallet_differs = in_wallets != -i128::from(read.ledger.wallet_balances)
         || sqlx::query_scalar(A_WALLET_THAT_CHANGED_DIFFERS)
             .bind(&from)
             .fetch_one(reading.next().await?)

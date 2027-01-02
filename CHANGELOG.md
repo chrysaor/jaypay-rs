@@ -54,6 +54,7 @@ What each release adds and changes, newest first. Every PR into `main` that chan
 - `make load` starts again. It ended with an error since the traffic script reads a time zone ([#449](https://github.com/chrysaor/jaypay-rs/issues/449))
 - A merchant whose payments did not reconcile for a while is paid by the next run of the batches again once they do. When no other merchant was due, the run ended before it reconciled, so the payout waited for the reconciliation on the schedule, an hour unless an operator changed it, and could slip to the next banking day ([#1073](https://github.com/chrysaor/jaypay-rs/issues/1073))
 - `refundableAmount` of the payments of a merchant, "Left to refund" in the console, is what is left of a payment the customer paid, also after its payout. A `SETTLED` payment showed 0 although a refund of it was taken ([#1247](https://github.com/chrysaor/jaypay-rs/issues/1247))
+- `GET /ledger/reconciliation` no longer shows the wallets as negative when the currencies together leave the range of a 64-bit amount ([#689](https://github.com/chrysaor/jaypay-rs/issues/689))
 
 ### Security
 

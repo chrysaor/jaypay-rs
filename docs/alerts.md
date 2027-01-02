@@ -37,6 +37,16 @@ The [inventory](alert-areas.json) assigns each alert to one of ten areas for the
 
 This inventory groups checks for display only. Existing severity, inhibition, notification routes and runbooks still apply. A missing evaluation must remain visible as a coverage gap on the future page. Absence of a firing alert alone cannot establish recovery.
 
+### Reading a series during an outage
+
+The [observation library](../backend/libs/alert-observations/src/lib.rs) exercises the planned page logic offline. It holds one series in memory. No collector writes to it in a deployed environment.
+
+For each environment, rule and monitored instance, combine the expected source replicas in one round before publishing a view. Use the evaluation time at the source, the observation time and the expected evaluation interval in seconds. A repeated poll of the same evaluation cannot extend freshness. Set the expected replica count from the monitoring inventory before collection. Match distinct authorized identities to their slots and include an unknown slot for every missing replica. A count mismatch also marks the round unknown. If coverage, target identity or permission cannot be verified, report unknown. Never infer a clear result from an empty response.
+
+An open problem can coexist with a coverage gap. Disagreement at the same evaluation keeps the problem visible. Pending observations do not clear it. Only a later, fresh and complete clear evaluation can end it. Recompute freshness on every read, even while the collector is stopped. More than two intervals without fresh evidence means unknown. The first observed firing time can differ from the time the incident began.
+
+The [tests](../backend/libs/alert-observations/tests/observations.rs) cover stale clearance, replica disagreement and recurrence. Persistence, the collector lease, access control and stream replay need separate checks before the page can serve staff.
+
 ## The alerts
 
 | Alert | Severity | What it means | What to do |
