@@ -36,6 +36,8 @@ mod payment_pays;
 mod posting;
 #[path = "payout_batches/progress.rs"]
 mod progress;
+#[path = "payout_batches/readings.rs"]
+mod readings;
 #[path = "payout_batches/rechecks.rs"]
 mod rechecks;
 #[path = "payout_batches/recording.rs"]

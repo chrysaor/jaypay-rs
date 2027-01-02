@@ -1,9 +1,40 @@
 use tracing::{error, warn};
 
 use super::{
-    MerchantReconciliations, MoneyLedger, ScheduledReconciliation, SettlementService, StoreFailed,
+    MerchantReconciliations, MoneyLedger, ScheduledReconciliation, SettlementRun,
+    SettlementService, StoreFailed,
 };
-use crate::domain::{LedgerBooks, MerchantReconciliation, mismatches};
+use crate::domain::{LedgerBooks, MerchantReconciliation, RECONCILIATION_UNREAD, mismatches};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum NoProof {
+    DoesNotReconcile,
+    NotAnswered,
+}
+
+impl NoProof {
+    pub(super) fn ends_the_run_as(self) -> SettlementRun {
+        match self {
+            Self::DoesNotReconcile => SettlementRun::LedgerNotReconciled,
+            Self::NotAnswered => SettlementRun::LedgerUnread,
+        }
+    }
+}
+
+#[derive(Default)]
+pub(super) struct ReadingOfTheRun {
+    asked: Option<Result<(), NoProof>>,
+}
+
+impl ReadingOfTheRun {
+    pub(super) fn was_asked(&self) -> bool {
+        self.asked.is_some()
+    }
+
+    pub(super) fn failed(&self) -> Option<NoProof> {
+        self.asked.and_then(Result::err)
+    }
+}
 
 impl<S, L, B, F> SettlementService<S, L, B, F>
 where
@@ -72,6 +103,25 @@ where
             );
         }
         Ok(Some(self.store.merchant_reconciliation(None).await?))
+    }
+
+    pub(super) async fn read_the_ledger_once(
+        &self,
+        reading: &mut ReadingOfTheRun,
+    ) -> Result<Result<(), NoProof>, StoreFailed> {
+        if let Some(read) = reading.asked {
+            return Ok(read);
+        }
+        let read = match self.ledger_reconciles().await? {
+            Some(true) => Ok(()),
+            Some(false) => Err(NoProof::DoesNotReconcile),
+            None => {
+                warn!("Settlement pays nothing out in this run, because {RECONCILIATION_UNREAD}");
+                Err(NoProof::NotAnswered)
+            }
+        };
+        reading.asked = Some(read);
+        Ok(read)
     }
 
     pub(super) async fn ledger_reconciles(&self) -> Result<Option<bool>, StoreFailed> {
